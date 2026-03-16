@@ -42,12 +42,15 @@ graph TD
 
 - **Path:** `src/ffmpeg/`
 - **Status:** Implemented
-- **Purpose:** Video composition -- normalizing clips to a target resolution and frame rate, then concatenating them into a single output file.
+- **Purpose:** Video composition — normalizing clips to a target resolution and frame rate, then combining them via hard-cut concatenation or xfade transitions.
 - **Key classes:**
-  - `VideoComposer` -- Main class. `compose(clips, output, resolution)` normalizes each clip (scale, pad, fps, audio track injection) and concatenates them via ffmpeg's concat demuxer.
-- **Normalization pipeline:** For each input clip: `fps=30` -> `scale` (fit inside target) -> `pad` (letterbox/pillarbox with black bars) -> `libx264`/`aac`. Clips without audio get a silent track injected via `anullsrc`. All normalized to `yuv420p` pixel format.
-- **Tested with real clips:** 3 vertical videos (2160x3840) downscaled to 1080x1920 and merged successfully (~22s for ~185 MB input -> 14.7 MB output).
-- **Notes:** Uses `subprocess.run` directly rather than the `ffmpeg-python` wrapper. See [ADR-001](adr/001-subprocess-over-ffmpeg-python.md).
+  - `VideoComposer` — Main class. `compose(clips, output, resolution, transitions)` normalizes each clip, then either concatenates (hard cuts) or applies xfade transitions between them.
+  - `TransitionType` — Enum of all 52 built-in ffmpeg xfade transitions plus `NONE` (hard cut).
+  - `TransitionEffect` — Dataclass: `name` (TransitionType) + `duration` (0.1–2.0s).
+  - `get_available_transitions()` — Returns list of xfade transition name strings (for UI dropdowns).
+- **Normalization pipeline:** For each input clip: `fps=30` → `scale` (fit inside target) → `pad` (letterbox/pillarbox) → `libx264`/`aac`. Clips without audio get silent track injected. All normalized to `yuv420p`.
+- **Transition pipeline:** After normalization, builds an ffmpeg `filter_complex` chain: `settb=AVTB` on each input → pairwise `xfade` (or `concat` for NONE) filters. Audio is stripped (`-an`) — the pipeline overlays TTS voiceover later. See [ADR-002](adr/002-xfade-two-pass.md).
+- **Notes:** Uses `subprocess.run` directly. See [ADR-001](adr/001-subprocess-over-ffmpeg-python.md).
 
 ### voiceover
 
@@ -115,7 +118,9 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `Makefile` | Shortcuts for install, test, lint, clean |
 | `src/config.py` | Application settings (env vars, `.env`) |
 | `src/ffmpeg/composer.py` | VideoComposer -- clip normalization and concatenation |
+| `src/ffmpeg/transitions.py` | TransitionType enum, TransitionEffect dataclass |
 | `tests/test_composer.py` | Tests for VideoComposer (unit + integration) |
+| `tests/test_transitions.py` | Tests for transition effects (unit + integration) |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
 | `docs/adr/` | Architecture Decision Records |
@@ -144,6 +149,9 @@ make lint          # or: poetry run ruff check src tests
   - Validation: empty clip list, missing files, missing ffmpeg binary.
   - Integration: multi-clip merge with resolution and duration assertions, silent-clip audio injection.
   - Integration tests are skipped when ffmpeg is not installed (`@requires_ffmpeg` marker).
+- `src/ffmpeg/transitions.py` — covered by `tests/test_transitions.py`:
+  - Unit: enum member count, dataclass defaults, duration validation, string conversion.
+  - Integration: uniform transition, per-pair transitions, NONE mixed, backward compat, audio stripping.
 - All other modules are empty skeletons with no tests yet.
 
 **Manual testing:**
