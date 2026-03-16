@@ -141,3 +141,67 @@ class TestTransitionIntegration:
         duration = float(info["format"]["duration"])
         # 3*2 - 2*0.5 = 5.0s, allow ±0.5s tolerance
         assert 4.5 <= duration <= 5.5, f"Expected ~5.0s, got {duration}s"
+
+    @requires_ffmpeg
+    def test_per_pair_transitions(self, three_clips, tmp_path):
+        """Different transitions per pair."""
+        output = tmp_path / "out.mp4"
+        result = composer.compose(
+            three_clips, output,
+            transitions=[
+                TransitionEffect(name=TransitionType.WIPELEFT, duration=0.5),
+                TransitionEffect(name=TransitionType.FADEBLACK, duration=0.3),
+            ],
+        )
+        assert result.exists()
+        info = ffprobe_info(result)
+        duration = float(info["format"]["duration"])
+        # 3*2 - 0.5 - 0.3 = 5.2s, allow ±0.5s tolerance
+        assert 4.7 <= duration <= 5.7, f"Expected ~5.2s, got {duration}s"
+
+    @requires_ffmpeg
+    def test_none_mixed_with_real(self, tmp_path):
+        """[dissolve, NONE] for 3 clips → ~5.5s (only one transition eats time)."""
+        clips = [
+            make_clip(tmp_path / f"clip_{c}.mp4", c)
+            for c in ["red", "green", "blue"]
+        ]
+        output = tmp_path / "out.mp4"
+        result = composer.compose(
+            clips, output,
+            transitions=[
+                TransitionEffect(name=TransitionType.DISSOLVE, duration=0.5),
+                TransitionEffect(name=TransitionType.NONE, duration=0.5),
+            ],
+        )
+        assert result.exists()
+        info = ffprobe_info(result)
+        duration = float(info["format"]["duration"])
+        # 3*2 - 0.5 = 5.5s (NONE doesn't eat time), allow ±0.5s
+        assert 5.0 <= duration <= 6.0, f"Expected ~5.5s, got {duration}s"
+
+    @requires_ffmpeg
+    def test_backward_compat_no_transitions(self, three_clips, tmp_path):
+        """transitions=None uses concat demuxer (hard cuts) — backward compat."""
+        output = tmp_path / "out.mp4"
+        result = composer.compose(three_clips, output, transitions=None)
+        assert result.exists()
+        info = ffprobe_info(result)
+        duration = float(info["format"]["duration"])
+        # 3*2 = 6.0s, allow ±0.5s
+        assert 5.5 <= duration <= 6.5, f"Expected ~6.0s, got {duration}s"
+        # Should have audio (concat preserves audio)
+        stream_types = {s["codec_type"] for s in info["streams"]}
+        assert "audio" in stream_types
+
+    @requires_ffmpeg
+    def test_transition_output_has_no_audio(self, three_clips, tmp_path):
+        """Transition path strips audio (pipeline overlays TTS)."""
+        output = tmp_path / "out.mp4"
+        composer.compose(
+            three_clips, output,
+            transitions=TransitionEffect(duration=0.5),
+        )
+        info = ffprobe_info(output)
+        stream_types = {s["codec_type"] for s in info["streams"]}
+        assert "audio" not in stream_types
