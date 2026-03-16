@@ -73,7 +73,7 @@ class TestGetAvailableTransitions:
 
 from pathlib import Path
 from src.ffmpeg.composer import VideoComposer
-from tests.conftest import requires_ffmpeg, make_clip
+from tests.conftest import requires_ffmpeg, make_clip, ffprobe_info
 
 composer = VideoComposer()
 
@@ -123,3 +123,21 @@ class TestTransitionValidation:
             transitions=TransitionEffect(),
         )
         assert result.exists()
+
+
+class TestTransitionIntegration:
+    @requires_ffmpeg
+    def test_uniform_dissolve(self, three_clips, tmp_path):
+        """3 clips x 2s, dissolve 0.5s between each → ~5.0s output."""
+        output = tmp_path / "out.mp4"
+        result = composer.compose(
+            three_clips, output,
+            transitions=TransitionEffect(
+                name=TransitionType.DISSOLVE, duration=0.5,
+            ),
+        )
+        assert result.exists()
+        info = ffprobe_info(result)
+        duration = float(info["format"]["duration"])
+        # 3*2 - 2*0.5 = 5.0s, allow ±0.5s tolerance
+        assert 4.5 <= duration <= 5.5, f"Expected ~5.0s, got {duration}s"

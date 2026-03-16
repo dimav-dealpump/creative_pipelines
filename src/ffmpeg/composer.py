@@ -177,8 +177,9 @@ class VideoComposer:
         output: Path,
     ) -> None:
         """Compose clips with xfade transitions via filter_complex."""
-        # Validate transition durations against clip durations
         durations = [self._probe_duration(c) for c in normalized_clips]
+
+        # Validate transition durations against clip durations
         for i, trans in enumerate(transitions):
             if trans.name != TransitionType.NONE:
                 min_adj = min(durations[i], durations[i + 1])
@@ -188,4 +189,59 @@ class VideoComposer:
                         f"shortest adjacent clip ({min_adj:.1f}s)"
                     )
 
-        raise NotImplementedError("xfade composition not yet implemented")
+        # Build filter_complex
+        n = len(normalized_clips)
+        filter_parts = []
+
+        # Set consistent timebase on each input
+        for i in range(n):
+            filter_parts.append(f"[{i}:v]settb=AVTB[v{i}]")
+
+        # Chain xfade / concat filters
+        prev_label = "v0"
+        current_duration = durations[0]
+
+        for i, trans in enumerate(transitions):
+            next_label = f"v{i + 1}"
+            is_last = i == len(transitions) - 1
+            out_label = "vout" if is_last else f"vx{i}"
+
+            if trans.name == TransitionType.NONE:
+                filter_parts.append(
+                    f"[{prev_label}][{next_label}]concat=n=2:v=1:a=0[{out_label}]"
+                )
+                current_duration += durations[i + 1]
+                logger.info("Hard cut between clip %d and %d", i, i + 1)
+            else:
+                offset = current_duration - trans.duration
+                filter_parts.append(
+                    f"[{prev_label}][{next_label}]xfade=transition={trans.name.value}:"
+                    f"duration={trans.duration}:offset={offset:.3f}[{out_label}]"
+                )
+                current_duration += durations[i + 1] - trans.duration
+                logger.info(
+                    "Applying %s (%.1fs) between clip %d and %d",
+                    trans.name.value, trans.duration, i, i + 1,
+                )
+
+            prev_label = out_label
+
+        filter_str = ";".join(filter_parts)
+
+        # Build ffmpeg command
+        cmd = ["ffmpeg", "-y"]
+        for clip in normalized_clips:
+            cmd += ["-i", str(clip)]
+        cmd += [
+            "-filter_complex", filter_str,
+            "-map", f"[{prev_label}]",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+            "-pix_fmt", "yuv420p",
+            "-an",
+            str(output),
+        ]
+
+        logger.info("Running xfade composition: %s", " ".join(cmd))
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"ffmpeg xfade failed: {result.stderr}")
