@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+
+class VideoComposer:
+    def compose(
+        self,
+        clips: list[Path],
+        output: Path,
+        resolution: tuple[int, int] = (1080, 1920),
+    ) -> Path:
+        """Merge clips into a single video at the target resolution.
+
+        Resolution is (width, height) — default is 1080x1920 (portrait/vertical).
+        Creates output parent directories if they don't exist.
+        Overwrites output file if it already exists.
+        Returns the output path.
+        """
+        start = time.monotonic()
+        self._check_ffmpeg()
+        self._validate_clips(clips)
+        output.parent.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            normalized = []
+            total = len(clips)
+            for i, clip in enumerate(clips):
+                norm_path = self._normalize_clip(clip, tmp, i, total, resolution)
+                normalized.append(norm_path)
+            self._concat(normalized, output)
+
+        elapsed = time.monotonic() - start
+        logger.info("Composed %d clips in %.1fs -> %s", len(clips), elapsed, output)
+        return output
+
+    def _check_ffmpeg(self) -> None:
+        if shutil.which("ffmpeg") is None:
+            raise RuntimeError(
+                "ffmpeg not found. Install it with: brew install ffmpeg"
+            )
+
+    def _validate_clips(self, clips: list[Path]) -> None:
+        if not clips:
+            raise ValueError("No clips provided")
+        for clip in clips:
+            if not clip.exists():
+                raise FileNotFoundError(f"Clip not found: {clip}")
+
+    def _probe_has_audio(self, clip: Path) -> bool:
+        result = subprocess.run(
+            [
+                "ffprobe", "-v", "quiet",
+                "-print_format", "json",
+                "-show_streams", str(clip),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"ffprobe failed for {clip}: {result.stderr}")
+        data = json.loads(result.stdout)
+        return any(s.get("codec_type") == "audio" for s in data.get("streams", []))
+
+    def _normalize_clip(
+        self, clip: Path, target_dir: Path, index: int, total: int,
+        resolution: tuple[int, int],
+    ) -> Path:
+        start = time.monotonic()
+        w, h = resolution
+        out_path = target_dir / f"clip_{index:03d}.mp4"
+
+        has_audio = self._probe_has_audio(clip)
+
+        cmd = ["ffmpeg", "-y", "-i", str(clip)]
+
+        if not has_audio:
+            cmd += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]
+
+        vf = (
+            f"fps=30,"
+            f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
+        )
+        cmd += ["-vf", vf]
+
+        cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p"]
+
+        cmd += ["-c:a", "aac", "-ar", "44100", "-ac", "2"]
+
+        if not has_audio:
+            cmd += ["-shortest"]
+
+        cmd.append(str(out_path))
+
+        logger.info("Normalizing clip %d/%d: %s", index + 1, total, clip)
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"ffmpeg normalization failed for {clip}: {result.stderr}")
+
+        elapsed = time.monotonic() - start
+        logger.info("Normalized clip %d/%d in %.1fs", index + 1, total, elapsed)
+        return out_path
+
+    def _concat(self, normalized_clips: list[Path], output: Path) -> None:
+        concat_file = normalized_clips[0].parent / "concat.txt"
+        with open(concat_file, "w") as f:
+            for clip in normalized_clips:
+                safe = str(clip).replace("'", "'\\''")
+                f.write(f"file '{safe}'\n")
+
+        logger.info("Concatenating %d clips -> %s", len(normalized_clips), output)
+        start = time.monotonic()
+        result = subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-f", "concat", "-safe", "0",
+                "-i", str(concat_file),
+                "-c", "copy",
+                str(output),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"ffmpeg concat failed: {result.stderr}")
+
+        elapsed = time.monotonic() - start
+        logger.info("Concatenated in %.1fs", elapsed)

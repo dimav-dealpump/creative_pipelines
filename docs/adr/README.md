@@ -1,0 +1,19 @@
+# Architecture Decision Records
+
+An Architecture Decision Record (ADR) captures a single architectural decision along with its context and consequences. ADRs are numbered sequentially and are append-only -- once accepted, an ADR is never modified (it can only be superseded by a later ADR that references it).
+
+## How to read them
+
+Each ADR follows a fixed format:
+
+- **Status** -- one of Accepted, Superseded, or Deprecated.
+- **Date** -- when the decision was made.
+- **Context** -- the forces and constraints that motivated the decision.
+- **Decision** -- what was decided.
+- **Consequences** -- what follows, both positive and negative.
+
+## Index
+
+| ADR | Title | Status |
+|---|---|---|
+| [001](001-subprocess-over-ffmpeg-python.md) | Use raw subprocess over ffmpeg-python | Accepted |
