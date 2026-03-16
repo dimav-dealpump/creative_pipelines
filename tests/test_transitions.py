@@ -14,8 +14,8 @@ class TestTransitionType:
         assert TransitionType.FADE.value == "fade"
 
     def test_total_count(self):
-        """52 xfade transitions + NONE = 53 enum members."""
-        assert len(TransitionType) == 53
+        """58 xfade transitions + NONE = 59 enum members."""
+        assert len(TransitionType) == 59
 
     def test_all_values_are_lowercase_strings(self):
         for member in TransitionType:
@@ -62,8 +62,8 @@ class TestGetAvailableTransitions:
         assert "none" not in result
 
     def test_count(self):
-        """52 real xfade transitions (no NONE)."""
-        assert len(get_available_transitions()) == 52
+        """58 real xfade transitions (no NONE)."""
+        assert len(get_available_transitions()) == 58
 
     def test_contains_known_transitions(self):
         result = get_available_transitions()

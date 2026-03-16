@@ -15,6 +15,8 @@ class TransitionType(str, Enum):
     FADEBLACK = "fadeblack"
     FADEWHITE = "fadewhite"
     FADEGRAYS = "fadegrays"
+    FADEFAST = "fadefast"
+    FADESLOW = "fadeslow"
     DISSOLVE = "dissolve"
 
     # Wipes (directional)
@@ -72,6 +74,12 @@ class TransitionType(str, Enum):
     HRSLICE = "hrslice"
     VUSLICE = "vuslice"
     VDSLICE = "vdslice"
+
+    # Wind
+    HLWIND = "hlwind"
+    HRWIND = "hrwind"
+    VUWIND = "vuwind"
+    VDWIND = "vdwind"
 
     # Other
     HBLUR = "hblur"
