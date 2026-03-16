@@ -1,17 +1,10 @@
-import json
-import shutil
-import subprocess as sp
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from src.ffmpeg.composer import VideoComposer
-
-requires_ffmpeg = pytest.mark.skipif(
-    shutil.which("ffmpeg") is None,
-    reason="ffmpeg not installed",
-)
+from tests.conftest import ffprobe_info, make_clip, requires_ffmpeg
 
 composer = VideoComposer()
 
@@ -37,48 +30,15 @@ def test_check_ffmpeg_not_found():
             composer.compose([Path("/fake/clip.mp4")], Path("/fake/out.mp4"))
 
 
-def _make_clip(path: Path, color: str, duration: int = 2, audio: bool = True) -> Path:
-    """Generate a dummy clip using ffmpeg lavfi."""
-    cmd = [
-        "ffmpeg", "-y",
-        "-f", "lavfi", "-i", f"color=c={color}:s=640x480:d={duration}",
-    ]
-    if audio:
-        cmd += ["-f", "lavfi", "-i", f"anullsrc=r=44100:cl=stereo"]
-    cmd += ["-t", str(duration), "-c:v", "libx264", "-pix_fmt", "yuv420p"]
-    if audio:
-        cmd += ["-c:a", "aac"]
-    cmd.append(str(path))
-    result = sp.run(cmd, capture_output=True, text=True)
-    assert result.returncode == 0, f"Failed to create dummy clip: {result.stderr}"
-    return path
-
-
 @pytest.fixture
 def dummy_clips(tmp_path) -> list[Path]:
     colors = ["red", "green", "blue"]
-    return [_make_clip(tmp_path / f"clip_{c}.mp4", c) for c in colors]
+    return [make_clip(tmp_path / f"clip_{c}.mp4", c) for c in colors]
 
 
 @pytest.fixture
 def dummy_clip_no_audio(tmp_path) -> Path:
-    return _make_clip(tmp_path / "clip_silent.mp4", "yellow", audio=False)
-
-
-def _ffprobe_info(path: Path) -> dict:
-    """Get duration, width, height from ffprobe."""
-    result = sp.run(
-        [
-            "ffprobe", "-v", "quiet",
-            "-print_format", "json",
-            "-show_format", "-show_streams",
-            str(path),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, f"ffprobe failed: {result.stderr}"
-    return json.loads(result.stdout)
+    return make_clip(tmp_path / "clip_silent.mp4", "yellow", audio=False)
 
 
 @requires_ffmpeg
@@ -89,7 +49,7 @@ def test_compose_merges_clips(dummy_clips, tmp_path):
     assert result == output
     assert output.exists()
 
-    info = _ffprobe_info(output)
+    info = ffprobe_info(output)
 
     # Check duration (~6s for 3x 2s clips)
     duration = float(info["format"]["duration"])
@@ -109,7 +69,7 @@ def test_compose_clip_without_audio(dummy_clip_no_audio, tmp_path):
     assert result == output
     assert output.exists()
 
-    info = _ffprobe_info(output)
+    info = ffprobe_info(output)
     stream_types = {s["codec_type"] for s in info["streams"]}
     assert "video" in stream_types
     assert "audio" in stream_types, "Expected silent audio track to be injected"
