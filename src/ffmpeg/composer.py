@@ -8,6 +8,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from src.ffmpeg.transitions import TransitionEffect, TransitionType
+
 logger = logging.getLogger(__name__)
 
 
@@ -17,6 +19,7 @@ class VideoComposer:
         clips: list[Path],
         output: Path,
         resolution: tuple[int, int] = (1080, 1920),
+        transitions: list[TransitionEffect] | TransitionEffect | None = None,
     ) -> Path:
         """Merge clips into a single video at the target resolution.
 
@@ -30,6 +33,16 @@ class VideoComposer:
         self._validate_clips(clips)
         output.parent.mkdir(parents=True, exist_ok=True)
 
+        # Normalize transitions list
+        use_transitions = transitions is not None and len(clips) > 1
+        if use_transitions:
+            if isinstance(transitions, TransitionEffect):
+                transitions = [transitions] * (len(clips) - 1)
+            if len(transitions) != len(clips) - 1:
+                raise ValueError(
+                    f"Expected {len(clips) - 1} transitions, got {len(transitions)}"
+                )
+
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp = Path(tmp_dir)
             normalized = []
@@ -37,7 +50,11 @@ class VideoComposer:
             for i, clip in enumerate(clips):
                 norm_path = self._normalize_clip(clip, tmp, i, total, resolution)
                 normalized.append(norm_path)
-            self._concat(normalized, output)
+
+            if use_transitions:
+                self._compose_with_transitions(normalized, transitions, output)
+            else:
+                self._concat(normalized, output)
 
         elapsed = time.monotonic() - start
         logger.info("Composed %d clips in %.1fs -> %s", len(clips), elapsed, output)
@@ -55,6 +72,22 @@ class VideoComposer:
         for clip in clips:
             if not clip.exists():
                 raise FileNotFoundError(f"Clip not found: {clip}")
+
+    def _probe_duration(self, clip: Path) -> float:
+        """Get clip duration in seconds via ffprobe."""
+        result = subprocess.run(
+            [
+                "ffprobe", "-v", "quiet",
+                "-print_format", "json",
+                "-show_format", str(clip),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"ffprobe failed for {clip}: {result.stderr}")
+        data = json.loads(result.stdout)
+        return float(data["format"]["duration"])
 
     def _probe_has_audio(self, clip: Path) -> bool:
         result = subprocess.run(
@@ -136,3 +169,23 @@ class VideoComposer:
 
         elapsed = time.monotonic() - start
         logger.info("Concatenated in %.1fs", elapsed)
+
+    def _compose_with_transitions(
+        self,
+        normalized_clips: list[Path],
+        transitions: list[TransitionEffect],
+        output: Path,
+    ) -> None:
+        """Compose clips with xfade transitions via filter_complex."""
+        # Validate transition durations against clip durations
+        durations = [self._probe_duration(c) for c in normalized_clips]
+        for i, trans in enumerate(transitions):
+            if trans.name != TransitionType.NONE:
+                min_adj = min(durations[i], durations[i + 1])
+                if trans.duration >= min_adj:
+                    raise ValueError(
+                        f"Transition {i} duration ({trans.duration}s) >= "
+                        f"shortest adjacent clip ({min_adj:.1f}s)"
+                    )
+
+        raise NotImplementedError("xfade composition not yet implemented")

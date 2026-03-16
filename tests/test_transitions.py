@@ -69,3 +69,57 @@ class TestGetAvailableTransitions:
         result = get_available_transitions()
         for name in ["dissolve", "fade", "wipeleft", "circleopen", "radial"]:
             assert name in result
+
+
+from pathlib import Path
+from src.ffmpeg.composer import VideoComposer
+from tests.conftest import requires_ffmpeg, make_clip
+
+composer = VideoComposer()
+
+
+@pytest.fixture
+def three_clips(tmp_path) -> list[Path]:
+    """3 clips, 2s each, different colors."""
+    colors = ["red", "green", "blue"]
+    return [make_clip(tmp_path / f"clip_{c}.mp4", c) for c in colors]
+
+
+class TestTransitionValidation:
+    @requires_ffmpeg
+    def test_wrong_transition_count(self, three_clips, tmp_path):
+        output = tmp_path / "out.mp4"
+        # 3 clips need 2 transitions, providing 1
+        with pytest.raises(ValueError, match="Expected 2 transitions, got 1"):
+            composer.compose(
+                three_clips, output,
+                transitions=[TransitionEffect()],
+            )
+
+    @requires_ffmpeg
+    def test_transition_duration_too_long(self, tmp_path):
+        """Use 1s clips so a 1.5s transition clearly exceeds clip duration."""
+        clips = [
+            make_clip(tmp_path / f"clip_{c}.mp4", c, duration=1)
+            for c in ["red", "green", "blue"]
+        ]
+        output = tmp_path / "out.mp4"
+        with pytest.raises(ValueError, match="duration.*>=.*clip"):
+            composer.compose(
+                clips, output,
+                transitions=[
+                    TransitionEffect(duration=1.5),
+                    TransitionEffect(duration=0.5),
+                ],
+            )
+
+    @requires_ffmpeg
+    def test_single_clip_ignores_transitions(self, tmp_path):
+        """Single clip: transitions parameter is ignored, no error."""
+        clip = make_clip(tmp_path / "clip.mp4", "red")
+        output = tmp_path / "out.mp4"
+        result = composer.compose(
+            [clip], output,
+            transitions=TransitionEffect(),
+        )
+        assert result.exists()
