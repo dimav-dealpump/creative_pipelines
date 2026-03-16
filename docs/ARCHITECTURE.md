@@ -45,11 +45,14 @@ graph TD
 - **Purpose:** Video composition — normalizing clips to a target resolution and frame rate, then combining them via hard-cut concatenation or xfade transitions.
 - **Key classes:**
   - `VideoComposer` — Main class. `compose(clips, output, resolution, transitions)` normalizes each clip, then either concatenates (hard cuts) or applies xfade transitions between them.
-  - `TransitionType` — Enum of all 52 built-in ffmpeg xfade transitions plus `NONE` (hard cut).
+  - `TransitionType` — Enum of all 58 built-in ffmpeg xfade transitions plus `NONE` (hard cut).
   - `TransitionEffect` — Dataclass: `name` (TransitionType) + `duration` (0.1–2.0s).
   - `get_available_transitions()` — Returns list of xfade transition name strings (for UI dropdowns).
 - **Normalization pipeline:** For each input clip: `fps=30` → `scale` (fit inside target) → `pad` (letterbox/pillarbox) → `libx264`/`aac`. Clips without audio get silent track injected. All normalized to `yuv420p`.
 - **Transition pipeline:** After normalization, builds an ffmpeg `filter_complex` chain: `settb=AVTB` on each input → pairwise `xfade` (or `concat` for NONE) filters. Audio is stripped (`-an`) — the pipeline overlays TTS voiceover later. See [ADR-002](adr/002-xfade-two-pass.md).
+- **Future: audio during transitions** — Two layers to add at the pipeline level (not VideoComposer):
+  1. *Audio crossfade* — `acrossfade` filter chained in parallel with xfade, same durations, to blend original clip audio across transitions.
+  2. *Transition sound effects* (whoosh, swoosh, impact) — pre-made audio files positioned at transition timestamps via `adelay` + `amix`. ffmpeg cannot generate these; use files from Mixkit/Pixabay/etc. Transition timestamps are calculable from the same offset formula used for xfade.
 - **Notes:** Uses `subprocess.run` directly. See [ADR-001](adr/001-subprocess-over-ffmpeg-python.md).
 
 ### voiceover
