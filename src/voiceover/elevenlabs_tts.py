@@ -6,6 +6,11 @@ import logging
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from elevenlabs import ElevenLabs
+    from elevenlabs.types import VoiceSettings
 
 logger = logging.getLogger(__name__)
 
@@ -95,8 +100,8 @@ class VoiceoverGenerator:
 
     def __init__(
         self,
-        client=None,
-        voice_settings=None,
+        client: ElevenLabs | None = None,
+        voice_settings: VoiceSettings | None = None,
     ):
         if client is None:
             from elevenlabs import ElevenLabs
@@ -113,7 +118,7 @@ class VoiceoverGenerator:
         text: str,
         voice_id: str = "default",
         output_path: Path = Path("output/voiceover.mp3"),
-        voice_settings=None,
+        voice_settings: VoiceSettings | None = None,
     ) -> VoiceoverResult:
         if not text.strip():
             raise ValueError("Text must not be empty")
