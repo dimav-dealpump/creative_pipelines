@@ -64,3 +64,65 @@ def _position_to_alignment(position: str) -> int:
     if position not in mapping:
         raise ValueError(f"Unknown position: {position!r}. Use 'bottom', 'center', or 'top'.")
     return mapping[position]
+
+
+class CaptionGenerator:
+    def generate(
+        self,
+        word_timestamps: list[WordTimestamp],
+        style: CaptionStyle | None = None,
+    ) -> str:
+        if style is None:
+            style = CaptionStyle.BOLD_WHITE
+
+        alignment = _position_to_alignment(style.position)
+        groups = _group_words(word_timestamps)
+
+        lines: list[str] = []
+
+        # [Script Info]
+        lines.append("[Script Info]")
+        lines.append("Title: Creative Pipeline Captions")
+        lines.append("ScriptType: v4.00+")
+        lines.append("PlayResX: 1080")
+        lines.append("PlayResY: 1920")
+        lines.append("")
+
+        # [V4+ Styles]
+        lines.append("[V4+ Styles]")
+        lines.append(
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+            "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
+            "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+            "Alignment, MarginL, MarginR, MarginV, Encoding"
+        )
+        lines.append(
+            f"Style: Default,{style.font_name},{style.font_size},"
+            f"{style.primary_color},{style.primary_color},"
+            f"{style.outline_color},&H00000000,"
+            f"0,0,0,0,100,100,0,0,1,"
+            f"{style.outline_width},{style.shadow_depth},{alignment},"
+            f"0,0,{style.margin_v},1"
+        )
+        lines.append("")
+
+        # [Events]
+        lines.append("[Events]")
+        lines.append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text")
+
+        for group in groups:
+            start = _format_ass_time(group[0].start_ms)
+            end = _format_ass_time(group[-1].end_ms)
+
+            if style.animation == "word":
+                text_parts = []
+                for wt in group:
+                    duration_cs = int((wt.end_ms - wt.start_ms) / 10)
+                    text_parts.append(f"{{\\k{duration_cs}}}{wt.word}")
+                text = " ".join(text_parts)
+            else:
+                text = " ".join(wt.word for wt in group)
+
+            lines.append(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{text}")
+
+        return "\n".join(lines) + "\n"

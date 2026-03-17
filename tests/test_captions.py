@@ -1,6 +1,6 @@
 import pytest
 
-from src.captions.ass_generator import _format_ass_time, _position_to_alignment, CaptionStyle, _group_words
+from src.captions.ass_generator import _format_ass_time, _position_to_alignment, CaptionStyle, _group_words, CaptionGenerator
 from src.voiceover.elevenlabs_tts import WordTimestamp
 
 
@@ -74,3 +74,52 @@ def test_caption_style_presets():
     assert CaptionStyle.MINIMAL_CLEAN.shadow_depth == 0
     assert CaptionStyle.MINIMAL_CLEAN.font_size == 36
     assert CaptionStyle.MINIMAL_CLEAN.margin_v == 40
+
+
+def test_generate_valid_ass():
+    ts = _make_timestamps(5)
+    gen = CaptionGenerator()
+    result = gen.generate(ts)
+    assert "[Script Info]" in result
+    assert "[V4+ Styles]" in result
+    assert "[Events]" in result
+    assert "Dialogue:" in result
+
+
+def test_generate_karaoke_tags():
+    ts = [
+        WordTimestamp(word="Hello", start_ms=0, end_ms=300),
+        WordTimestamp(word="world", start_ms=350, end_ms=650),
+    ]
+    gen = CaptionGenerator()
+    result = gen.generate(ts)
+    # 300ms = 30 centiseconds
+    assert "{\\k30}Hello" in result
+    assert "{\\k30}world" in result
+
+
+def test_generate_custom_style():
+    ts = _make_timestamps(2)
+    style = CaptionStyle(font_name="Arial", primary_color="&H000000FF")
+    gen = CaptionGenerator()
+    result = gen.generate(ts, style=style)
+    assert "Arial" in result
+    assert "&H000000FF" in result
+
+
+def test_generate_position_center():
+    ts = _make_timestamps(2)
+    style = CaptionStyle(position="center")
+    gen = CaptionGenerator()
+    result = gen.generate(ts, style=style)
+    # Center = alignment 5, followed by MarginL=0, MarginR=0
+    assert ",5,0,0," in result
+
+
+def test_generate_empty_timestamps():
+    gen = CaptionGenerator()
+    result = gen.generate([])
+    assert "[Script Info]" in result
+    assert "[V4+ Styles]" in result
+    assert "[Events]" in result
+    assert "Dialogue:" not in result
