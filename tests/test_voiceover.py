@@ -1,6 +1,16 @@
+import base64
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
-from src.voiceover.elevenlabs_tts import VoiceoverResult, WordTimestamp
+import pytest
+
+from src.voiceover.elevenlabs_tts import (
+    VoiceoverGenerator,
+    VoiceoverResult,
+    WordTimestamp,
+    _chars_to_words,
+    _distribute_words,
+)
 
 
 def test_word_timestamp_fields():
@@ -21,17 +31,11 @@ def test_voiceover_result_fields():
     assert len(result.word_timestamps) == 1
 
 
-from src.voiceover.elevenlabs_tts import VoiceoverGenerator
-
-
 def test_estimate_cost():
     gen = VoiceoverGenerator(client=object())  # dummy client, not used
     assert gen.estimate_cost("hello") == 5 * 0.0003
     assert gen.estimate_cost("") == 0.0
     assert gen.estimate_cost("a" * 1000) == 1000 * 0.0003
-
-
-from src.voiceover.elevenlabs_tts import _chars_to_words
 
 
 def test_chars_to_words():
@@ -63,9 +67,6 @@ def test_chars_to_words_multiple_spaces():
     assert words[1].word == "b"
 
 
-from src.voiceover.elevenlabs_tts import _distribute_words
-
-
 def test_distribute_words():
     words = _distribute_words("Hello world foo", duration_seconds=3.0)
     assert len(words) == 3
@@ -78,3 +79,126 @@ def test_distribute_words_single():
     words = _distribute_words("Hello", duration_seconds=1.5)
     assert len(words) == 1
     assert words[0] == WordTimestamp(word="Hello", start_ms=0, end_ms=1500)
+
+
+# --- generate() tests ---
+
+
+def _make_mock_response(*, with_alignment=True, audio_bytes=b"fake-mp3-data"):
+    """Build a mock ElevenLabs convert_with_timestamps response."""
+    response = MagicMock()
+    response.audio_base_64 = base64.b64encode(audio_bytes).decode()
+
+    if with_alignment:
+        response.alignment.characters = ["H", "i", " ", "y", "o"]
+        response.alignment.character_start_times_seconds = [0.0, 0.1, 0.2, 0.3, 0.4]
+        response.alignment.character_end_times_seconds = [0.1, 0.2, 0.3, 0.4, 0.5]
+    else:
+        response.alignment = None
+
+    return response
+
+
+def test_generate_with_timestamps(tmp_path):
+    mock_client = MagicMock()
+    mock_client.text_to_speech.convert_with_timestamps.return_value = (
+        _make_mock_response(with_alignment=True)
+    )
+
+    gen = VoiceoverGenerator(client=mock_client)
+    output = tmp_path / "voice.mp3"
+
+    with patch("src.voiceover.elevenlabs_tts._get_duration", return_value=0.5):
+        result = gen.generate(text="Hi yo", voice_id="test-voice", output_path=output)
+
+    assert result.audio_path == output
+    assert result.duration_seconds == 0.5
+    assert len(result.word_timestamps) == 2
+    assert result.word_timestamps[0].word == "Hi"
+    assert result.word_timestamps[1].word == "yo"
+
+    # Verify audio bytes were written
+    assert output.read_bytes() == b"fake-mp3-data"
+
+    # Verify API was called correctly
+    mock_client.text_to_speech.convert_with_timestamps.assert_called_once()
+    call_kwargs = mock_client.text_to_speech.convert_with_timestamps.call_args
+    assert call_kwargs.kwargs["text"] == "Hi yo"
+    assert call_kwargs.kwargs["model_id"] == "eleven_multilingual_v2"
+
+
+def test_generate_fallback_timestamps(tmp_path):
+    mock_client = MagicMock()
+    mock_client.text_to_speech.convert_with_timestamps.return_value = (
+        _make_mock_response(with_alignment=False)
+    )
+
+    gen = VoiceoverGenerator(client=mock_client)
+    output = tmp_path / "voice.mp3"
+
+    with patch("src.voiceover.elevenlabs_tts._get_duration", return_value=2.0):
+        result = gen.generate(text="one two", voice_id="v", output_path=output)
+
+    assert len(result.word_timestamps) == 2
+    assert result.word_timestamps[0] == WordTimestamp(word="one", start_ms=0, end_ms=1000)
+    assert result.word_timestamps[1] == WordTimestamp(word="two", start_ms=1000, end_ms=2000)
+
+
+def test_generate_empty_text_raises():
+    gen = VoiceoverGenerator(client=MagicMock())
+    with pytest.raises(ValueError, match="empty"):
+        gen.generate(text="", output_path=Path("out.mp3"))
+    with pytest.raises(ValueError, match="empty"):
+        gen.generate(text="   ", output_path=Path("out.mp3"))
+
+
+def test_default_voice_id(tmp_path):
+    mock_client = MagicMock()
+    mock_client.text_to_speech.convert_with_timestamps.return_value = (
+        _make_mock_response(with_alignment=False)
+    )
+
+    gen = VoiceoverGenerator(client=mock_client)
+    output = tmp_path / "voice.mp3"
+
+    with patch("src.voiceover.elevenlabs_tts._get_duration", return_value=1.0):
+        gen.generate(text="test", output_path=output)
+
+    call_args = mock_client.text_to_speech.convert_with_timestamps.call_args
+    # "default" should resolve to settings.elevenlabs_voice_id
+    assert call_args.args[0] == "21m00Tcm4TlvDq8ikWAM"
+
+
+def test_voice_settings_passthrough(tmp_path):
+    mock_client = MagicMock()
+    mock_client.text_to_speech.convert_with_timestamps.return_value = (
+        _make_mock_response(with_alignment=False)
+    )
+
+    mock_settings = MagicMock()  # stand-in for VoiceSettings
+    gen = VoiceoverGenerator(client=mock_client, voice_settings=mock_settings)
+    output = tmp_path / "voice.mp3"
+
+    with patch("src.voiceover.elevenlabs_tts._get_duration", return_value=1.0):
+        gen.generate(text="test", voice_id="v", output_path=output)
+
+    call_kwargs = mock_client.text_to_speech.convert_with_timestamps.call_args.kwargs
+    assert call_kwargs["voice_settings"] is mock_settings
+
+
+def test_voice_settings_per_call_override(tmp_path):
+    mock_client = MagicMock()
+    mock_client.text_to_speech.convert_with_timestamps.return_value = (
+        _make_mock_response(with_alignment=False)
+    )
+
+    instance_settings = MagicMock()
+    call_settings = MagicMock()
+    gen = VoiceoverGenerator(client=mock_client, voice_settings=instance_settings)
+    output = tmp_path / "voice.mp3"
+
+    with patch("src.voiceover.elevenlabs_tts._get_duration", return_value=1.0):
+        gen.generate(text="test", voice_id="v", output_path=output, voice_settings=call_settings)
+
+    call_kwargs = mock_client.text_to_speech.convert_with_timestamps.call_args.kwargs
+    assert call_kwargs["voice_settings"] is call_settings

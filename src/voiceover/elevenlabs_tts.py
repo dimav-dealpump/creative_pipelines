@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import base64
+import json
 import logging
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -70,6 +73,23 @@ def _distribute_words(text: str, duration_seconds: float) -> list[WordTimestamp]
     ]
 
 
+def _get_duration(audio_path: Path) -> float:
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "quiet",
+            "-print_format", "json",
+            "-show_format",
+            str(audio_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"ffprobe failed: {result.stderr}")
+    info = json.loads(result.stdout)
+    return float(info["format"]["duration"])
+
+
 class VoiceoverGenerator:
     COST_PER_CHAR = 0.0003
 
@@ -87,3 +107,50 @@ class VoiceoverGenerator:
 
     def estimate_cost(self, text: str) -> float:
         return len(text) * self.COST_PER_CHAR
+
+    def generate(
+        self,
+        text: str,
+        voice_id: str = "default",
+        output_path: Path = Path("output/voiceover.mp3"),
+        voice_settings=None,
+    ) -> VoiceoverResult:
+        if not text.strip():
+            raise ValueError("Text must not be empty")
+
+        if voice_id == "default":
+            from src.config import settings
+            voice_id = settings.elevenlabs_voice_id
+
+        effective_settings = voice_settings or self._voice_settings
+
+        logger.info("Generating voiceover: %d chars, voice=%s", len(text), voice_id)
+        response = self._client.text_to_speech.convert_with_timestamps(
+            voice_id,
+            text=text,
+            model_id="eleven_multilingual_v2",
+            output_format="mp3_44100_128",
+            voice_settings=effective_settings,
+        )
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        audio_bytes = base64.b64decode(response.audio_base_64)
+        output_path.write_bytes(audio_bytes)
+
+        duration = _get_duration(output_path)
+
+        if response.alignment is not None:
+            word_timestamps = _chars_to_words(
+                response.alignment.characters,
+                response.alignment.character_start_times_seconds,
+                response.alignment.character_end_times_seconds,
+            )
+        else:
+            logger.warning("No alignment data, falling back to even distribution")
+            word_timestamps = _distribute_words(text, duration)
+
+        return VoiceoverResult(
+            audio_path=output_path,
+            duration_seconds=duration,
+            word_timestamps=word_timestamps,
+        )
