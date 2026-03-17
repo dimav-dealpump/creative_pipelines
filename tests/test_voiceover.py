@@ -61,3 +61,20 @@ def test_chars_to_words_multiple_spaces():
     assert len(words) == 2
     assert words[0].word == "a"
     assert words[1].word == "b"
+
+
+from src.voiceover.elevenlabs_tts import _distribute_words
+
+
+def test_distribute_words():
+    words = _distribute_words("Hello world foo", duration_seconds=3.0)
+    assert len(words) == 3
+    assert words[0] == WordTimestamp(word="Hello", start_ms=0, end_ms=1000)
+    assert words[1] == WordTimestamp(word="world", start_ms=1000, end_ms=2000)
+    assert words[2] == WordTimestamp(word="foo", start_ms=2000, end_ms=3000)
+
+
+def test_distribute_words_single():
+    words = _distribute_words("Hello", duration_seconds=1.5)
+    assert len(words) == 1
+    assert words[0] == WordTimestamp(word="Hello", start_ms=0, end_ms=1500)

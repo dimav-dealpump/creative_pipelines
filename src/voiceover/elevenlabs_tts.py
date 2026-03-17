@@ -55,6 +55,21 @@ def _chars_to_words(
     return words
 
 
+def _distribute_words(text: str, duration_seconds: float) -> list[WordTimestamp]:
+    words = text.split()
+    if not words:
+        return []
+    ms_per_word = (duration_seconds * 1000) / len(words)
+    return [
+        WordTimestamp(
+            word=w,
+            start_ms=int(i * ms_per_word),
+            end_ms=int((i + 1) * ms_per_word),
+        )
+        for i, w in enumerate(words)
+    ]
+
+
 class VoiceoverGenerator:
     COST_PER_CHAR = 0.0003
 
