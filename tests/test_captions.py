@@ -1,6 +1,39 @@
 import pytest
 
-from src.captions.ass_generator import _format_ass_time, _position_to_alignment, CaptionStyle
+from src.captions.ass_generator import _format_ass_time, _position_to_alignment, CaptionStyle, _group_words
+from src.voiceover.elevenlabs_tts import WordTimestamp
+
+
+def _make_timestamps(n: int) -> list[WordTimestamp]:
+    """Create n dummy WordTimestamps spaced 100ms apart."""
+    return [
+        WordTimestamp(word=f"word{i}", start_ms=i * 100, end_ms=(i + 1) * 100)
+        for i in range(n)
+    ]
+
+
+def test_group_words_basic():
+    ts = _make_timestamps(10)
+    groups = _group_words(ts)
+    assert len(groups) == 3
+    assert len(groups[0]) == 4
+    assert len(groups[1]) == 4
+    assert len(groups[2]) == 2
+
+
+def test_group_words_single():
+    ts = _make_timestamps(1)
+    groups = _group_words(ts)
+    assert len(groups) == 1
+    assert len(groups[0]) == 1
+
+
+def test_group_words_exact_multiple():
+    ts = _make_timestamps(8)
+    groups = _group_words(ts, max_words=4)
+    assert len(groups) == 2
+    assert len(groups[0]) == 4
+    assert len(groups[1]) == 4
 
 
 def test_format_ass_time():
