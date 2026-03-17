@@ -21,6 +21,40 @@ class VoiceoverResult:
     word_timestamps: list[WordTimestamp]
 
 
+def _chars_to_words(
+    characters: list[str],
+    start_times: list[float],
+    end_times: list[float],
+) -> list[WordTimestamp]:
+    words: list[WordTimestamp] = []
+    current_word = ""
+    word_start: float | None = None
+
+    for i, char in enumerate(characters):
+        if char == " ":
+            if current_word and word_start is not None:
+                words.append(WordTimestamp(
+                    word=current_word,
+                    start_ms=int(word_start * 1000),
+                    end_ms=int(end_times[i - 1] * 1000),
+                ))
+                current_word = ""
+                word_start = None
+        else:
+            if word_start is None:
+                word_start = start_times[i]
+            current_word += char
+
+    if current_word and word_start is not None:
+        words.append(WordTimestamp(
+            word=current_word,
+            start_ms=int(word_start * 1000),
+            end_ms=int(end_times[len(characters) - 1] * 1000),
+        ))
+
+    return words
+
+
 class VoiceoverGenerator:
     COST_PER_CHAR = 0.0003
 
