@@ -1,8 +1,10 @@
 # Voiceover Generator Design
 
+**Status:** Implemented (2026-03-17)
+
 ## Summary
 
-Implement `VoiceoverGenerator` in `src/voiceover/elevenlabs_tts.py` — a class that generates TTS audio via the ElevenLabs API, returns word-level timestamps derived from character-level alignment data, and estimates API cost.
+`VoiceoverGenerator` in `src/voiceover/elevenlabs_tts.py` — a class that generates TTS audio via the ElevenLabs API, returns word-level timestamps derived from character-level alignment data, and estimates API cost.
 
 ## Data Model
 
@@ -45,9 +47,9 @@ def generate(
 
 **Flow:**
 
-1. Resolve `voice_id`: if `"default"`, use `settings.elevenlabs_voice_id`.
-2. Call `client.text_to_speech.convert_with_timestamps(text=text, voice_id=voice_id, model_id="eleven_multilingual_v2", output_format="mp3_44100_128", voice_settings=voice_settings or self.voice_settings)`.
-3. Validate input: raise `ValueError` if `text` is empty/whitespace-only.
+1. Validate input: raise `ValueError` if `text` is empty/whitespace-only.
+2. Resolve `voice_id`: if `"default"`, use `settings.elevenlabs_voice_id`.
+3. Call `client.text_to_speech.convert_with_timestamps(voice_id, text=text, model_id="eleven_multilingual_v2", output_format="mp3_44100_128", voice_settings=voice_settings or self._voice_settings)`. Note: `voice_id` is passed as positional arg per the SDK signature.
 4. Ensure output directory exists: `output_path.parent.mkdir(parents=True, exist_ok=True)`.
 5. Decode `response.audio_base_64` (note: SDK field uses underscore before `64`) and write to `output_path`.
 6. Get audio duration via `ffprobe` (already a project dependency pattern — see `tests/conftest.py`).
@@ -104,27 +106,41 @@ timestamps = [
 ]
 ```
 
+## Helper Functions
+
+Two module-level helpers extracted for testability:
+
+- `_chars_to_words(characters, start_times, end_times) -> list[WordTimestamp]` — aggregates character-level alignment into words
+- `_distribute_words(text, duration_seconds) -> list[WordTimestamp]` — even distribution fallback (guards against empty word list)
+- `_get_duration(audio_path) -> float` — gets audio duration via ffprobe
+
 ## Dependencies
 
-- `elevenlabs` ^1.0.0 (already in pyproject.toml, needs `poetry install`)
+- `elevenlabs` ^1.0.0 (already in pyproject.toml)
 - `ffprobe` (already required by the project for video composition)
 - No new dependencies needed.
 
 ## Tests (`tests/test_voiceover.py`)
 
-All tests mock the ElevenLabs client — no real API calls.
+All tests mock the ElevenLabs client — no real API calls. 14 tests total:
 
-1. **test_generate_with_timestamps** — mock `convert_with_timestamps` returning a response with base64 audio + alignment data. Mock `ffprobe` for duration. Assert `VoiceoverResult` fields are correct, word timestamps match expected aggregation, and audio bytes were written to `output_path`.
+**Unit tests:**
+1. **test_word_timestamp_fields** — dataclass field verification
+2. **test_voiceover_result_fields** — dataclass field verification
+3. **test_estimate_cost** — `estimate_cost("hello")` returns `5 * 0.0003 = 0.0015`
+4. **test_chars_to_words** — two-word aggregation from character alignment
+5. **test_chars_to_words_single_word** — single word edge case
+6. **test_chars_to_words_multiple_spaces** — consecutive spaces handled
+7. **test_distribute_words** — even distribution across 3 words
+8. **test_distribute_words_single** — single word distribution
 
-2. **test_generate_fallback_timestamps** — mock response with `alignment=None`. Assert words are evenly distributed across the duration.
-
-3. **test_generate_empty_text_raises** — assert `generate("")` raises `ValueError`.
-
-4. **test_estimate_cost** — assert `estimate_cost("hello")` returns `5 * 0.0003 = 0.0015`.
-
-5. **test_default_voice_id** — assert that when `voice_id="default"`, the call uses `settings.elevenlabs_voice_id`.
-
-6. **test_voice_settings_passthrough** — assert that `VoiceSettings` object is forwarded to the API call.
+**Integration tests (mocked API):**
+9. **test_generate_with_timestamps** — full happy path with alignment data, verifies audio file written
+10. **test_generate_fallback_timestamps** — `alignment=None`, falls back to even distribution
+11. **test_generate_empty_text_raises** — empty/whitespace text raises `ValueError`
+12. **test_default_voice_id** — `"default"` resolves to `settings.elevenlabs_voice_id`
+13. **test_voice_settings_passthrough** — instance-level `VoiceSettings` forwarded to API
+14. **test_voice_settings_per_call_override** — per-call settings override instance settings
 
 ## Future Extension Points
 

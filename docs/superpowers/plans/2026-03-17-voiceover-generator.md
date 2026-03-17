@@ -1,6 +1,6 @@
 # Voiceover Generator Implementation Plan
 
-> **For agentic workers:** REQUIRED: Use superpowers:subagent-driven-development (if subagents available) or superpowers:executing-plans to implement this plan. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED: Use superpowers:subagent-driven-development (if subagents available) or superpowers:executing-plans to implement this plan. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Implement `VoiceoverGenerator` class that generates TTS audio via ElevenLabs API with word-level timestamps.
 
@@ -28,12 +28,12 @@
 **Files:**
 - Modify: `src/config.py:7` (add `elevenlabs_voice_id` field after `elevenlabs_api_key`)
 
-- [ ] **Step 1: Install elevenlabs package**
+- [x] **Step 1: Install elevenlabs package**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry install`
 Expected: All dependencies resolve including elevenlabs ^1.0.0
 
-- [ ] **Step 2: Add `elevenlabs_voice_id` to config**
+- [x] **Step 2: Add `elevenlabs_voice_id` to config**
 
 In `src/config.py`, add after line 7 (`elevenlabs_api_key: str = ""`):
 
@@ -41,12 +41,12 @@ In `src/config.py`, add after line 7 (`elevenlabs_api_key: str = ""`):
     elevenlabs_voice_id: str = "21m00Tcm4TlvDq8ikWAM"  # Rachel
 ```
 
-- [ ] **Step 3: Verify config loads**
+- [x] **Step 3: Verify config loads**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run python -c "from src.config import settings; print(settings.elevenlabs_voice_id)"`
 Expected: `21m00Tcm4TlvDq8ikWAM`
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add src/config.py
@@ -61,7 +61,7 @@ git commit -m "feat: add elevenlabs_voice_id to config"
 - Create: `src/voiceover/elevenlabs_tts.py`
 - Create: `tests/test_voiceover.py`
 
-- [ ] **Step 1: Write failing test for WordTimestamp and VoiceoverResult**
+- [x] **Step 1: Write failing test for WordTimestamp and VoiceoverResult**
 
 Create `tests/test_voiceover.py`:
 
@@ -89,12 +89,12 @@ def test_voiceover_result_fields():
     assert len(result.word_timestamps) == 1
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py -v`
 Expected: FAIL with `ImportError`
 
-- [ ] **Step 3: Write minimal dataclasses**
+- [x] **Step 3: Write minimal dataclasses**
 
 Create `src/voiceover/elevenlabs_tts.py`:
 
@@ -119,12 +119,12 @@ class VoiceoverResult:
     word_timestamps: list[WordTimestamp]
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py -v`
 Expected: 2 PASSED
 
-- [ ] **Step 5: Write failing test for estimate_cost**
+- [x] **Step 5: Write failing test for estimate_cost**
 
 Append to `tests/test_voiceover.py`:
 
@@ -139,12 +139,12 @@ def test_estimate_cost():
     assert gen.estimate_cost("a" * 1000) == 1000 * 0.0003
 ```
 
-- [ ] **Step 6: Run test to verify it fails**
+- [x] **Step 6: Run test to verify it fails**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py::test_estimate_cost -v`
 Expected: FAIL with `ImportError` (VoiceoverGenerator doesn't exist)
 
-- [ ] **Step 7: Implement VoiceoverGenerator skeleton with estimate_cost**
+- [x] **Step 7: Implement VoiceoverGenerator skeleton with estimate_cost**
 
 Append to `src/voiceover/elevenlabs_tts.py`:
 
@@ -173,12 +173,12 @@ class VoiceoverGenerator:
         return len(text) * self.COST_PER_CHAR
 ```
 
-- [ ] **Step 8: Run tests to verify all pass**
+- [x] **Step 8: Run tests to verify all pass**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py -v`
 Expected: 3 PASSED
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add src/voiceover/elevenlabs_tts.py tests/test_voiceover.py
@@ -193,7 +193,7 @@ git commit -m "feat: add voiceover dataclasses and estimate_cost"
 - Modify: `src/voiceover/elevenlabs_tts.py`
 - Modify: `tests/test_voiceover.py`
 
-- [ ] **Step 1: Write failing test for character-to-word aggregation**
+- [x] **Step 1: Write failing test for character-to-word aggregation**
 
 Append to `tests/test_voiceover.py`:
 
@@ -230,12 +230,12 @@ def test_chars_to_words_multiple_spaces():
     assert words[1].word == "b"
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py::test_chars_to_words -v`
 Expected: FAIL with `ImportError`
 
-- [ ] **Step 3: Implement `_chars_to_words`**
+- [x] **Step 3: Implement `_chars_to_words`**
 
 Add to `src/voiceover/elevenlabs_tts.py` (before the class):
 
@@ -274,12 +274,12 @@ def _chars_to_words(
     return words
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py -v`
 Expected: 6 PASSED
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/voiceover/elevenlabs_tts.py tests/test_voiceover.py
@@ -294,7 +294,7 @@ git commit -m "feat: add character-to-word timestamp aggregation"
 - Modify: `src/voiceover/elevenlabs_tts.py`
 - Modify: `tests/test_voiceover.py`
 
-- [ ] **Step 1: Write failing test for fallback distribution**
+- [x] **Step 1: Write failing test for fallback distribution**
 
 Append to `tests/test_voiceover.py`:
 
@@ -316,12 +316,12 @@ def test_distribute_words_single():
     assert words[0] == WordTimestamp(word="Hello", start_ms=0, end_ms=1500)
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py::test_distribute_words -v`
 Expected: FAIL with `ImportError`
 
-- [ ] **Step 3: Implement `_distribute_words`**
+- [x] **Step 3: Implement `_distribute_words`**
 
 Add to `src/voiceover/elevenlabs_tts.py` (after `_chars_to_words`):
 
@@ -341,12 +341,12 @@ def _distribute_words(text: str, duration_seconds: float) -> list[WordTimestamp]
     ]
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py -v`
 Expected: 8 PASSED
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/voiceover/elevenlabs_tts.py tests/test_voiceover.py
@@ -361,7 +361,7 @@ git commit -m "feat: add fallback word timestamp distribution"
 - Modify: `src/voiceover/elevenlabs_tts.py`
 - Modify: `tests/test_voiceover.py`
 
-- [ ] **Step 1: Write failing test for generate with timestamps**
+- [x] **Step 1: Write failing test for generate with timestamps**
 
 Append to `tests/test_voiceover.py`:
 
@@ -413,12 +413,12 @@ def test_generate_with_timestamps(tmp_path):
     assert call_kwargs.kwargs["model_id"] == "eleven_multilingual_v2"
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py::test_generate_with_timestamps -v`
 Expected: FAIL (generate method not implemented)
 
-- [ ] **Step 3: Implement generate() and _get_duration helper**
+- [x] **Step 3: Implement generate() and _get_duration helper**
 
 Update `VoiceoverGenerator` in `src/voiceover/elevenlabs_tts.py`. Add imports at the top:
 
@@ -499,12 +499,12 @@ Add `generate` method to `VoiceoverGenerator`:
         )
 ```
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py::test_generate_with_timestamps -v`
 Expected: PASS
 
-- [ ] **Step 5: Write failing test for fallback path**
+- [x] **Step 5: Write failing test for fallback path**
 
 Append to `tests/test_voiceover.py`:
 
@@ -526,12 +526,12 @@ def test_generate_fallback_timestamps(tmp_path):
     assert result.word_timestamps[1] == WordTimestamp(word="two", start_ms=1000, end_ms=2000)
 ```
 
-- [ ] **Step 6: Run test to verify it passes** (should pass already since generate is implemented)
+- [x] **Step 6: Run test to verify it passes** (should pass already since generate is implemented)
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py::test_generate_fallback_timestamps -v`
 Expected: PASS
 
-- [ ] **Step 7: Write test for empty text validation**
+- [x] **Step 7: Write test for empty text validation**
 
 Append to `tests/test_voiceover.py`:
 
@@ -547,12 +547,12 @@ def test_generate_empty_text_raises():
         gen.generate(text="   ", output_path=Path("out.mp3"))
 ```
 
-- [ ] **Step 8: Run test to verify it passes**
+- [x] **Step 8: Run test to verify it passes**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py::test_generate_empty_text_raises -v`
 Expected: PASS
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add src/voiceover/elevenlabs_tts.py tests/test_voiceover.py
@@ -566,7 +566,7 @@ git commit -m "feat: implement VoiceoverGenerator.generate with timestamps"
 **Files:**
 - Modify: `tests/test_voiceover.py`
 
-- [ ] **Step 1: Write test for default voice_id resolution**
+- [x] **Step 1: Write test for default voice_id resolution**
 
 Append to `tests/test_voiceover.py`:
 
@@ -588,7 +588,7 @@ def test_default_voice_id(tmp_path):
     assert call_args.args[0] == "21m00Tcm4TlvDq8ikWAM"
 ```
 
-- [ ] **Step 2: Write test for voice_settings passthrough**
+- [x] **Step 2: Write test for voice_settings passthrough**
 
 Append to `tests/test_voiceover.py`:
 
@@ -628,12 +628,12 @@ def test_voice_settings_per_call_override(tmp_path):
     assert call_kwargs["voice_settings"] is call_settings
 ```
 
-- [ ] **Step 3: Run all tests**
+- [x] **Step 3: Run all tests**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest tests/test_voiceover.py -v`
 Expected: All PASSED
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add tests/test_voiceover.py
@@ -647,7 +647,7 @@ git commit -m "test: add voice_id and voice_settings tests"
 **Files:**
 - Modify: `src/voiceover/__init__.py`
 
-- [ ] **Step 1: Add re-exports to `__init__.py`**
+- [x] **Step 1: Add re-exports to `__init__.py`**
 
 Write `src/voiceover/__init__.py`:
 
@@ -661,22 +661,22 @@ from src.voiceover.elevenlabs_tts import (
 __all__ = ["VoiceoverGenerator", "VoiceoverResult", "WordTimestamp"]
 ```
 
-- [ ] **Step 2: Verify imports work from package**
+- [x] **Step 2: Verify imports work from package**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run python -c "from src.voiceover import VoiceoverGenerator, VoiceoverResult, WordTimestamp; print('OK')"`
 Expected: `OK`
 
-- [ ] **Step 3: Run full test suite**
+- [x] **Step 3: Run full test suite**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run pytest -v`
 Expected: All tests pass (voiceover + existing ffmpeg tests)
 
-- [ ] **Step 4: Run linter**
+- [x] **Step 4: Run linter**
 
 Run: `cd /Users/Dmytro/PycharmProjects/creative_pipeline && poetry run ruff check src/voiceover tests/test_voiceover.py`
 Expected: No errors. Fix any issues found.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/voiceover/__init__.py
@@ -690,7 +690,7 @@ git commit -m "feat: add voiceover module exports"
 **Files:**
 - Modify: `docs/ARCHITECTURE.md:59-63`
 
-- [ ] **Step 1: Update voiceover module section**
+- [x] **Step 1: Update voiceover module section**
 
 Replace the voiceover section in `docs/ARCHITECTURE.md` (lines 59-63) with:
 
@@ -708,7 +708,7 @@ Replace the voiceover section in `docs/ARCHITECTURE.md` (lines 59-63) with:
 - **Config:** `elevenlabs_voice_id` (default: Rachel / `21m00Tcm4TlvDq8ikWAM`), `elevenlabs_api_key`.
 ```
 
-- [ ] **Step 2: Update config section to mention new field**
+- [x] **Step 2: Update config section to mention new field**
 
 In the config section, update the `Settings` key classes bullet to include `elevenlabs_voice_id`:
 
@@ -716,7 +716,7 @@ In the config section, update the `Settings` key classes bullet to include `elev
   - `Settings(BaseSettings)` -- Pydantic settings model with fields for `elevenlabs_api_key`, `elevenlabs_voice_id`, `openai_api_key`, and `database_url`.
 ```
 
-- [ ] **Step 3: Update testing section**
+- [x] **Step 3: Update testing section**
 
 Add to the "Current coverage" section:
 
@@ -726,7 +726,7 @@ Add to the "Current coverage" section:
   - Integration (mocked API): generate with timestamps, generate with fallback, empty text validation, default voice_id resolution, voice_settings passthrough.
 ```
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/ARCHITECTURE.md
