@@ -123,3 +123,13 @@ def test_generate_empty_timestamps():
     assert "[V4+ Styles]" in result
     assert "[Events]" in result
     assert "Dialogue:" not in result
+
+
+def test_save_writes_file(tmp_path):
+    gen = CaptionGenerator()
+    content = gen.generate(_make_timestamps(3))
+    out = tmp_path / "subs" / "test.ass"
+    result = gen.save(content, out)
+    assert result == out
+    assert out.exists()
+    assert out.read_text(encoding="utf-8") == content

@@ -126,3 +126,8 @@ class CaptionGenerator:
             lines.append(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{text}")
 
         return "\n".join(lines) + "\n"
+
+    def save(self, ass_content: str, output_path: Path) -> Path:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(ass_content, encoding="utf-8")
+        return output_path
