@@ -1,6 +1,40 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
+
+
+@dataclass
+class CaptionStyle:
+    font_name: str = "Montserrat Bold"
+    font_size: int = 48
+    primary_color: str = "&H00FFFFFF"
+    outline_color: str = "&H00000000"
+    outline_width: int = 3
+    shadow_depth: int = 0
+    position: str = "bottom"
+    margin_v: int = 60
+    animation: str = "word"
+
+    BOLD_WHITE: ClassVar[CaptionStyle]
+    YELLOW_HIGHLIGHT: ClassVar[CaptionStyle]
+    MINIMAL_CLEAN: ClassVar[CaptionStyle]
+
+
+CaptionStyle.BOLD_WHITE = CaptionStyle()
+CaptionStyle.YELLOW_HIGHLIGHT = CaptionStyle(
+    primary_color="&H0000FFFF",
+    outline_width=4,
+    position="center",
+    font_size=52,
+)
+CaptionStyle.MINIMAL_CLEAN = CaptionStyle(
+    font_size=36,
+    outline_width=0,
+    shadow_depth=0,
+    margin_v=40,
+)
 
 
 def _format_ass_time(ms: int) -> str:
