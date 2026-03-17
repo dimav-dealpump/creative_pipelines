@@ -2,7 +2,7 @@
 
 ## Overview
 
-Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering, asset management, and exposes these capabilities through a UI layer. The project is in early development: the ffmpeg video composition module is implemented, while the remaining modules exist as empty scaffolding.
+Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering, asset management, and exposes these capabilities through a UI layer. The project is in early development: the ffmpeg and voiceover modules are implemented, while the remaining modules exist as empty scaffolding.
 
 ## Module Map
 
@@ -35,7 +35,7 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Centralized application settings loaded from environment variables and `.env` files.
 - **Key classes:**
-  - `Settings(BaseSettings)` -- Pydantic settings model with fields for `elevenlabs_api_key`, `openai_api_key`, and `database_url`.
+  - `Settings(BaseSettings)` -- Pydantic settings model with fields for `elevenlabs_api_key`, `elevenlabs_voice_id`, `openai_api_key`, and `database_url`.
   - `settings` -- Module-level singleton instance.
 
 ### ffmpeg
@@ -53,13 +53,20 @@ graph TD
 - **Future: audio during transitions** — Two layers to add at the pipeline level (not VideoComposer):
   1. *Audio crossfade* — `acrossfade` filter chained in parallel with xfade, same durations, to blend original clip audio across transitions.
   2. *Transition sound effects* (whoosh, swoosh, impact) — pre-made audio files positioned at transition timestamps via `adelay` + `amix`. ffmpeg cannot generate these; use files from Mixkit/Pixabay/etc. Transition timestamps are calculable from the same offset formula used for xfade.
+  3. *Sound effect trimming* — many SFX files have trailing silence or near-zero tails. Before aligning, detect where the actual sound ends (e.g., RMS/peak threshold) and trim to the active portion. Then either stretch/compress the trimmed audio to match the transition duration (`atempo` filter) or adjust the transition duration to match the audio. This should be automated — manual trimming per file doesn't scale.
 - **Notes:** Uses `subprocess.run` directly. See [ADR-001](adr/001-subprocess-over-ffmpeg-python.md).
 
 ### voiceover
 
 - **Path:** `src/voiceover/`
-- **Status:** Skeleton -- not yet implemented
-- **Purpose:** Generate voiceover audio from text, likely via the ElevenLabs API (dependency already declared).
+- **Status:** Implemented
+- **Purpose:** Generate voiceover audio from text via the ElevenLabs API, with word-level timestamps.
+- **Key classes:**
+  - `VoiceoverGenerator` — Main class. `generate(text, voice_id, output_path, voice_settings)` calls ElevenLabs `convert_with_timestamps`, writes mp3, returns `VoiceoverResult` with word timestamps. Falls back to even distribution if alignment unavailable.
+  - `VoiceoverResult` — Dataclass: `audio_path` (Path), `duration_seconds` (float), `word_timestamps` (list[WordTimestamp]).
+  - `WordTimestamp` — Dataclass: `word` (str), `start_ms` (int), `end_ms` (int).
+  - `estimate_cost(text)` — Estimates API cost based on character count.
+- **Config:** `elevenlabs_voice_id` (default: Rachel / `21m00Tcm4TlvDq8ikWAM`), `elevenlabs_api_key`.
 
 ### captions
 
@@ -122,8 +129,10 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `src/config.py` | Application settings (env vars, `.env`) |
 | `src/ffmpeg/composer.py` | VideoComposer -- clip normalization and concatenation |
 | `src/ffmpeg/transitions.py` | TransitionType enum, TransitionEffect dataclass |
+| `src/voiceover/elevenlabs_tts.py` | VoiceoverGenerator, dataclasses, timestamp helpers |
 | `tests/test_composer.py` | Tests for VideoComposer (unit + integration) |
 | `tests/test_transitions.py` | Tests for transition effects (unit + integration) |
+| `tests/test_voiceover.py` | Tests for VoiceoverGenerator (unit + mocked API) |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
 | `docs/adr/` | Architecture Decision Records |
@@ -155,6 +164,9 @@ make lint          # or: poetry run ruff check src tests
 - `src/ffmpeg/transitions.py` — covered by `tests/test_transitions.py`:
   - Unit: enum member count, dataclass defaults, duration validation, string conversion.
   - Integration: uniform transition, per-pair transitions, NONE mixed, backward compat, audio stripping.
+- `src/voiceover/elevenlabs_tts.py` -- covered by `tests/test_voiceover.py`:
+  - Unit: dataclass construction, cost estimation, character-to-word aggregation, fallback distribution.
+  - Integration (mocked API): generate with timestamps, generate with fallback, empty text validation, default voice_id resolution, voice_settings passthrough.
 - All other modules are empty skeletons with no tests yet.
 
 **Manual testing:**
