@@ -2,7 +2,7 @@
 
 ## Overview
 
-Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering, asset management, and exposes these capabilities through a UI layer. The project is in early development: the ffmpeg and voiceover modules are implemented, while the remaining modules exist as empty scaffolding.
+Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), asset management, and exposes these capabilities through a UI layer. The project is in early development: the ffmpeg, voiceover, and captions modules are implemented, while the remaining modules exist as empty scaffolding.
 
 ## Module Map
 
@@ -122,7 +122,7 @@ flowchart LR
 | pytest | ^8.0.0 | Test runner (dev) |
 | ruff | ^0.4.0 | Linter and formatter (dev) |
 
-External system dependency: **ffmpeg** (and **ffprobe**) must be installed on the host (`brew install ffmpeg` on macOS).
+External system dependency: **ffmpeg** (and **ffprobe**) must be installed on the host. For subtitle burning, ffmpeg must be compiled with **libass** support. On macOS: `brew install homebrew-ffmpeg/ffmpeg/ffmpeg` (the default Homebrew formula lacks libass).
 
 ## Key Files
 
@@ -141,6 +141,7 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `tests/test_captions.py` | Tests for CaptionGenerator (unit + integration) |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
+| `try_full_pipeline.py` | End-to-end test -- compose, voiceover, subtitles into `output/final_with_subtitles.mp4` |
 | `docs/adr/` | Architecture Decision Records |
 
 ## Testing
@@ -181,7 +182,12 @@ make lint          # or: poetry run ruff check src tests
 **Manual testing:**
 
 ```bash
-# Drop clips into assets/, then:
+# Simple composition (hard cuts):
 python try_compose.py
 # Output: output/merged.mp4
+
+# Full pipeline (composition + voiceover + subtitles):
+python try_full_pipeline.py
+# Outputs: output/final_with_voiceover.mp4, output/final_with_subtitles.mp4
+# Requires: ElevenLabs API key in .env, ffmpeg with libass, clips in assets/
 ```

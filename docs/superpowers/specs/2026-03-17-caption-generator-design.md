@@ -1,6 +1,6 @@
 # Caption Generator Design
 
-**Status:** Approved
+**Status:** Implemented (2026-03-17)
 
 ## Summary
 

@@ -28,7 +28,7 @@
 - Create: `src/captions/ass_generator.py`
 - Create: `tests/test_captions.py`
 
-- [ ] **Step 1: Write failing tests for `_format_ass_time` and `_position_to_alignment`**
+- [x] **Step 1: Write failing tests for `_format_ass_time` and `_position_to_alignment`**
 
 ```python
 # tests/test_captions.py
@@ -49,12 +49,12 @@ def test_position_to_alignment_invalid():
         _position_to_alignment("left")
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `.venv/bin/python -m pytest tests/test_captions.py -v`
 Expected: FAIL — `ImportError: cannot import name '_format_ass_time'`
 
-- [ ] **Step 3: Implement helpers**
+- [x] **Step 3: Implement helpers**
 
 ```python
 # src/captions/ass_generator.py
@@ -79,12 +79,12 @@ def _position_to_alignment(position: str) -> int:
     return mapping[position]
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `.venv/bin/python -m pytest tests/test_captions.py -v`
 Expected: 2 passed
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/captions/ass_generator.py tests/test_captions.py
@@ -99,7 +99,7 @@ git commit -m "feat(captions): add ASS time formatting and position helpers"
 - Modify: `src/captions/ass_generator.py`
 - Modify: `tests/test_captions.py`
 
-- [ ] **Step 1: Write failing tests for CaptionStyle**
+- [x] **Step 1: Write failing tests for CaptionStyle**
 
 ```python
 # Add to tests/test_captions.py
@@ -134,12 +134,12 @@ def test_caption_style_presets():
     assert CaptionStyle.MINIMAL_CLEAN.margin_v == 40
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `.venv/bin/python -m pytest tests/test_captions.py::test_caption_style_defaults tests/test_captions.py::test_caption_style_presets -v`
 Expected: FAIL — `ImportError: cannot import name 'CaptionStyle'`
 
-- [ ] **Step 3: Implement CaptionStyle**
+- [x] **Step 3: Implement CaptionStyle**
 
 Add to `src/captions/ass_generator.py` after the imports:
 
@@ -180,12 +180,12 @@ CaptionStyle.MINIMAL_CLEAN = CaptionStyle(
 )
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `.venv/bin/python -m pytest tests/test_captions.py -v`
 Expected: 4 passed
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/captions/ass_generator.py tests/test_captions.py
@@ -200,7 +200,7 @@ git commit -m "feat(captions): add CaptionStyle dataclass with presets"
 - Modify: `src/captions/ass_generator.py`
 - Modify: `tests/test_captions.py`
 
-- [ ] **Step 1: Write failing tests for `_group_words`**
+- [x] **Step 1: Write failing tests for `_group_words`**
 
 ```python
 # Add to tests/test_captions.py
@@ -240,12 +240,12 @@ def test_group_words_exact_multiple():
     assert len(groups[1]) == 4
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `.venv/bin/python -m pytest tests/test_captions.py::test_group_words_basic -v`
 Expected: FAIL — `ImportError: cannot import name '_group_words'`
 
-- [ ] **Step 3: Implement `_group_words`**
+- [x] **Step 3: Implement `_group_words`**
 
 Add to `src/captions/ass_generator.py` (import `WordTimestamp` at top under `TYPE_CHECKING`):
 
@@ -268,12 +268,12 @@ def _group_words(
 
 Note: `WordTimestamp` is imported at runtime in the function body is not needed — it's only used for type hints. The actual import is under `TYPE_CHECKING`. At runtime, the list just contains objects — no type check performed.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `.venv/bin/python -m pytest tests/test_captions.py -v`
 Expected: 7 passed
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/captions/ass_generator.py tests/test_captions.py
@@ -288,7 +288,7 @@ git commit -m "feat(captions): add word grouping helper"
 - Modify: `src/captions/ass_generator.py`
 - Modify: `tests/test_captions.py`
 
-- [ ] **Step 1: Write failing tests for `generate()`**
+- [x] **Step 1: Write failing tests for `generate()`**
 
 ```python
 # Add to tests/test_captions.py
@@ -346,12 +346,12 @@ def test_generate_empty_timestamps():
     assert "Dialogue:" not in result
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `.venv/bin/python -m pytest tests/test_captions.py::test_generate_valid_ass -v`
 Expected: FAIL — `ImportError: cannot import name 'CaptionGenerator'`
 
-- [ ] **Step 3: Implement `CaptionGenerator.generate()`**
+- [x] **Step 3: Implement `CaptionGenerator.generate()`**
 
 Add to `src/captions/ass_generator.py`:
 
@@ -421,12 +421,12 @@ class CaptionGenerator:
         return "\n".join(lines) + "\n"
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `.venv/bin/python -m pytest tests/test_captions.py -v`
 Expected: 12 passed
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/captions/ass_generator.py tests/test_captions.py
@@ -442,7 +442,7 @@ git commit -m "feat(captions): implement CaptionGenerator.generate() with karaok
 - Modify: `src/captions/__init__.py`
 - Modify: `tests/test_captions.py`
 
-- [ ] **Step 1: Write failing test for `save()`**
+- [x] **Step 1: Write failing test for `save()`**
 
 ```python
 # Add to tests/test_captions.py
@@ -457,12 +457,12 @@ def test_save_writes_file(tmp_path):
     assert out.read_text(encoding="utf-8") == content
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `.venv/bin/python -m pytest tests/test_captions.py::test_save_writes_file -v`
 Expected: FAIL — `AttributeError: 'CaptionGenerator' object has no attribute 'save'`
 
-- [ ] **Step 3: Implement `save()` and update `__init__.py`**
+- [x] **Step 3: Implement `save()` and update `__init__.py`**
 
 Add to `CaptionGenerator` class in `src/captions/ass_generator.py`:
 
@@ -481,17 +481,17 @@ from src.captions.ass_generator import CaptionGenerator, CaptionStyle
 __all__ = ["CaptionGenerator", "CaptionStyle"]
 ```
 
-- [ ] **Step 4: Run all tests to verify they pass**
+- [x] **Step 4: Run all tests to verify they pass**
 
 Run: `.venv/bin/python -m pytest tests/test_captions.py -v`
 Expected: 13 passed
 
-- [ ] **Step 5: Run full test suite**
+- [x] **Step 5: Run full test suite**
 
 Run: `.venv/bin/python -m pytest -v`
 Expected: All tests pass (42 existing + 13 new = 55 total)
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/captions/ass_generator.py src/captions/__init__.py tests/test_captions.py
@@ -505,7 +505,7 @@ git commit -m "feat(captions): add save() method and module exports"
 **Files:**
 - Modify: `docs/ARCHITECTURE.md`
 
-- [ ] **Step 1: Update the captions section**
+- [x] **Step 1: Update the captions section**
 
 In `docs/ARCHITECTURE.md`, replace the captions skeleton section with:
 
@@ -533,7 +533,7 @@ Update the Testing section to add:
   - Integration: ASS output validation, karaoke tags, custom styles, save to file.
 ```
 
-- [ ] **Step 2: Commit**
+- [x] **Step 2: Commit**
 
 ```bash
 git add docs/ARCHITECTURE.md
