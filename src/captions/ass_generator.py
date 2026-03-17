@@ -117,7 +117,7 @@ class CaptionGenerator:
             if style.animation == "word":
                 text_parts = []
                 for wt in group:
-                    duration_cs = int((wt.end_ms - wt.start_ms) / 10)
+                    duration_cs = (wt.end_ms - wt.start_ms) // 10
                     text_parts.append(f"{{\\k{duration_cs}}}{wt.word}")
                 text = " ".join(text_parts)
             else:

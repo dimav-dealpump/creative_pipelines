@@ -71,8 +71,12 @@ graph TD
 ### captions
 
 - **Path:** `src/captions/`
-- **Status:** Skeleton -- not yet implemented
-- **Purpose:** Render timed captions/subtitles onto video frames or as a sidecar file.
+- **Status:** Implemented
+- **Purpose:** Generate ASS (Advanced SubStation Alpha) subtitle files from word-level timestamps with configurable styles and karaoke-style word highlighting.
+- **Key classes:**
+  - `CaptionGenerator` — Main class. `generate(word_timestamps, style)` builds a complete ASS subtitle string with karaoke `\k` tags. `save(ass_content, output_path)` writes to file.
+  - `CaptionStyle` — Dataclass for styling: font, colors, outline, position, animation mode. Includes presets: `BOLD_WHITE`, `YELLOW_HIGHLIGHT`, `MINIMAL_CLEAN`.
+- **Config:** No config needed — pure string building, no external dependencies.
 
 ### assets
 
@@ -130,9 +134,11 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `src/ffmpeg/composer.py` | VideoComposer -- clip normalization and concatenation |
 | `src/ffmpeg/transitions.py` | TransitionType enum, TransitionEffect dataclass |
 | `src/voiceover/elevenlabs_tts.py` | VoiceoverGenerator, dataclasses, timestamp helpers |
+| `src/captions/ass_generator.py` | CaptionGenerator, CaptionStyle, ASS helpers |
 | `tests/test_composer.py` | Tests for VideoComposer (unit + integration) |
 | `tests/test_transitions.py` | Tests for transition effects (unit + integration) |
 | `tests/test_voiceover.py` | Tests for VoiceoverGenerator (unit + mocked API) |
+| `tests/test_captions.py` | Tests for CaptionGenerator (unit + integration) |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
 | `docs/adr/` | Architecture Decision Records |
@@ -167,6 +173,9 @@ make lint          # or: poetry run ruff check src tests
 - `src/voiceover/elevenlabs_tts.py` -- covered by `tests/test_voiceover.py`:
   - Unit: dataclass construction, cost estimation, character-to-word aggregation, fallback distribution.
   - Integration (mocked API): generate with timestamps, generate with fallback, empty text validation, default voice_id resolution, voice_settings passthrough.
+- `src/captions/ass_generator.py` — covered by `tests/test_captions.py`:
+  - Unit: CaptionStyle defaults and presets, word grouping, time formatting, position mapping.
+  - Integration: ASS output validation, karaoke tags, custom styles, position alignment, save to file.
 - All other modules are empty skeletons with no tests yet.
 
 **Manual testing:**
