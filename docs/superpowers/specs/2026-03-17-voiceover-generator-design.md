@@ -25,11 +25,11 @@ class VoiceoverResult:
 ### Constructor
 
 ```python
-def __init__(self, client: ElevenLabs | None = None, voice_settings: dict | None = None):
+def __init__(self, client: ElevenLabs | None = None, voice_settings: VoiceSettings | None = None):
 ```
 
 - If `client` is `None`, creates `ElevenLabs(api_key=settings.elevenlabs_api_key)`.
-- `voice_settings` is an optional dict passed through to the API (keys: `stability`, `similarity_boost`, `style`, `use_speaker_boost`). This is the extension point for future emotion control. If `None`, ElevenLabs uses its defaults.
+- `voice_settings` accepts `elevenlabs.types.VoiceSettings` (fields: `stability`, `similarity_boost`, `style`, `use_speaker_boost`, `speed`). This is the extension point for future emotion control. If `None`, ElevenLabs uses its defaults.
 
 ### generate()
 
@@ -39,7 +39,7 @@ def generate(
     text: str,
     voice_id: str = "default",
     output_path: Path = Path("output/voiceover.mp3"),
-    voice_settings: dict | None = None,
+    voice_settings: VoiceSettings | None = None,
 ) -> VoiceoverResult:
 ```
 
@@ -47,12 +47,14 @@ def generate(
 
 1. Resolve `voice_id`: if `"default"`, use `settings.elevenlabs_voice_id`.
 2. Call `client.text_to_speech.convert_with_timestamps(text=text, voice_id=voice_id, model_id="eleven_multilingual_v2", output_format="mp3_44100_128", voice_settings=voice_settings or self.voice_settings)`.
-3. Decode `response.audio_base64` and write to `output_path`.
-4. Get audio duration via `ffprobe` (already a project dependency pattern — see `tests/conftest.py`).
-5. Build word timestamps:
-   - **Primary path:** aggregate `response.alignment.characters` + timing arrays into words. Non-space characters with contiguous indices form a word; `start_ms` = first char's start time * 1000, `end_ms` = last char's end time * 1000.
+3. Validate input: raise `ValueError` if `text` is empty/whitespace-only.
+4. Ensure output directory exists: `output_path.parent.mkdir(parents=True, exist_ok=True)`.
+5. Decode `response.audio_base_64` (note: SDK field uses underscore before `64`) and write to `output_path`.
+6. Get audio duration via `ffprobe` (already a project dependency pattern — see `tests/conftest.py`).
+7. Build word timestamps:
+   - **Primary path:** aggregate `response.alignment.characters`, `response.alignment.character_start_times_seconds`, and `response.alignment.character_end_times_seconds` into words. Non-space characters with contiguous indices form a word; `start_ms` = first char's start time * 1000, `end_ms` = last char's end time * 1000.
    - **Fallback path:** if `response.alignment` is `None`, split `text.split()` and distribute words evenly across `duration_seconds`.
-6. Return `VoiceoverResult(audio_path=output_path, duration_seconds=duration, word_timestamps=timestamps)`.
+8. Return `VoiceoverResult(audio_path=output_path, duration_seconds=duration, word_timestamps=timestamps)`.
 
 **Per-call `voice_settings` override:** The `generate()` method accepts its own `voice_settings` that override the instance-level default. This lets callers vary emotion per-segment without creating new generator instances.
 
@@ -77,8 +79,8 @@ elevenlabs_voice_id: str = "21m00Tcm4TlvDq8ikWAM"  # Rachel
 Given alignment data:
 ```
 characters:    ['H', 'e', 'l', 'l', 'o', ' ', 'w', 'o', 'r', 'l', 'd']
-start_times:   [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55]
-end_times:     [0.05, 0.1, 0.15, 0.2, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.65]
+character_start_times_seconds: [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55]
+character_end_times_seconds:   [0.05, 0.1, 0.15, 0.2, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.65]
 ```
 
 Result:
@@ -112,18 +114,20 @@ timestamps = [
 
 All tests mock the ElevenLabs client — no real API calls.
 
-1. **test_generate_with_timestamps** — mock `convert_with_timestamps` returning a response with base64 audio + alignment data. Mock `ffprobe` for duration. Assert `VoiceoverResult` fields are correct and word timestamps match expected aggregation.
+1. **test_generate_with_timestamps** — mock `convert_with_timestamps` returning a response with base64 audio + alignment data. Mock `ffprobe` for duration. Assert `VoiceoverResult` fields are correct, word timestamps match expected aggregation, and audio bytes were written to `output_path`.
 
 2. **test_generate_fallback_timestamps** — mock response with `alignment=None`. Assert words are evenly distributed across the duration.
 
-3. **test_estimate_cost** — assert `estimate_cost("hello")` returns `5 * 0.0003 = 0.0015`.
+3. **test_generate_empty_text_raises** — assert `generate("")` raises `ValueError`.
 
-4. **test_default_voice_id** — assert that when `voice_id="default"`, the call uses `settings.elevenlabs_voice_id`.
+4. **test_estimate_cost** — assert `estimate_cost("hello")` returns `5 * 0.0003 = 0.0015`.
 
-5. **test_voice_settings_passthrough** — assert that `voice_settings` dict is forwarded to the API call.
+5. **test_default_voice_id** — assert that when `voice_id="default"`, the call uses `settings.elevenlabs_voice_id`.
+
+6. **test_voice_settings_passthrough** — assert that `VoiceSettings` object is forwarded to the API call.
 
 ## Future Extension Points
 
-- **Emotions:** `voice_settings` dict already supports `stability` and `style` parameters. A future `EmotionPreset` enum or helper could map named emotions (e.g., "excited", "calm") to specific voice_settings values.
+- **Emotions:** `VoiceSettings` already supports `stability` and `style` parameters. A future `EmotionPreset` enum or helper could map named emotions (e.g., "excited", "calm") to specific `VoiceSettings` values.
 - **Streaming:** The SDK also offers `stream_with_timestamps()` for real-time use cases. Not needed now but the class structure doesn't preclude it.
 - **Multiple voices:** `voice_id` is per-call, so multi-voice scripts work out of the box.
