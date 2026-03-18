@@ -75,7 +75,7 @@ graph TD
 - **Purpose:** Generate ASS (Advanced SubStation Alpha) subtitle files from word-level timestamps with configurable styles and karaoke-style word highlighting.
 - **Key classes:**
   - `CaptionGenerator` — Main class. `generate(word_timestamps, style)` builds a complete ASS subtitle string with karaoke `\k` tags. `save(ass_content, output_path)` writes to file.
-  - `CaptionStyle` — Dataclass for styling: font, colors, outline, position, animation mode. Includes presets: `BOLD_WHITE`, `YELLOW_HIGHLIGHT`, `MINIMAL_CLEAN`.
+  - `CaptionStyle` — Dataclass for styling: font, colors, outline, position, animation mode. Optional `highlight_color` for per-word karaoke color change. Includes presets: `BOLD_WHITE`, `YELLOW_HIGHLIGHT`, `MINIMAL_CLEAN`, `WORD_HIGHLIGHT`. Default `margin_v=350` targets the TikTok/Meta ads safe zone.
 - **Config:** No config needed — pure string building, no external dependencies.
 
 ### assets

@@ -14,19 +14,21 @@ class CaptionStyle:
     font_name: str = "Montserrat Bold"
     font_size: int = 48
     primary_color: str = "&H00FFFFFF"    # ASS color format, white
+    highlight_color: str | None = None   # karaoke highlight color; None = same as primary
     outline_color: str = "&H00000000"    # black
     outline_width: int = 3
     shadow_depth: int = 0
     position: str = "bottom"             # bottom / center / top
-    margin_v: int = 60
+    margin_v: int = 350                  # safe zone for TikTok/Meta ads (above bottom UI)
     animation: str = "word"              # word = highlight current word, karaoke-style
 ```
 
 Presets are class constants defined after the class body using `ClassVar`:
 
-- `BOLD_WHITE` — defaults (white text, black outline, size 48, bottom)
-- `YELLOW_HIGHLIGHT` — yellow primary (`&H0000FFFF`), outline width 4, center position, size 52
-- `MINIMAL_CLEAN` — white text, no outline (width 0), no shadow, size 36, bottom, margin_v 40
+- `BOLD_WHITE` — defaults (white text, black outline, size 48, bottom, margin_v 350)
+- `YELLOW_HIGHLIGHT` — yellow primary (`&H0000FFFF`), outline width 4, bottom position, size 52
+- `MINIMAL_CLEAN` — white text, no outline (width 0), no shadow, size 36, bottom
+- `WORD_HIGHLIGHT` — white text with yellow highlight (`highlight_color=&H0000FFFF`), outline width 4. Current word turns yellow during karaoke, rest stays white.
 
 Custom styles: users create `CaptionStyle` instances directly with any values. No registry needed.
 
@@ -89,10 +91,12 @@ Example: `1500 ms` → `0:00:01.50`, `65230 ms` → `0:01:05.23`.
 
 ```
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Montserrat Bold,48,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,3,0,2,0,0,60,1
+Style: Default,Montserrat Bold,48,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,3,0,2,0,0,350,1
 ```
 
-Field mapping: `font_name` → Fontname, `font_size` → Fontsize, `primary_color` → PrimaryColour, `outline_color` → OutlineColour, `outline_width` → Outline, `shadow_depth` → Shadow, `margin_v` → MarginV, position → Alignment (via `_position_to_alignment`).
+Field mapping: `font_name` → Fontname, `font_size` → Fontsize, `primary_color` → PrimaryColour (or SecondaryColour when `highlight_color` is set), `highlight_color` → PrimaryColour (when set; enables karaoke color change), `outline_color` → OutlineColour, `outline_width` → Outline, `shadow_depth` → Shadow, `margin_v` → MarginV, position → Alignment (via `_position_to_alignment`).
+
+**Highlight color logic:** When `highlight_color` is set, ASS PrimaryColour = `highlight_color` and SecondaryColour = `primary_color`. The `\k` karaoke tag transitions each word from SecondaryColour (base) to PrimaryColour (highlight). When `highlight_color` is `None`, both ASS colours equal `primary_color` (no visible color change).
 
 **Empty timestamps:** return a valid ASS string with headers but no `Dialogue` lines.
 
@@ -126,7 +130,7 @@ No new dependencies. ASS is a text format — pure string building.
 
 ## Tests (`tests/test_captions.py`)
 
-All tests are pure logic — no mocking, no I/O (except `save` which writes to `tmp_path`). Module-private helpers (`_group_words`, `_format_ass_time`, `_position_to_alignment`) are imported directly in tests. 13 tests:
+All tests are pure logic — no mocking, no I/O (except `save` which writes to `tmp_path`). Module-private helpers (`_group_words`, `_format_ass_time`, `_position_to_alignment`) are imported directly in tests. 15 tests:
 
 **Unit tests:**
 1. **test_caption_style_defaults** — verify default field values
@@ -144,3 +148,5 @@ All tests are pure logic — no mocking, no I/O (except `save` which writes to `
 11. **test_save_writes_file** — writes to `tmp_path`, returns path, content matches
 12. **test_generate_empty_timestamps** — returns valid ASS with no dialogue lines
 13. **test_position_to_alignment_invalid** — unknown position raises `ValueError`
+14. **test_generate_highlight_color** — `highlight_color` produces different PrimaryColour and SecondaryColour in ASS output
+15. **test_generate_no_highlight_same_colors** — no `highlight_color` keeps both ASS colours identical

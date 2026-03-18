@@ -13,30 +13,35 @@ class CaptionStyle:
     font_name: str = "Montserrat Bold"
     font_size: int = 48
     primary_color: str = "&H00FFFFFF"
+    highlight_color: str | None = None
     outline_color: str = "&H00000000"
     outline_width: int = 3
     shadow_depth: int = 0
     position: str = "bottom"
-    margin_v: int = 60
+    margin_v: int = 350
     animation: str = "word"
 
     BOLD_WHITE: ClassVar[CaptionStyle]
     YELLOW_HIGHLIGHT: ClassVar[CaptionStyle]
     MINIMAL_CLEAN: ClassVar[CaptionStyle]
+    WORD_HIGHLIGHT: ClassVar[CaptionStyle]
 
 
 CaptionStyle.BOLD_WHITE = CaptionStyle()
 CaptionStyle.YELLOW_HIGHLIGHT = CaptionStyle(
     primary_color="&H0000FFFF",
     outline_width=4,
-    position="center",
+    position="bottom",
     font_size=52,
 )
 CaptionStyle.MINIMAL_CLEAN = CaptionStyle(
     font_size=36,
     outline_width=0,
     shadow_depth=0,
-    margin_v=40,
+)
+CaptionStyle.WORD_HIGHLIGHT = CaptionStyle(
+    highlight_color="&H0000FFFF",
+    outline_width=4,
 )
 
 
@@ -78,6 +83,14 @@ class CaptionGenerator:
         alignment = _position_to_alignment(style.position)
         groups = _group_words(word_timestamps)
 
+        # ASS karaoke: PrimaryColour = after timing, SecondaryColour = before timing
+        if style.highlight_color is not None:
+            ass_primary = style.highlight_color
+            ass_secondary = style.primary_color
+        else:
+            ass_primary = style.primary_color
+            ass_secondary = style.primary_color
+
         lines: list[str] = []
 
         # [Script Info]
@@ -98,7 +111,7 @@ class CaptionGenerator:
         )
         lines.append(
             f"Style: Default,{style.font_name},{style.font_size},"
-            f"{style.primary_color},{style.primary_color},"
+            f"{ass_primary},{ass_secondary},"
             f"{style.outline_color},&H00000000,"
             f"0,0,0,0,100,100,0,0,1,"
             f"{style.outline_width},{style.shadow_depth},{alignment},"

@@ -53,11 +53,12 @@ def test_caption_style_defaults():
     assert style.font_name == "Montserrat Bold"
     assert style.font_size == 48
     assert style.primary_color == "&H00FFFFFF"
+    assert style.highlight_color is None
     assert style.outline_color == "&H00000000"
     assert style.outline_width == 3
     assert style.shadow_depth == 0
     assert style.position == "bottom"
-    assert style.margin_v == 60
+    assert style.margin_v == 350
     assert style.animation == "word"
 
 
@@ -67,13 +68,17 @@ def test_caption_style_presets():
 
     assert CaptionStyle.YELLOW_HIGHLIGHT.primary_color == "&H0000FFFF"
     assert CaptionStyle.YELLOW_HIGHLIGHT.outline_width == 4
-    assert CaptionStyle.YELLOW_HIGHLIGHT.position == "center"
+    assert CaptionStyle.YELLOW_HIGHLIGHT.position == "bottom"
     assert CaptionStyle.YELLOW_HIGHLIGHT.font_size == 52
 
     assert CaptionStyle.MINIMAL_CLEAN.outline_width == 0
     assert CaptionStyle.MINIMAL_CLEAN.shadow_depth == 0
     assert CaptionStyle.MINIMAL_CLEAN.font_size == 36
-    assert CaptionStyle.MINIMAL_CLEAN.margin_v == 40
+    assert CaptionStyle.MINIMAL_CLEAN.margin_v == 350
+
+    assert CaptionStyle.WORD_HIGHLIGHT.primary_color == "&H00FFFFFF"
+    assert CaptionStyle.WORD_HIGHLIGHT.highlight_color == "&H0000FFFF"
+    assert CaptionStyle.WORD_HIGHLIGHT.outline_width == 4
 
 
 def test_generate_valid_ass():
@@ -114,6 +119,24 @@ def test_generate_position_center():
     result = gen.generate(ts, style=style)
     # Center = alignment 5, followed by MarginL=0, MarginR=0
     assert ",5,0,0," in result
+
+
+def test_generate_highlight_color():
+    ts = _make_timestamps(2)
+    style = CaptionStyle(primary_color="&H00FFFFFF", highlight_color="&H0000FFFF")
+    gen = CaptionGenerator()
+    result = gen.generate(ts, style=style)
+    # PrimaryColour=highlight (yellow), SecondaryColour=primary (white)
+    assert "&H0000FFFF,&H00FFFFFF," in result
+
+
+def test_generate_no_highlight_same_colors():
+    ts = _make_timestamps(2)
+    style = CaptionStyle(primary_color="&H00FFFFFF")
+    gen = CaptionGenerator()
+    result = gen.generate(ts, style=style)
+    # Both colours should be primary when no highlight set
+    assert "&H00FFFFFF,&H00FFFFFF," in result
 
 
 def test_generate_empty_timestamps():
