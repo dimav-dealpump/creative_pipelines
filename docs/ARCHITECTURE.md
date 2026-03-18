@@ -52,11 +52,18 @@ graph TD
   - `get_available_transitions()` — Returns list of xfade transition name strings (for UI dropdowns).
 - **Normalization pipeline:** For each input clip: `fps=30` → `scale` (fit inside target) → `pad` (letterbox/pillarbox) → `libx264`/`aac`. Clips without audio get silent track injected. All normalized to `yuv420p`.
 - **Transition pipeline:** After normalization, builds an ffmpeg `filter_complex` chain: `settb=AVTB` on each input → pairwise `xfade` (or `concat` for NONE) filters. Audio is stripped (`-an`) — the pipeline overlays TTS voiceover later. See [ADR-002](adr/002-xfade-two-pass.md).
-- **Future: audio during transitions** — Two layers to add at the pipeline level (not VideoComposer):
-  1. *Audio crossfade* — `acrossfade` filter chained in parallel with xfade, same durations, to blend original clip audio across transitions.
-  2. *Transition sound effects* (whoosh, swoosh, impact) — pre-made audio files positioned at transition timestamps via `adelay` + `amix`. ffmpeg cannot generate these; use files from Mixkit/Pixabay/etc. Transition timestamps are calculable from the same offset formula used for xfade.
-  3. *Sound effect trimming* — many SFX files have trailing silence or near-zero tails. Before aligning, detect where the actual sound ends (e.g., RMS/peak threshold) and trim to the active portion. Then either stretch/compress the trimmed audio to match the transition duration (`atempo` filter) or adjust the transition duration to match the audio. This should be automated — manual trimming per file doesn't scale.
 - **Notes:** Uses `subprocess.run` directly. See [ADR-001](adr/001-subprocess-over-ffmpeg-python.md).
+
+### ffmpeg/audio_mixer
+
+- **Path:** `src/ffmpeg/audio_mixer.py`
+- **Status:** Implemented
+- **Purpose:** Audio mixing for transitions — SFX overlay, time-stretching, clip audio crossfade.
+- **Key classes:**
+  - `AudioMixer` — Main class. `mix_transition_audio(video, clip_paths, transitions, clip_durations, output, sfx_paths, keep_clip_audio)` handles all transition audio processing.
+- **SFX processing pipeline:** trim silence (`silenceremove` filter) → time-stretch to transition duration (`atempo`, 0.5x–2.0x range) → position at transition offset (`adelay` + `amix`). SFX outside the atempo range are skipped with a warning.
+- **Clip audio crossfade:** Extract audio from original clips, crossfade adjacent pairs with `acrossfade` (triangular curve), chain pairwise. Disabled by default (`--keep-clip-audio` to enable).
+- **Notes:** Uses ffmpeg's `silenceremove` filter for silence detection rather than Python audio libraries, consistent with ADR-001. The `atempo` filter handles 0.5x–2.0x natively; outside this range the SFX is skipped with a warning.
 
 ### voiceover
 
@@ -92,8 +99,8 @@ graph TD
 - **Status:** Implemented (Stage 1)
 - **Purpose:** Top-level orchestrator that wires together ffmpeg, voiceover, captions, and assets into an end-to-end content generation workflow.
 - **Key classes:**
-  - `Stage1Pipeline` — Orchestrates a full render: compose clips → generate voiceover → generate captions → mix audio → burn subtitles. Constructor accepts optional `VideoComposer`, `VoiceoverGenerator`, `CaptionGenerator` for dependency injection.
-  - `RenderBrief` — Dataclass: `script_text`, `clip_paths`, `voice_id`, `caption_style`, `resolution`, `transition`, `output_path`.
+  - `Stage1Pipeline` — Orchestrates a full render: compose clips → (optional) mix transition audio → generate voiceover → generate captions → mix audio → burn subtitles. Constructor accepts optional `VideoComposer`, `VoiceoverGenerator`, `CaptionGenerator`, `AudioMixer` for dependency injection.
+  - `RenderBrief` — Dataclass: `script_text`, `clip_paths`, `voice_id`, `caption_style`, `resolution`, `transition`, `output_path`, `sfx_paths`, `keep_clip_audio`.
   - `RenderResult` — Dataclass: `output_path`, `duration`, `voiceover_cost`, `render_time_seconds`.
 - **Error handling:** Each pipeline step is wrapped with `_run_step()` which logs timing and raises `RuntimeError(f"Stage1 failed at step '{name}'")` with chained exception on failure.
 - **Temp files:** Intermediate files (`_tmp_*`) in the output directory are cleaned up on success, retained on failure for debugging.
@@ -104,7 +111,7 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Command-line interface for running the pipeline and verifying the ffmpeg setup.
 - **Commands:**
-  - `render` — Validates inputs (clips, style, transition, resolution), builds a `RenderBrief`, runs `Stage1Pipeline.render()`, prints summary (duration, cost, render time). Supports `--transition-audio` flag (accepted but not yet implemented).
+  - `render` — Validates inputs (clips, style, transition, resolution, transition audio), builds a `RenderBrief`, runs `Stage1Pipeline.render()`, prints summary (duration, cost, render time). Supports `--transition-audio` (one or more SFX files) and `--keep-clip-audio` (preserve and crossfade original clip audio).
   - `test-ffmpeg` — Checks ffmpeg, ffprobe, and libass availability with platform-specific install hints (macOS and Linux).
 - **Entry points:** `python -m src.cli <command>` or `python -m src <command>`.
 - **Helpers:** `parse_resolution()`, `resolve_style()`, `resolve_transition()` — validate and map CLI args to domain types.
@@ -152,6 +159,7 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `src/config.py` | Application settings (env vars, `.env`) |
 | `src/ffmpeg/composer.py` | VideoComposer -- clip normalization and concatenation |
 | `src/ffmpeg/transitions.py` | TransitionType enum, TransitionEffect dataclass |
+| `src/ffmpeg/audio_mixer.py` | AudioMixer — transition SFX and clip audio crossfade |
 | `src/voiceover/elevenlabs_tts.py` | VoiceoverGenerator, dataclasses, timestamp helpers |
 | `src/captions/ass_generator.py` | CaptionGenerator, CaptionStyle, ASS helpers |
 | `src/cli.py` | CLI — render and test-ffmpeg commands |
@@ -163,6 +171,7 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `tests/test_voiceover.py` | Tests for VoiceoverGenerator (unit + mocked API) |
 | `tests/test_captions.py` | Tests for CaptionGenerator (unit + integration) |
 | `tests/test_stage1.py` | Tests for Stage1Pipeline (unit + integration, mocked voiceover) |
+| `tests/test_audio_mixer.py` | Tests for AudioMixer (unit + integration) |
 | `tests/test_cli.py` | Tests for CLI parsing, validation, commands |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
@@ -205,12 +214,15 @@ make lint          # or: poetry run ruff check src tests
 - `src/ffmpeg/composer.py` (mix_audio, burn_subtitles) — covered by `tests/test_composer_audio.py`:
   - Integration: audio mixing output validation, parent dir creation, subtitle burning output.
 - `src/pipeline/stage1.py` — covered by `tests/test_stage1.py`:
-  - Unit: RenderBrief defaults and custom values, RenderResult fields, constructor DI.
+  - Unit: RenderBrief defaults and custom values (including sfx_paths, keep_clip_audio), RenderResult fields, constructor DI (including AudioMixer).
   - Validation: empty clips, empty script, missing clip files.
   - Integration (mocked voiceover, real ffmpeg): full render, render with transition, step failure context, temp file cleanup.
+- `src/ffmpeg/audio_mixer.py` — covered by `tests/test_audio_mixer.py`:
+  - Unit: offset calculation (with real transitions and NONE), SFX expansion (single/multi/mismatch), atempo ratio validation.
+  - Integration: silence trimming, time-stretching, SFX overlay (with None entries), clip audio crossfade (with/without audio clips), full transition audio mix (SFX + clip audio, SFX only).
 - `src/cli.py` — covered by `tests/test_cli.py`:
-  - Unit: resolution parsing, style mapping, transition mapping.
-  - Integration: render validation (missing clips, invalid style, invalid transition), test-ffmpeg mocked checks.
+  - Unit: resolution parsing, style mapping, transition mapping, `--keep-clip-audio` flag parsing.
+  - Integration: render validation (missing clips, invalid style, invalid transition, SFX count mismatch), test-ffmpeg mocked checks.
 - All other modules are empty skeletons with no tests yet.
 
 **Manual testing:**
@@ -227,6 +239,15 @@ python -m src.cli render \
   --transition fade --transition-duration 1.0 \
   --output output/ad.mp4
 # Requires: ElevenLabs API key in .env, ffmpeg with libass, clips in assets/
+
+# Render with transition SFX and clip audio:
+python -m src.cli render \
+  --script "Check this out" \
+  --clips assets/clip1.mp4 assets/clip2.mp4 assets/clip3.mp4 \
+  --transition fade --transition-duration 1.0 \
+  --transition-audio assets/whoosh.mp3 \
+  --keep-clip-audio \
+  --output output/with_sfx.mp4
 
 # Simple composition (hard cuts):
 python try_compose.py
