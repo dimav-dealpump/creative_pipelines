@@ -197,8 +197,15 @@ def build_parser() -> argparse.ArgumentParser:
     render_parser.add_argument(
         "--transition-audio",
         default=None,
+        nargs="+",
         metavar="PATH",
-        help="Audio file to play during transition.",
+        help="Audio file(s) to play during transitions. One file = same for all, N files = one per transition.",
+    )
+    render_parser.add_argument(
+        "--keep-clip-audio",
+        action="store_true",
+        default=False,
+        help="Preserve and crossfade original clip audio across transitions (default: off).",
     )
     render_parser.add_argument(
         "--resolution",
@@ -254,15 +261,30 @@ def cmd_render(args: argparse.Namespace) -> None:
         transition = TransitionEffect(name=tt, duration=args.transition_duration)
 
     # Validate transition audio
+    sfx_paths = None
     if args.transition_audio is not None:
-        audio_path = Path(args.transition_audio)
-        if not audio_path.exists():
-            print(f"Error: transition audio not found: {audio_path}", file=sys.stderr)
-            sys.exit(1)
+        sfx_paths = [Path(p) for p in args.transition_audio]
+        for audio_path in sfx_paths:
+            if not audio_path.exists():
+                print(f"Error: transition audio not found: {audio_path}", file=sys.stderr)
+                sys.exit(1)
         if args.transition is None:
             print("Warning: --transition-audio ignored: no --transition specified", file=sys.stderr)
-        else:
-            print("Note: --transition-audio is not yet implemented, ignored", file=sys.stderr)
+            sfx_paths = None
+        elif len(sfx_paths) != 1 and len(sfx_paths) != len(args.clips) - 1:
+            n_transitions = len(args.clips) - 1
+            print(
+                f"Error: transition audio count ({len(sfx_paths)}) must be 1 or "
+                f"match transition count ({n_transitions})",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+    # Validate keep-clip-audio
+    keep_clip_audio = args.keep_clip_audio
+    if keep_clip_audio and args.transition is None:
+        print("Warning: --keep-clip-audio ignored: no --transition specified", file=sys.stderr)
+        keep_clip_audio = False
 
     # Validate resolution
     try:
@@ -282,6 +304,8 @@ def cmd_render(args: argparse.Namespace) -> None:
         resolution=resolution,
         transition=transition,
         output_path=Path(args.output),
+        sfx_paths=sfx_paths,
+        keep_clip_audio=keep_clip_audio,
     )
 
     try:

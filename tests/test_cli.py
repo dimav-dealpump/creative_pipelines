@@ -129,3 +129,77 @@ def test_test_ffmpeg_all_pass(capsys, tmp_path):
     assert "ffprobe: OK" in output
     assert "libass: OK" in output
     assert "All checks passed" in output
+
+
+# ---------------------------------------------------------------------------
+# --keep-clip-audio flag
+# ---------------------------------------------------------------------------
+
+
+def test_keep_clip_audio_flag():
+    """--keep-clip-audio flag is parsed as True."""
+    parser = build_parser()
+    args = parser.parse_args([
+        "render", "--script", "test", "--clips", __file__,
+        "--transition", "fade", "--keep-clip-audio",
+    ])
+    assert args.keep_clip_audio is True
+
+
+def test_keep_clip_audio_default():
+    """--keep-clip-audio defaults to False."""
+    parser = build_parser()
+    args = parser.parse_args(["render", "--script", "test", "--clips", __file__])
+    assert args.keep_clip_audio is False
+
+
+# ---------------------------------------------------------------------------
+# Multi-file --transition-audio
+# ---------------------------------------------------------------------------
+
+
+def test_transition_audio_multi_files(tmp_path):
+    """Multiple --transition-audio files are accepted."""
+    sfx1 = tmp_path / "sfx1.mp3"
+    sfx2 = tmp_path / "sfx2.mp3"
+    sfx1.touch()
+    sfx2.touch()
+    parser = build_parser()
+    args = parser.parse_args([
+        "render", "--script", "test", "--clips", __file__, __file__, __file__,
+        "--transition", "fade",
+        "--transition-audio", str(sfx1), str(sfx2),
+    ])
+    assert len(args.transition_audio) == 2
+
+
+def test_transition_audio_count_mismatch(capsys, tmp_path):
+    """Wrong number of SFX files → error, exit 1."""
+    sfx1 = tmp_path / "sfx1.mp3"
+    sfx2 = tmp_path / "sfx2.mp3"
+    sfx3 = tmp_path / "sfx3.mp3"
+    sfx1.touch()
+    sfx2.touch()
+    sfx3.touch()
+    parser = build_parser()
+    # 3 clips = 2 transitions, but 3 SFX files → mismatch
+    args = parser.parse_args([
+        "render", "--script", "test", "--clips", __file__, __file__, __file__,
+        "--transition", "fade",
+        "--transition-audio", str(sfx1), str(sfx2), str(sfx3),
+    ])
+    with pytest.raises(SystemExit) as exc_info:
+        cmd_render(args)
+    assert exc_info.value.code == 1
+    assert "transition audio count" in capsys.readouterr().err
+
+
+def test_keep_clip_audio_without_transition(capsys):
+    """--keep-clip-audio without --transition → flag parsed but validation handles it."""
+    parser = build_parser()
+    args = parser.parse_args([
+        "render", "--script", "test", "--clips", __file__,
+        "--keep-clip-audio",
+    ])
+    assert args.keep_clip_audio is True
+    assert args.transition is None
