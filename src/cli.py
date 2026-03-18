@@ -419,3 +419,7 @@ def main() -> None:
         cmd_render(args)
     elif args.command == "test-ffmpeg":
         cmd_test_ffmpeg()
+
+
+if __name__ == "__main__":
+    main()

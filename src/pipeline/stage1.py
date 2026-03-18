@@ -66,6 +66,33 @@ class Stage1Pipeline:
         self.captions = captions or CaptionGenerator()
         self.audio_mixer = audio_mixer or AudioMixer()
 
+    def _mix_audio_with_existing(
+        self, video: Path, voiceover: Path, output: Path,
+    ) -> Path:
+        """Mix voiceover audio with video that already has an audio track.
+
+        Uses amix to combine the existing audio (transition SFX / clip audio)
+        with the voiceover, then maps the result onto the video.
+        """
+        result = subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-i", str(video),
+                "-i", str(voiceover),
+                "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=longest[aout]",
+                "-map", "0:v",
+                "-map", "[aout]",
+                "-c:v", "copy",
+                "-c:a", "aac", "-ar", "44100",
+                str(output),
+            ],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Audio mix with existing failed: {result.stderr}")
+        logger.info("Mixed voiceover with transition audio -> %s", output)
+        return output
+
     def _run_step(self, name: str, fn):
         """Run a pipeline step with timing and error wrapping."""
         step_start = time.monotonic()
@@ -144,9 +171,15 @@ class Stage1Pipeline:
                 tmp_ass,
             ))
 
-            self._run_step("mix_audio", lambda: self.composer.mix_audio(
-                video_for_mix, vo_result.audio_path, tmp_mixed,
-            ))
+            if has_transition_audio and brief.transition is not None:
+                # Video already has transition audio — mix voiceover on top
+                self._run_step("mix_audio", lambda: self._mix_audio_with_existing(
+                    video_for_mix, vo_result.audio_path, tmp_mixed,
+                ))
+            else:
+                self._run_step("mix_audio", lambda: self.composer.mix_audio(
+                    video_for_mix, vo_result.audio_path, tmp_mixed,
+                ))
 
             self._run_step("burn_subtitles", lambda: self.composer.burn_subtitles(
                 tmp_mixed, tmp_ass, brief.output_path,
