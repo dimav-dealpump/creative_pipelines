@@ -2,12 +2,13 @@
 
 ## Overview
 
-Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), asset management, and exposes these capabilities through a UI layer. The project is in active development: the ffmpeg, voiceover, captions, and pipeline (Stage 1) modules are implemented, while assets and UI exist as empty scaffolding.
+Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), asset management, and exposes these capabilities through a CLI and (future) UI layer. The project is in active development: the ffmpeg, voiceover, captions, pipeline (Stage 1), and CLI modules are implemented, while assets and UI exist as empty scaffolding.
 
 ## Module Map
 
 ```mermaid
 graph TD
+    CLI[cli]
     UI[ui]
     Pipeline[pipeline]
     FFmpeg[ffmpeg]
@@ -16,6 +17,7 @@ graph TD
     Assets[assets]
     Config[config]
 
+    CLI --> Pipeline
     UI --> Pipeline
     Pipeline --> FFmpeg
     Pipeline --> Voiceover
@@ -96,11 +98,22 @@ graph TD
 - **Error handling:** Each pipeline step is wrapped with `_run_step()` which logs timing and raises `RuntimeError(f"Stage1 failed at step '{name}'")` with chained exception on failure.
 - **Temp files:** Intermediate files (`_tmp_*`) in the output directory are cleaned up on success, retained on failure for debugging.
 
+### cli
+
+- **Path:** `src/cli.py`
+- **Status:** Implemented
+- **Purpose:** Command-line interface for running the pipeline and verifying the ffmpeg setup.
+- **Commands:**
+  - `render` — Validates inputs (clips, style, transition, resolution), builds a `RenderBrief`, runs `Stage1Pipeline.render()`, prints summary (duration, cost, render time). Supports `--transition-audio` flag (accepted but not yet implemented).
+  - `test-ffmpeg` — Checks ffmpeg, ffprobe, and libass availability with platform-specific install hints (macOS and Linux).
+- **Entry points:** `python -m src.cli <command>` or `python -m src <command>`.
+- **Helpers:** `parse_resolution()`, `resolve_style()`, `resolve_transition()` — validate and map CLI args to domain types.
+
 ### ui
 
 - **Path:** `src/ui/`
 - **Status:** Skeleton -- not yet implemented
-- **Purpose:** User-facing interface (CLI or web) for triggering pipeline runs and reviewing outputs.
+- **Purpose:** User-facing interface (web) for triggering pipeline runs and reviewing outputs.
 
 ## Data Flow
 
@@ -141,6 +154,8 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `src/ffmpeg/transitions.py` | TransitionType enum, TransitionEffect dataclass |
 | `src/voiceover/elevenlabs_tts.py` | VoiceoverGenerator, dataclasses, timestamp helpers |
 | `src/captions/ass_generator.py` | CaptionGenerator, CaptionStyle, ASS helpers |
+| `src/cli.py` | CLI — render and test-ffmpeg commands |
+| `src/__main__.py` | Enables `python -m src` entry point |
 | `src/pipeline/stage1.py` | Stage1Pipeline, RenderBrief, RenderResult |
 | `tests/test_composer.py` | Tests for VideoComposer (unit + integration) |
 | `tests/test_composer_audio.py` | Tests for mix_audio and burn_subtitles |
@@ -148,6 +163,7 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `tests/test_voiceover.py` | Tests for VoiceoverGenerator (unit + mocked API) |
 | `tests/test_captions.py` | Tests for CaptionGenerator (unit + integration) |
 | `tests/test_stage1.py` | Tests for Stage1Pipeline (unit + integration, mocked voiceover) |
+| `tests/test_cli.py` | Tests for CLI parsing, validation, commands |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
 | `try_full_pipeline.py` | End-to-end test -- compose, voiceover, subtitles into `output/final_with_subtitles.mp4` |
@@ -192,11 +208,26 @@ make lint          # or: poetry run ruff check src tests
   - Unit: RenderBrief defaults and custom values, RenderResult fields, constructor DI.
   - Validation: empty clips, empty script, missing clip files.
   - Integration (mocked voiceover, real ffmpeg): full render, render with transition, step failure context, temp file cleanup.
+- `src/cli.py` — covered by `tests/test_cli.py`:
+  - Unit: resolution parsing, style mapping, transition mapping.
+  - Integration: render validation (missing clips, invalid style, invalid transition), test-ffmpeg mocked checks.
 - All other modules are empty skeletons with no tests yet.
 
 **Manual testing:**
 
 ```bash
+# Verify ffmpeg setup:
+python -m src.cli test-ffmpeg
+
+# Render via CLI:
+python -m src.cli render \
+  --script "Black Friday deals are here" \
+  --clips assets/clip1.mp4 assets/clip2.mp4 \
+  --style word_highlight \
+  --transition fade --transition-duration 1.0 \
+  --output output/ad.mp4
+# Requires: ElevenLabs API key in .env, ffmpeg with libass, clips in assets/
+
 # Simple composition (hard cuts):
 python try_compose.py
 # Output: output/merged.mp4
