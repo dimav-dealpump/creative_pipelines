@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -7,7 +8,8 @@ from src.captions.ass_generator import CaptionStyle
 from src.ffmpeg.composer import VideoComposer
 from src.ffmpeg.transitions import TransitionEffect, TransitionType
 from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
-from src.voiceover.elevenlabs_tts import VoiceoverGenerator
+from src.voiceover.elevenlabs_tts import VoiceoverGenerator, VoiceoverResult, WordTimestamp
+from tests.conftest import make_clip, requires_ffmpeg
 
 
 class TestRenderBrief:
@@ -88,3 +90,112 @@ class TestRenderValidation:
         )
         with pytest.raises(ValueError, match="not found"):
             pipeline.render(brief)
+
+
+def _make_silent_audio(path: Path, duration: float = 3.0) -> Path:
+    """Generate a silent audio file via ffmpeg."""
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi", "-i",
+            f"anullsrc=r=44100:cl=stereo",
+            "-t", str(duration), "-c:a", "libmp3lame", str(path),
+        ],
+        capture_output=True, check=True,
+    )
+    return path
+
+
+def _make_mock_voiceover(tmp_path: Path) -> MagicMock:
+    """Create a VoiceoverGenerator mock with silent audio + fake timestamps."""
+    audio_path = _make_silent_audio(tmp_path / "voiceover.mp3")
+    timestamps = [
+        WordTimestamp(word="hello", start_ms=0, end_ms=500),
+        WordTimestamp(word="world", start_ms=500, end_ms=1000),
+    ]
+    mock = MagicMock(spec=VoiceoverGenerator)
+    mock.generate.return_value = VoiceoverResult(
+        audio_path=audio_path,
+        duration_seconds=1.0,
+        word_timestamps=timestamps,
+    )
+    mock.estimate_cost.return_value = 0.003
+    return mock
+
+
+@requires_ffmpeg
+class TestRenderIntegration:
+    def test_render_produces_output(self, tmp_path: Path) -> None:
+        clip1 = make_clip(tmp_path / "clip1.mp4", "blue", duration=2)
+        clip2 = make_clip(tmp_path / "clip2.mp4", "red", duration=2)
+        mock_vo = _make_mock_voiceover(tmp_path)
+        output = tmp_path / "output" / "final.mp4"
+
+        pipeline = Stage1Pipeline(voiceover=mock_vo)
+        brief = RenderBrief(
+            script_text="hello world",
+            clip_paths=[clip1, clip2],
+            output_path=output,
+        )
+        result = pipeline.render(brief)
+
+        assert result.output_path == output
+        assert output.exists()
+        assert output.stat().st_size > 0
+        assert result.duration > 0
+        assert result.voiceover_cost == 0.003
+        assert result.render_time_seconds > 0
+
+        mock_vo.generate.assert_called_once()
+        mock_vo.estimate_cost.assert_called_once_with("hello world")
+
+    def test_render_with_transition(self, tmp_path: Path) -> None:
+        clip1 = make_clip(tmp_path / "clip1.mp4", "green", duration=2)
+        clip2 = make_clip(tmp_path / "clip2.mp4", "yellow", duration=2)
+        mock_vo = _make_mock_voiceover(tmp_path)
+        output = tmp_path / "output" / "final.mp4"
+
+        pipeline = Stage1Pipeline(voiceover=mock_vo)
+        brief = RenderBrief(
+            script_text="hello world",
+            clip_paths=[clip1, clip2],
+            transition=TransitionEffect(name=TransitionType.FADE, duration=0.5),
+            output_path=output,
+        )
+        result = pipeline.render(brief)
+
+        assert output.exists()
+        # 2 + 2 - 0.5 = 3.5s expected (with tolerance for codec rounding)
+        assert 3.0 <= result.duration < 4.0
+
+    def test_render_step_failure_context(self, tmp_path: Path) -> None:
+        clip1 = make_clip(tmp_path / "clip1.mp4", "blue", duration=2)
+        mock_vo = MagicMock(spec=VoiceoverGenerator)
+        mock_vo.generate.side_effect = RuntimeError("API down")
+        output = tmp_path / "output" / "final.mp4"
+
+        pipeline = Stage1Pipeline(voiceover=mock_vo)
+        brief = RenderBrief(
+            script_text="hello world",
+            clip_paths=[clip1],
+            output_path=output,
+        )
+        with pytest.raises(RuntimeError, match="voiceover"):
+            pipeline.render(brief)
+
+    def test_render_cleans_temp_files(self, tmp_path: Path) -> None:
+        clip1 = make_clip(tmp_path / "clip1.mp4", "blue", duration=2)
+        clip2 = make_clip(tmp_path / "clip2.mp4", "red", duration=2)
+        mock_vo = _make_mock_voiceover(tmp_path)
+        output = tmp_path / "output" / "final.mp4"
+
+        pipeline = Stage1Pipeline(voiceover=mock_vo)
+        brief = RenderBrief(
+            script_text="hello world",
+            clip_paths=[clip1, clip2],
+            output_path=output,
+        )
+        pipeline.render(brief)
+
+        out_dir = output.parent
+        tmp_files = [f for f in out_dir.iterdir() if f.name.startswith("_tmp_")]
+        assert tmp_files == [], f"Temp files not cleaned up: {tmp_files}"
