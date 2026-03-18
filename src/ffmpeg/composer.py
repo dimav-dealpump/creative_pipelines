@@ -245,3 +245,44 @@ class VideoComposer:
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError(f"ffmpeg xfade failed: {result.stderr}")
+
+    def mix_audio(self, video: Path, audio: Path, output: Path) -> Path:
+        """Overlay audio onto video, replacing any existing audio."""
+        self._check_ffmpeg()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-i", str(video),
+                "-i", str(audio),
+                "-c:v", "copy",
+                "-c:a", "aac", "-ar", "44100",
+                "-shortest",
+                str(output),
+            ],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Audio mix failed: {result.stderr}")
+        logger.info("Mixed audio -> %s", output)
+        return output
+
+    def burn_subtitles(self, video: Path, ass_file: Path, output: Path) -> Path:
+        """Burn ASS subtitles into video. Requires ffmpeg with libass."""
+        self._check_ffmpeg()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-i", str(video),
+                "-vf", f"ass={ass_file}",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+                "-c:a", "copy",
+                str(output),
+            ],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Subtitle burn failed: {result.stderr}")
+        logger.info("Burned subtitles -> %s", output)
+        return output
