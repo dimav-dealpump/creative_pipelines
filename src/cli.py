@@ -38,11 +38,34 @@ Examples
 from __future__ import annotations
 
 import argparse
+import platform
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from src.captions.ass_generator import CaptionStyle
 from src.ffmpeg.transitions import TransitionEffect, TransitionType, get_available_transitions
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+_MINIMAL_ASS = """\
+[Script Info]
+Title: Test
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,48,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,0,0,50,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,Test subtitle
+"""
 
 # ---------------------------------------------------------------------------
 # Style map
@@ -276,8 +299,86 @@ def cmd_render(args: argparse.Namespace) -> None:
 
 
 def cmd_test_ffmpeg() -> None:
-    """Smoke-test ffmpeg availability (stub)."""
-    pass
+    """Check that ffmpeg, ffprobe, and libass are available."""
+    all_ok = True
+
+    # Check 1: ffmpeg
+    try:
+        result = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True)
+        if result.returncode == 0:
+            version_line = result.stdout.split("\n")[0]
+            print(f"ffmpeg: OK ({version_line})")
+        else:
+            print("ffmpeg: FAIL - not found or not executable")
+            all_ok = False
+    except FileNotFoundError:
+        print("ffmpeg: FAIL - not found or not executable")
+        all_ok = False
+
+    # Check 2: ffprobe
+    try:
+        result = subprocess.run(["ffprobe", "-version"], capture_output=True, text=True)
+        if result.returncode == 0:
+            version_line = result.stdout.split("\n")[0]
+            print(f"ffprobe: OK ({version_line})")
+        else:
+            print("ffprobe: FAIL - not found or not executable")
+            all_ok = False
+    except FileNotFoundError:
+        print("ffprobe: FAIL - not found or not executable")
+        all_ok = False
+
+    # Check 3: libass (generate test video + burn subtitles)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            test_video = tmp_dir / "test.mp4"
+            test_ass = tmp_dir / "test.ass"
+            test_output = tmp_dir / "test_sub.mp4"
+
+            # Generate 3s solid-color test video
+            gen_result = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-f", "lavfi",
+                    "-i", "color=c=blue:s=1080x1920:d=3",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    str(test_video),
+                ],
+                capture_output=True, text=True,
+            )
+            if gen_result.returncode != 0:
+                print("libass: FAIL - could not generate test video")
+                all_ok = False
+            else:
+                test_ass.write_text(_MINIMAL_ASS, encoding="utf-8")
+
+                burn_result = subprocess.run(
+                    [
+                        "ffmpeg", "-y",
+                        "-i", str(test_video),
+                        "-vf", f"ass={test_ass}",
+                        "-c:v", "libx264", "-c:a", "copy",
+                        str(test_output),
+                    ],
+                    capture_output=True, text=True,
+                )
+                if burn_result.returncode == 0:
+                    print("libass: OK")
+                else:
+                    print("libass: FAIL - ffmpeg not compiled with libass support")
+                    if platform.system() == "Darwin":
+                        print("  Install: brew install homebrew-ffmpeg/ffmpeg/ffmpeg")
+                    else:
+                        print("  Install: sudo apt install libass-dev && rebuild ffmpeg with --enable-libass")
+                    all_ok = False
+    except FileNotFoundError:
+        print("libass: FAIL - ffmpeg not found")
+        all_ok = False
+
+    if all_ok:
+        print("\nAll checks passed!")
+    else:
+        sys.exit(1)
 
 
 # ---------------------------------------------------------------------------

@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import pytest
+from unittest.mock import patch, MagicMock
 
 from src.captions.ass_generator import CaptionStyle
 from src.ffmpeg.transitions import TransitionType
-from src.cli import build_parser, cmd_render
+from src.cli import build_parser, cmd_render, cmd_test_ffmpeg
 
 
 # ---------------------------------------------------------------------------
@@ -104,3 +105,27 @@ def test_render_invalid_transition(capsys):
         cmd_render(args)
     assert exc_info.value.code == 1
     assert "unknown transition" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# cmd_test_ffmpeg
+# ---------------------------------------------------------------------------
+
+
+def test_test_ffmpeg_all_pass(capsys, tmp_path):
+    """Mock all subprocess calls to simulate passing checks."""
+    ffmpeg_version = MagicMock(returncode=0, stdout="ffmpeg version 7.1.0 Copyright (c) the FFmpeg developers")
+    ffprobe_version = MagicMock(returncode=0, stdout="ffprobe version 7.1.0 Copyright (c) the FFmpeg developers")
+    success = MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch("src.cli.subprocess.run", side_effect=[ffmpeg_version, ffprobe_version, success, success]):
+        with patch("src.cli.tempfile.TemporaryDirectory") as mock_tmp:
+            mock_tmp.return_value.__enter__ = lambda s: str(tmp_path)
+            mock_tmp.return_value.__exit__ = MagicMock(return_value=False)
+            cmd_test_ffmpeg()
+
+    output = capsys.readouterr().out
+    assert "ffmpeg: OK" in output
+    assert "ffprobe: OK" in output
+    assert "libass: OK" in output
+    assert "All checks passed" in output
