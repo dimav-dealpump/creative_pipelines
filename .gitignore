@@ -40,3 +40,4 @@ assets/
 output/
 !assets/.gitkeep
 !output/.gitkeep
+!src/assets/
