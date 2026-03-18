@@ -271,3 +271,103 @@ def test_clip_audio_crossfade_no_audio_clip(tmp_path):
     dur = mixer._get_audio_duration(result)
     # 3 + 3 - 0.5 = 5.5s expected
     assert 4.5 < dur < 6.5
+
+
+@requires_ffmpeg
+def test_full_transition_audio(tmp_path):
+    """Full mix: SFX + clip audio → video with audio."""
+    from src.ffmpeg.audio_mixer import AudioMixer
+
+    clip1 = make_clip(tmp_path / "c1.mp4", "blue", duration=3, audio=True)
+    clip2 = make_clip(tmp_path / "c2.mp4", "red", duration=3, audio=True)
+    clip3 = make_clip(tmp_path / "c3.mp4", "green", duration=3, audio=True)
+
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=640x480:d=7.5",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an",
+            str(tmp_path / "composed.mp4"),
+        ],
+        capture_output=True, check=True,
+    )
+
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi", "-i",
+            "sine=frequency=440:duration=0.8",
+            "-c:a", "libmp3lame", str(tmp_path / "whoosh.mp3"),
+        ],
+        capture_output=True, check=True,
+    )
+
+    transitions = [
+        TransitionEffect(name=TransitionType.FADE, duration=1.0),
+        TransitionEffect(name=TransitionType.FADE, duration=0.5),
+    ]
+
+    mixer = AudioMixer()
+    output = tmp_path / "output.mp4"
+    mixer.mix_transition_audio(
+        video=tmp_path / "composed.mp4",
+        clip_paths=[clip1, clip2, clip3],
+        transitions=transitions,
+        clip_durations=[3.0, 3.0, 3.0],
+        output=output,
+        sfx_paths=[tmp_path / "whoosh.mp3"],
+        keep_clip_audio=True,
+    )
+
+    assert output.exists()
+    from tests.conftest import ffprobe_info
+    info = ffprobe_info(output)
+    audio_streams = [s for s in info["streams"] if s["codec_type"] == "audio"]
+    assert len(audio_streams) > 0
+
+
+@requires_ffmpeg
+def test_sfx_only_no_clip_audio(tmp_path):
+    """SFX only (keep_clip_audio=False) → video with SFX audio."""
+    from src.ffmpeg.audio_mixer import AudioMixer
+
+    clip1 = make_clip(tmp_path / "c1.mp4", "blue", duration=3, audio=True)
+    clip2 = make_clip(tmp_path / "c2.mp4", "red", duration=3, audio=True)
+
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=640x480:d=5.5",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an",
+            str(tmp_path / "composed.mp4"),
+        ],
+        capture_output=True, check=True,
+    )
+
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi", "-i",
+            "sine=frequency=880:duration=0.5",
+            "-c:a", "libmp3lame", str(tmp_path / "sfx.mp3"),
+        ],
+        capture_output=True, check=True,
+    )
+
+    transitions = [TransitionEffect(name=TransitionType.FADE, duration=0.5)]
+
+    mixer = AudioMixer()
+    output = tmp_path / "output.mp4"
+    mixer.mix_transition_audio(
+        video=tmp_path / "composed.mp4",
+        clip_paths=[clip1, clip2],
+        transitions=transitions,
+        clip_durations=[3.0, 3.0],
+        output=output,
+        sfx_paths=[tmp_path / "sfx.mp3"],
+        keep_clip_audio=False,
+    )
+
+    assert output.exists()
+    from tests.conftest import ffprobe_info
+    info = ffprobe_info(output)
+    audio_streams = [s for s in info["streams"] if s["codec_type"] == "audio"]
+    assert len(audio_streams) > 0

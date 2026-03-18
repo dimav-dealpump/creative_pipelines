@@ -342,3 +342,99 @@ class AudioMixer:
                 af.unlink()
 
         return output
+
+    def mix_transition_audio(
+        self,
+        video: Path,
+        clip_paths: list[Path],
+        transitions: list[TransitionEffect],
+        clip_durations: list[float],
+        output: Path,
+        sfx_paths: list[Path] | None = None,
+        keep_clip_audio: bool = False,
+    ) -> None:
+        """Add transition audio to a composed video.
+
+        Produces a new video file with:
+        - SFX positioned at transition timestamps (if *sfx_paths* provided)
+        - Crossfaded clip audio (if *keep_clip_audio* is True)
+        - Both mixed together when both are enabled
+
+        The pipeline's ``mix_audio()`` later overlays TTS voiceover on top.
+        """
+        import tempfile
+
+        total_duration = self._get_audio_duration(video)
+        offsets = self._calculate_offsets(clip_durations, transitions)
+
+        sfx_track: Path | None = None
+        clip_audio_track: Path | None = None
+
+        with tempfile.TemporaryDirectory() as work_dir:
+            work = Path(work_dir)
+
+            # --- SFX track ---
+            if sfx_paths is not None:
+                expanded = self._expand_sfx_paths(sfx_paths, len(transitions))
+
+                prepared: list[Path | None] = []
+                for i, (sfx, trans) in enumerate(zip(expanded, transitions)):
+                    if trans.name == TransitionType.NONE:
+                        prepared.append(None)
+                        continue
+                    trimmed = self._trim_silence(sfx, work / f"trimmed_{i}.mp3")
+                    stretched = self._time_stretch(
+                        trimmed, trans.duration, work / f"stretched_{i}.mp3",
+                    )
+                    prepared.append(stretched)
+
+                sfx_track = work / "sfx_track.mp3"
+                self._build_sfx_track(prepared, offsets, total_duration, sfx_track)
+
+            # --- Clip audio crossfade track ---
+            if keep_clip_audio:
+                clip_audio_track = work / "clip_audio.mp3"
+                self._build_clip_audio_track(
+                    clip_paths, clip_durations, transitions, clip_audio_track,
+                )
+
+            # --- Combine tracks and overlay onto video ---
+            if sfx_track is not None and clip_audio_track is not None:
+                combined = work / "combined_audio.mp3"
+                result = subprocess.run(
+                    [
+                        "ffmpeg", "-y",
+                        "-i", str(sfx_track),
+                        "-i", str(clip_audio_track),
+                        "-filter_complex", "[0][1]amix=inputs=2[aout]",
+                        "-map", "[aout]",
+                        "-c:a", "libmp3lame",
+                        str(combined),
+                    ],
+                    capture_output=True, text=True,
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(f"Audio combine failed: {result.stderr}")
+                audio_to_overlay = combined
+            elif sfx_track is not None:
+                audio_to_overlay = sfx_track
+            else:
+                audio_to_overlay = clip_audio_track
+
+            # Overlay audio onto video (video copy, no re-encode)
+            result = subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-i", str(video),
+                    "-i", str(audio_to_overlay),
+                    "-c:v", "copy",
+                    "-c:a", "aac", "-ar", "44100",
+                    "-shortest",
+                    str(output),
+                ],
+                capture_output=True, text=True,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"Audio overlay failed: {result.stderr}")
+
+        logger.info("Mixed transition audio -> %s", output)
