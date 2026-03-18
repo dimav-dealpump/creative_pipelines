@@ -67,3 +67,96 @@ def test_sfx_count_mismatch(tmp_path):
         s.touch()
     with pytest.raises(ValueError, match="transition count"):
         mixer._expand_sfx_paths(sfx, num_transitions=3)
+
+
+import subprocess
+import shutil
+from pathlib import Path
+from tests.conftest import requires_ffmpeg
+
+
+def _make_sfx_with_silence(path: Path, tone_duration: float = 1.0, silence_duration: float = 1.0) -> Path:
+    """Generate an audio file: sine tone followed by silence."""
+    total = tone_duration + silence_duration
+    subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i",
+            f"sine=frequency=440:duration={tone_duration}",
+            "-f", "lavfi", "-i",
+            f"anullsrc=r=44100:cl=mono",
+            "-filter_complex",
+            f"[0][1]concat=n=2:v=0:a=1[out]",
+            "-map", "[out]",
+            "-t", str(total),
+            "-c:a", "libmp3lame",
+            str(path),
+        ],
+        capture_output=True, check=True,
+    )
+    return path
+
+
+@requires_ffmpeg
+def test_trim_silence(tmp_path):
+    """SFX with trailing silence should be trimmed shorter."""
+    from src.ffmpeg.audio_mixer import AudioMixer
+
+    sfx = _make_sfx_with_silence(tmp_path / "sfx.mp3", tone_duration=1.0, silence_duration=1.0)
+    mixer = AudioMixer()
+
+    original_dur = mixer._get_audio_duration(sfx)
+    trimmed = mixer._trim_silence(sfx, tmp_path / "trimmed.mp3")
+    trimmed_dur = mixer._get_audio_duration(trimmed)
+
+    assert trimmed.exists()
+    assert trimmed_dur < original_dur
+    assert 0.5 < trimmed_dur < 1.5
+
+
+@requires_ffmpeg
+def test_time_stretch(tmp_path):
+    """1s SFX stretched to 1.5s target should produce ~1.5s output."""
+    from src.ffmpeg.audio_mixer import AudioMixer
+
+    sfx = tmp_path / "tone.mp3"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi", "-i",
+            "sine=frequency=440:duration=1.0",
+            "-c:a", "libmp3lame", str(sfx),
+        ],
+        capture_output=True, check=True,
+    )
+
+    mixer = AudioMixer()
+    stretched = mixer._time_stretch(sfx, target_duration=1.5, output=tmp_path / "stretched.mp3")
+
+    assert stretched is not None
+    dur = mixer._get_audio_duration(stretched)
+    assert 1.3 < dur < 1.7
+
+
+def test_atempo_ratio_in_range():
+    """Ratio within 0.5–2.0 should not be rejected."""
+    from src.ffmpeg.audio_mixer import ATEMPO_MIN, ATEMPO_MAX
+
+    assert ATEMPO_MIN == 0.5
+    assert ATEMPO_MAX == 2.0
+
+
+def test_atempo_ratio_out_of_range(tmp_path, capsys):
+    """Ratio outside 0.5–2.0 should return None and warn."""
+    from src.ffmpeg.audio_mixer import AudioMixer
+
+    sfx = tmp_path / "tone.mp3"
+    sfx.write_bytes(b"fake")
+
+    mixer = AudioMixer()
+    from unittest.mock import patch
+    with patch.object(mixer, "_get_audio_duration", return_value=1.0):
+        result = mixer._time_stretch(sfx, target_duration=0.3, output=tmp_path / "out.mp3")
+
+    assert result is None
+    captured = capsys.readouterr()
+    assert "outside" in captured.err.lower() or "ratio" in captured.err.lower()

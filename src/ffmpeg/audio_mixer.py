@@ -103,3 +103,67 @@ class AudioMixer:
             raise RuntimeError(f"ffprobe failed for {path}: {result.stderr}")
         data = json.loads(result.stdout)
         return float(data["format"]["duration"])
+
+    def _trim_silence(self, sfx_path: Path, output: Path) -> Path:
+        """Remove leading and trailing silence from an audio file.
+
+        Uses ffmpeg's ``silenceremove`` filter.  See module-level constants
+        for threshold/duration rationale.
+        """
+        af = (
+            f"silenceremove="
+            f"start_periods={SILENCE_START_PERIODS}:"
+            f"start_duration={SILENCE_DURATION}:"
+            f"start_threshold={SILENCE_THRESHOLD_DB}dB:"
+            f"stop_periods={SILENCE_STOP_PERIODS}:"
+            f"stop_duration={SILENCE_DURATION}:"
+            f"stop_threshold={SILENCE_THRESHOLD_DB}dB"
+        )
+        result = subprocess.run(
+            ["ffmpeg", "-y", "-i", str(sfx_path), "-af", af, str(output)],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"silenceremove failed for {sfx_path}: {result.stderr}")
+        logger.info("Trimmed silence: %s -> %s", sfx_path, output)
+        return output
+
+    def _time_stretch(
+        self,
+        audio_path: Path,
+        target_duration: float,
+        output: Path,
+    ) -> Path | None:
+        """Stretch or compress audio to match *target_duration*.
+
+        Uses ffmpeg ``atempo`` filter (valid range 0.5x–2.0x).
+        Returns None and prints a warning if the required ratio is
+        outside the valid range.
+        """
+        current_duration = self._get_audio_duration(audio_path)
+        if current_duration <= 0:
+            return None
+
+        ratio = current_duration / target_duration
+
+        if not (ATEMPO_MIN <= ratio <= ATEMPO_MAX):
+            print(
+                f"Warning: atempo ratio {ratio:.2f} outside valid range "
+                f"({ATEMPO_MIN}–{ATEMPO_MAX}), skipping SFX for this transition",
+                file=sys.stderr,
+            )
+            return None
+
+        result = subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-i", str(audio_path),
+                "-af", f"atempo={ratio:.4f}",
+                str(output),
+            ],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"atempo failed for {audio_path}: {result.stderr}")
+        logger.info("Time-stretched %s (ratio=%.2f) -> %s", audio_path, ratio, output)
+        return output
