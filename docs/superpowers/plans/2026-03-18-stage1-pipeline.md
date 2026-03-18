@@ -17,7 +17,7 @@
 **Files:**
 - Modify: `src/ffmpeg/composer.py` (append two methods after `_compose_with_transitions`)
 
-- [ ] **Step 1: Write failing tests for mix_audio and burn_subtitles**
+- [x] **Step 1: Write failing tests for mix_audio and burn_subtitles**
 
 Create `tests/test_composer_audio.py`:
 
@@ -100,12 +100,12 @@ class TestBurnSubtitles:
         assert output.stat().st_size > 0
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `poetry run pytest tests/test_composer_audio.py -v`
 Expected: FAIL with `AttributeError: 'VideoComposer' object has no attribute 'mix_audio'`
 
-- [ ] **Step 3: Implement mix_audio and burn_subtitles**
+- [x] **Step 3: Implement mix_audio and burn_subtitles**
 
 Append to `src/ffmpeg/composer.py` inside the `VideoComposer` class (after `_compose_with_transitions`):
 
@@ -152,12 +152,12 @@ Append to `src/ffmpeg/composer.py` inside the `VideoComposer` class (after `_com
         return output
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `poetry run pytest tests/test_composer_audio.py -v`
 Expected: 3 PASSED
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/ffmpeg/composer.py tests/test_composer_audio.py
@@ -172,7 +172,7 @@ git commit -m "feat: add mix_audio and burn_subtitles to VideoComposer"
 - Create: `src/pipeline/stage1.py`
 - Modify: `src/pipeline/__init__.py`
 
-- [ ] **Step 1: Write failing tests for dataclasses and constructor**
+- [x] **Step 1: Write failing tests for dataclasses and constructor**
 
 Create `tests/test_stage1.py` with initial tests:
 
@@ -241,12 +241,12 @@ class TestStage1PipelineInit:
         assert pipeline.voiceover is mock_vo
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `poetry run pytest tests/test_stage1.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'src.pipeline.stage1'`
 
-- [ ] **Step 3: Implement dataclasses and constructor**
+- [x] **Step 3: Implement dataclasses and constructor**
 
 Create `src/pipeline/stage1.py`:
 
@@ -323,12 +323,12 @@ from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
 __all__ = ["Stage1Pipeline", "RenderBrief", "RenderResult"]
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `poetry run pytest tests/test_stage1.py -v`
 Expected: 4 PASSED
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/pipeline/stage1.py src/pipeline/__init__.py tests/test_stage1.py
@@ -343,7 +343,7 @@ git commit -m "feat: add RenderBrief, RenderResult, Stage1Pipeline skeleton"
 - Modify: `src/pipeline/stage1.py` (add validation in `render()`)
 - Modify: `tests/test_stage1.py` (add validation tests)
 
-- [ ] **Step 1: Write failing validation tests**
+- [x] **Step 1: Write failing validation tests**
 
 Add to `tests/test_stage1.py`:
 
@@ -374,12 +374,12 @@ class TestRenderValidation:
             pipeline.render(brief)
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `poetry run pytest tests/test_stage1.py::TestRenderValidation -v`
 Expected: FAIL (no `render` method)
 
-- [ ] **Step 3: Implement render() with validation only**
+- [x] **Step 3: Implement render() with validation only**
 
 Add to `Stage1Pipeline` in `src/pipeline/stage1.py`:
 
@@ -397,12 +397,12 @@ Add to `Stage1Pipeline` in `src/pipeline/stage1.py`:
         raise NotImplementedError("Pipeline steps not yet implemented")
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `poetry run pytest tests/test_stage1.py::TestRenderValidation -v`
 Expected: 3 PASSED
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/pipeline/stage1.py tests/test_stage1.py
@@ -416,7 +416,7 @@ git commit -m "feat: add render() validation to Stage1Pipeline"
 **Files:**
 - Modify: `src/pipeline/stage1.py` (replace validation-only `render()` with full implementation)
 
-- [ ] **Step 1: Implement the full render() method**
+- [x] **Step 1: Implement the full render() method**
 
 Replace the `render()` method in `src/pipeline/stage1.py`. Uses per-step try/except for reliable error attribution:
 
@@ -497,12 +497,12 @@ Replace the `render()` method in `src/pipeline/stage1.py`. Uses per-step try/exc
                         f.unlink()
 ```
 
-- [ ] **Step 2: Run all tests**
+- [x] **Step 2: Run all tests**
 
 Run: `poetry run pytest tests/test_stage1.py -v`
 Expected: All previous tests still pass (validation tests, dataclass tests, init tests)
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add src/pipeline/stage1.py
@@ -516,7 +516,7 @@ git commit -m "feat: implement full render() pipeline in Stage1Pipeline"
 **Files:**
 - Modify: `tests/test_stage1.py` (add integration tests)
 
-- [ ] **Step 1: Write the integration tests**
+- [x] **Step 1: Write the integration tests**
 
 Add to `tests/test_stage1.py`:
 
@@ -639,17 +639,17 @@ class TestRenderIntegration:
         assert tmp_files == [], f"Temp files not cleaned up: {tmp_files}"
 ```
 
-- [ ] **Step 2: Run integration tests**
+- [x] **Step 2: Run integration tests**
 
 Run: `poetry run pytest tests/test_stage1.py::TestRenderIntegration -v`
 Expected: 4 PASSED
 
-- [ ] **Step 3: Run full test suite**
+- [x] **Step 3: Run full test suite**
 
 Run: `poetry run pytest -v`
 Expected: All tests pass (existing + new)
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add tests/test_stage1.py
@@ -664,15 +664,15 @@ git commit -m "test: add Stage1Pipeline integration tests with mocked voiceover"
 - Modify: `docs/ARCHITECTURE.md`
 - Modify: `docs/superpowers/specs/2026-03-18-stage1-pipeline-design.md` (status → Implemented)
 
-- [ ] **Step 1: Update ARCHITECTURE.md**
+- [x] **Step 1: Update ARCHITECTURE.md**
 
 Update the pipeline section from "Skeleton -- not yet implemented" to implemented status with key class descriptions. Add `src/pipeline/stage1.py` and `tests/test_stage1.py` to key files table. Update the testing coverage section.
 
-- [ ] **Step 2: Update spec status**
+- [x] **Step 2: Update spec status**
 
 Change `**Status:** Draft (2026-03-18)` to `**Status:** Implemented (2026-03-18)`.
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add docs/ARCHITECTURE.md docs/superpowers/specs/2026-03-18-stage1-pipeline-design.md

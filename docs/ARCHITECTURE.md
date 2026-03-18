@@ -2,7 +2,7 @@
 
 ## Overview
 
-Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), asset management, and exposes these capabilities through a UI layer. The project is in early development: the ffmpeg, voiceover, and captions modules are implemented, while the remaining modules exist as empty scaffolding.
+Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), asset management, and exposes these capabilities through a UI layer. The project is in active development: the ffmpeg, voiceover, captions, and pipeline (Stage 1) modules are implemented, while assets and UI exist as empty scaffolding.
 
 ## Module Map
 
@@ -44,7 +44,7 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Video composition — normalizing clips to a target resolution and frame rate, then combining them via hard-cut concatenation or xfade transitions.
 - **Key classes:**
-  - `VideoComposer` — Main class. `compose(clips, output, resolution, transitions)` normalizes each clip, then either concatenates (hard cuts) or applies xfade transitions between them.
+  - `VideoComposer` — Main class. `compose(clips, output, resolution, transitions)` normalizes each clip, then either concatenates (hard cuts) or applies xfade transitions between them. Also provides `mix_audio(video, audio, output)` for overlaying audio and `burn_subtitles(video, ass_file, output)` for burning ASS subtitles.
   - `TransitionType` — Enum of all 58 built-in ffmpeg xfade transitions plus `NONE` (hard cut).
   - `TransitionEffect` — Dataclass: `name` (TransitionType) + `duration` (0.1–2.0s).
   - `get_available_transitions()` — Returns list of xfade transition name strings (for UI dropdowns).
@@ -87,8 +87,14 @@ graph TD
 ### pipeline
 
 - **Path:** `src/pipeline/`
-- **Status:** Skeleton -- not yet implemented
+- **Status:** Implemented (Stage 1)
 - **Purpose:** Top-level orchestrator that wires together ffmpeg, voiceover, captions, and assets into an end-to-end content generation workflow.
+- **Key classes:**
+  - `Stage1Pipeline` — Orchestrates a full render: compose clips → generate voiceover → generate captions → mix audio → burn subtitles. Constructor accepts optional `VideoComposer`, `VoiceoverGenerator`, `CaptionGenerator` for dependency injection.
+  - `RenderBrief` — Dataclass: `script_text`, `clip_paths`, `voice_id`, `caption_style`, `resolution`, `transition`, `output_path`.
+  - `RenderResult` — Dataclass: `output_path`, `duration`, `voiceover_cost`, `render_time_seconds`.
+- **Error handling:** Each pipeline step is wrapped with `_run_step()` which logs timing and raises `RuntimeError(f"Stage1 failed at step '{name}'")` with chained exception on failure.
+- **Temp files:** Intermediate files (`_tmp_*`) in the output directory are cleaned up on success, retained on failure for debugging.
 
 ### ui
 
@@ -135,10 +141,13 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `src/ffmpeg/transitions.py` | TransitionType enum, TransitionEffect dataclass |
 | `src/voiceover/elevenlabs_tts.py` | VoiceoverGenerator, dataclasses, timestamp helpers |
 | `src/captions/ass_generator.py` | CaptionGenerator, CaptionStyle, ASS helpers |
+| `src/pipeline/stage1.py` | Stage1Pipeline, RenderBrief, RenderResult |
 | `tests/test_composer.py` | Tests for VideoComposer (unit + integration) |
+| `tests/test_composer_audio.py` | Tests for mix_audio and burn_subtitles |
 | `tests/test_transitions.py` | Tests for transition effects (unit + integration) |
 | `tests/test_voiceover.py` | Tests for VoiceoverGenerator (unit + mocked API) |
 | `tests/test_captions.py` | Tests for CaptionGenerator (unit + integration) |
+| `tests/test_stage1.py` | Tests for Stage1Pipeline (unit + integration, mocked voiceover) |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
 | `try_full_pipeline.py` | End-to-end test -- compose, voiceover, subtitles into `output/final_with_subtitles.mp4` |
@@ -177,6 +186,12 @@ make lint          # or: poetry run ruff check src tests
 - `src/captions/ass_generator.py` — covered by `tests/test_captions.py`:
   - Unit: CaptionStyle defaults and presets, word grouping, time formatting, position mapping.
   - Integration: ASS output validation, karaoke tags, custom styles, position alignment, save to file.
+- `src/ffmpeg/composer.py` (mix_audio, burn_subtitles) — covered by `tests/test_composer_audio.py`:
+  - Integration: audio mixing output validation, parent dir creation, subtitle burning output.
+- `src/pipeline/stage1.py` — covered by `tests/test_stage1.py`:
+  - Unit: RenderBrief defaults and custom values, RenderResult fields, constructor DI.
+  - Validation: empty clips, empty script, missing clip files.
+  - Integration (mocked voiceover, real ffmpeg): full render, render with transition, step failure context, temp file cleanup.
 - All other modules are empty skeletons with no tests yet.
 
 **Manual testing:**
