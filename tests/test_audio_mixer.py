@@ -212,3 +212,62 @@ def test_sfx_overlay_with_none_entries(tmp_path):
 
     result = mixer._build_sfx_track(prepared, offsets, total_duration, output)
     assert result.exists()
+
+
+from tests.conftest import make_clip
+
+
+@requires_ffmpeg
+def test_clip_audio_crossfade(tmp_path):
+    """3 clips with audio → crossfaded track with correct duration."""
+    from src.ffmpeg.audio_mixer import AudioMixer
+
+    clip1 = make_clip(tmp_path / "c1.mp4", "blue", duration=3, audio=True)
+    clip2 = make_clip(tmp_path / "c2.mp4", "red", duration=3, audio=True)
+    clip3 = make_clip(tmp_path / "c3.mp4", "green", duration=3, audio=True)
+
+    transitions = [
+        TransitionEffect(name=TransitionType.FADE, duration=1.0),
+        TransitionEffect(name=TransitionType.FADE, duration=0.5),
+    ]
+
+    mixer = AudioMixer()
+    output = tmp_path / "crossfaded.mp3"
+    result = mixer._build_clip_audio_track(
+        [clip1, clip2, clip3],
+        [3.0, 3.0, 3.0],
+        transitions,
+        output,
+    )
+
+    assert result.exists()
+    dur = mixer._get_audio_duration(result)
+    # 3 + 3 + 3 - 1.0 - 0.5 = 7.5s expected (with tolerance)
+    assert 6.5 < dur < 8.5
+
+
+@requires_ffmpeg
+def test_clip_audio_crossfade_no_audio_clip(tmp_path):
+    """Clips without audio get silent substitution."""
+    from src.ffmpeg.audio_mixer import AudioMixer
+
+    clip1 = make_clip(tmp_path / "c1.mp4", "blue", duration=3, audio=True)
+    clip2 = make_clip(tmp_path / "c2.mp4", "red", duration=3, audio=False)
+
+    transitions = [
+        TransitionEffect(name=TransitionType.FADE, duration=0.5),
+    ]
+
+    mixer = AudioMixer()
+    output = tmp_path / "crossfaded.mp3"
+    result = mixer._build_clip_audio_track(
+        [clip1, clip2],
+        [3.0, 3.0],
+        transitions,
+        output,
+    )
+
+    assert result.exists()
+    dur = mixer._get_audio_duration(result)
+    # 3 + 3 - 0.5 = 5.5s expected
+    assert 4.5 < dur < 6.5

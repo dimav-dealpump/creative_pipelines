@@ -232,3 +232,113 @@ class AudioMixer:
             raise RuntimeError(f"SFX track build failed: {result.stderr}")
         logger.info("Built SFX track with %d effects -> %s", len(active), output)
         return output
+
+    def _probe_has_audio(self, clip: Path) -> bool:
+        """Check if a media file has an audio stream."""
+        result = subprocess.run(
+            [
+                "ffprobe", "-v", "quiet",
+                "-print_format", "json",
+                "-show_streams", str(clip),
+            ],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"ffprobe failed for {clip}: {result.stderr}")
+        data = json.loads(result.stdout)
+        return any(s.get("codec_type") == "audio" for s in data.get("streams", []))
+
+    def _extract_audio(self, clip: Path, duration: float, output: Path) -> Path:
+        """Extract audio from a video clip, or create silent audio if none exists."""
+        if self._probe_has_audio(clip):
+            result = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", str(clip),
+                    "-vn", "-c:a", "libmp3lame", "-ar", "44100", "-ac", "2",
+                    str(output),
+                ],
+                capture_output=True, text=True,
+            )
+        else:
+            result = subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-f", "lavfi", "-t", f"{duration:.3f}",
+                    "-i", "anullsrc=r=44100:cl=stereo",
+                    "-c:a", "libmp3lame",
+                    str(output),
+                ],
+                capture_output=True, text=True,
+            )
+        if result.returncode != 0:
+            raise RuntimeError(f"Audio extraction failed for {clip}: {result.stderr}")
+        return output
+
+    def _build_clip_audio_track(
+        self,
+        clip_paths: list[Path],
+        clip_durations: list[float],
+        transitions: list[TransitionEffect],
+        output: Path,
+    ) -> Path:
+        """Extract audio from clips and crossfade adjacent pairs.
+
+        Uses ``acrossfade`` with triangular curve, chained pairwise
+        (same pattern as xfade in composer.py).  Clips without audio
+        get a silent track substituted.
+        """
+        tmp_dir = output.parent
+
+        # Extract audio from each clip
+        audio_files: list[Path] = []
+        for i, (clip, dur) in enumerate(zip(clip_paths, clip_durations)):
+            audio_out = tmp_dir / f"_tmp_clip_audio_{i}.mp3"
+            self._extract_audio(clip, dur, audio_out)
+            audio_files.append(audio_out)
+
+        if len(audio_files) == 1:
+            audio_files[0].rename(output)
+            return output
+
+        # Chain acrossfade pairwise via filter_complex
+        n = len(audio_files)
+        cmd = ["ffmpeg", "-y"]
+        for af in audio_files:
+            cmd += ["-i", str(af)]
+
+        filter_parts = []
+        prev_label = "0:a"
+
+        for i, trans in enumerate(transitions):
+            next_label = f"{i + 1}:a"
+            is_last = i == len(transitions) - 1
+            out_label = "aout" if is_last else f"ax{i}"
+
+            duration = trans.duration if trans.name != TransitionType.NONE else 0.0
+
+            if duration > 0:
+                filter_parts.append(
+                    f"[{prev_label}][{next_label}]acrossfade=d={duration:.3f}:"
+                    f"c1=tri:c2=tri[{out_label}]"
+                )
+            else:
+                filter_parts.append(
+                    f"[{prev_label}][{next_label}]concat=n=2:v=0:a=1[{out_label}]"
+                )
+
+            prev_label = out_label
+
+        cmd += ["-filter_complex", ";".join(filter_parts)]
+        cmd += ["-map", f"[{prev_label}]", "-c:a", "libmp3lame", str(output)]
+
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"Clip audio crossfade failed: {result.stderr}")
+        logger.info("Built clip audio crossfade track -> %s", output)
+
+        # Clean up extracted audio files
+        for af in audio_files:
+            if af.exists():
+                af.unlink()
+
+        return output
