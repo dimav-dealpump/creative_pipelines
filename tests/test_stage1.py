@@ -1,6 +1,8 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.captions.ass_generator import CaptionStyle
 from src.ffmpeg.composer import VideoComposer
 from src.ffmpeg.transitions import TransitionEffect, TransitionType
@@ -60,3 +62,29 @@ class TestStage1PipelineInit:
         pipeline = Stage1Pipeline(composer=mock_composer, voiceover=mock_vo)
         assert pipeline.composer is mock_composer
         assert pipeline.voiceover is mock_vo
+
+
+class TestRenderValidation:
+    @patch("src.pipeline.stage1.VoiceoverGenerator")
+    def test_empty_clips_raises(self, mock_vo_cls) -> None:
+        pipeline = Stage1Pipeline()
+        brief = RenderBrief(script_text="Hello", clip_paths=[])
+        with pytest.raises(ValueError, match="No clips"):
+            pipeline.render(brief)
+
+    @patch("src.pipeline.stage1.VoiceoverGenerator")
+    def test_empty_script_raises(self, mock_vo_cls) -> None:
+        pipeline = Stage1Pipeline()
+        brief = RenderBrief(script_text="", clip_paths=[Path("a.mp4")])
+        with pytest.raises(ValueError, match="script_text"):
+            pipeline.render(brief)
+
+    @patch("src.pipeline.stage1.VoiceoverGenerator")
+    def test_missing_clip_raises(self, mock_vo_cls) -> None:
+        pipeline = Stage1Pipeline()
+        brief = RenderBrief(
+            script_text="Hello",
+            clip_paths=[Path("/nonexistent/clip.mp4")],
+        )
+        with pytest.raises(ValueError, match="not found"):
+            pipeline.render(brief)
