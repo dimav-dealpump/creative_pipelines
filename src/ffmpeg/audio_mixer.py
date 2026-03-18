@@ -167,3 +167,68 @@ class AudioMixer:
             raise RuntimeError(f"atempo failed for {audio_path}: {result.stderr}")
         logger.info("Time-stretched %s (ratio=%.2f) -> %s", audio_path, ratio, output)
         return output
+
+    def _build_sfx_track(
+        self,
+        prepared_sfx: list[Path | None],
+        offsets: list[float],
+        total_duration: float,
+        output: Path,
+    ) -> Path:
+        """Position each SFX at its transition offset, mix into one track.
+
+        Uses ``adelay`` to position each SFX and ``amix`` to combine.
+        A silent ``anullsrc`` base track ensures the output spans
+        *total_duration*.  The ``-t`` flag is placed before the anullsrc
+        input so it only limits the base track, not the SFX inputs.
+        """
+        # Filter out None entries (skipped due to atempo ratio)
+        active: list[tuple[Path, float]] = [
+            (path, offset)
+            for path, offset in zip(prepared_sfx, offsets)
+            if path is not None
+        ]
+
+        if not active:
+            # All SFX skipped — produce a silent track
+            result = subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-f", "lavfi", "-t", f"{total_duration:.3f}",
+                    "-i", "anullsrc=r=44100:cl=stereo",
+                    "-c:a", "libmp3lame",
+                    str(output),
+                ],
+                capture_output=True, text=True,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"Failed to create silent track: {result.stderr}")
+            return output
+
+        # Build command: anullsrc base + each SFX input
+        cmd = [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-t", f"{total_duration:.3f}",
+            "-i", "anullsrc=r=44100:cl=stereo",
+        ]
+        for path, _ in active:
+            cmd += ["-i", str(path)]
+
+        # Build filter_complex: adelay each SFX, then amix all
+        filter_parts = []
+        for idx, (_, offset) in enumerate(active):
+            delay_ms = int(offset * 1000)
+            input_idx = idx + 1  # 0 is anullsrc
+            filter_parts.append(f"[{input_idx}]adelay={delay_ms}|{delay_ms}[s{idx}]")
+
+        mix_inputs = "[0]" + "".join(f"[s{i}]" for i in range(len(active)))
+        filter_parts.append(f"{mix_inputs}amix=inputs={len(active) + 1}:duration=first")
+
+        cmd += ["-filter_complex", ";".join(filter_parts)]
+        cmd += ["-c:a", "libmp3lame", str(output)]
+
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"SFX track build failed: {result.stderr}")
+        logger.info("Built SFX track with %d effects -> %s", len(active), output)
+        return output

@@ -160,3 +160,55 @@ def test_atempo_ratio_out_of_range(tmp_path, capsys):
     assert result is None
     captured = capsys.readouterr()
     assert "outside" in captured.err.lower() or "ratio" in captured.err.lower()
+
+
+@requires_ffmpeg
+def test_sfx_overlay(tmp_path):
+    """2 SFX files positioned at correct offsets produce audio track."""
+    from src.ffmpeg.audio_mixer import AudioMixer
+
+    for i, freq in enumerate([440, 880]):
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-f", "lavfi", "-i",
+                f"sine=frequency={freq}:duration=0.5",
+                "-c:a", "libmp3lame", str(tmp_path / f"sfx_{i}.mp3"),
+            ],
+            capture_output=True, check=True,
+        )
+
+    mixer = AudioMixer()
+    prepared = [tmp_path / "sfx_0.mp3", tmp_path / "sfx_1.mp3"]
+    offsets = [2.0, 5.0]
+    total_duration = 8.0
+    output = tmp_path / "sfx_track.mp3"
+
+    result = mixer._build_sfx_track(prepared, offsets, total_duration, output)
+
+    assert result.exists()
+    dur = mixer._get_audio_duration(result)
+    assert 7.0 < dur < 9.0
+
+
+@requires_ffmpeg
+def test_sfx_overlay_with_none_entries(tmp_path):
+    """None entries (skipped SFX) are excluded from the track."""
+    from src.ffmpeg.audio_mixer import AudioMixer
+
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi", "-i",
+            "sine=frequency=440:duration=0.5",
+            "-c:a", "libmp3lame", str(tmp_path / "sfx_0.mp3"),
+        ],
+        capture_output=True, check=True,
+    )
+
+    mixer = AudioMixer()
+    prepared = [tmp_path / "sfx_0.mp3", None]
+    offsets = [2.0, 5.0]
+    total_duration = 8.0
+    output = tmp_path / "sfx_track.mp3"
+
+    result = mixer._build_sfx_track(prepared, offsets, total_duration, output)
+    assert result.exists()
