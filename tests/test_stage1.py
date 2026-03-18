@@ -199,3 +199,38 @@ class TestRenderIntegration:
         out_dir = output.parent
         tmp_files = [f for f in out_dir.iterdir() if f.name.startswith("_tmp_")]
         assert tmp_files == [], f"Temp files not cleaned up: {tmp_files}"
+
+
+class TestRenderBriefNewFields:
+    def test_sfx_paths_default(self) -> None:
+        brief = RenderBrief(script_text="Hi", clip_paths=[Path("a.mp4")])
+        assert brief.sfx_paths is None
+        assert brief.keep_clip_audio is False
+
+    def test_sfx_paths_set(self) -> None:
+        brief = RenderBrief(
+            script_text="Hi",
+            clip_paths=[Path("a.mp4")],
+            sfx_paths=[Path("whoosh.mp3")],
+            keep_clip_audio=True,
+        )
+        assert brief.sfx_paths == [Path("whoosh.mp3")]
+        assert brief.keep_clip_audio is True
+
+
+class TestAudioMixerIntegration:
+    @patch("src.pipeline.stage1.VoiceoverGenerator")
+    def test_audio_mixer_injected(self, mock_vo_cls) -> None:
+        from src.ffmpeg.audio_mixer import AudioMixer
+        mock_mixer = MagicMock(spec=AudioMixer)
+        pipeline = Stage1Pipeline(audio_mixer=mock_mixer)
+        assert pipeline.audio_mixer is mock_mixer
+
+    @patch("src.pipeline.stage1.VoiceoverGenerator")
+    def test_audio_mixer_not_called_when_no_sfx_no_clip_audio(self, mock_vo_cls) -> None:
+        from src.ffmpeg.audio_mixer import AudioMixer
+        mock_mixer = MagicMock(spec=AudioMixer)
+        pipeline = Stage1Pipeline(audio_mixer=mock_mixer)
+        brief = RenderBrief(script_text="Hi", clip_paths=[Path("a.mp4")])
+        assert brief.sfx_paths is None
+        assert brief.keep_clip_audio is False

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.captions.ass_generator import CaptionGenerator, CaptionStyle
+from src.ffmpeg.audio_mixer import AudioMixer
 from src.ffmpeg.composer import VideoComposer
 from src.ffmpeg.transitions import TransitionEffect
 from src.voiceover.elevenlabs_tts import VoiceoverGenerator
@@ -24,6 +25,8 @@ class RenderBrief:
     resolution: tuple[int, int] = (1080, 1920)
     transition: TransitionEffect | None = None
     output_path: Path = Path("output/final.mp4")
+    sfx_paths: list[Path] | None = None
+    keep_clip_audio: bool = False
 
 
 @dataclass
@@ -56,10 +59,12 @@ class Stage1Pipeline:
         composer: VideoComposer | None = None,
         voiceover: VoiceoverGenerator | None = None,
         captions: CaptionGenerator | None = None,
+        audio_mixer: AudioMixer | None = None,
     ) -> None:
         self.composer = composer or VideoComposer()
         self.voiceover = voiceover or VoiceoverGenerator()
         self.captions = captions or CaptionGenerator()
+        self.audio_mixer = audio_mixer or AudioMixer()
 
     def _run_step(self, name: str, fn):
         """Run a pipeline step with timing and error wrapping."""
@@ -88,10 +93,11 @@ class Stage1Pipeline:
         out_dir.mkdir(parents=True, exist_ok=True)
 
         tmp_composed = out_dir / "_tmp_composed.mp4"
+        tmp_transition_audio = out_dir / "_tmp_transition_audio.mp4"
         tmp_voiceover = out_dir / "_tmp_voiceover.mp3"
         tmp_ass = out_dir / "_tmp_captions.ass"
         tmp_mixed = out_dir / "_tmp_mixed.mp4"
-        tmp_files = [tmp_composed, tmp_voiceover, tmp_ass, tmp_mixed]
+        tmp_files = [tmp_composed, tmp_transition_audio, tmp_voiceover, tmp_ass, tmp_mixed]
 
         try:
             self._run_step("compose", lambda: self.composer.compose(
@@ -99,6 +105,33 @@ class Stage1Pipeline:
                 resolution=brief.resolution,
                 transitions=brief.transition,
             ))
+
+            # Transition audio (SFX + optional clip audio crossfade)
+            has_transition_audio = (
+                brief.sfx_paths is not None or brief.keep_clip_audio
+            )
+            if has_transition_audio and brief.transition is not None:
+                # Broadcast single transition to list
+                n_transitions = len(brief.clip_paths) - 1
+                transitions_list = [brief.transition] * n_transitions
+
+                # Get clip durations via ffprobe
+                clip_durations = [
+                    _probe_duration(clip) for clip in brief.clip_paths
+                ]
+
+                self._run_step("transition_audio", lambda: self.audio_mixer.mix_transition_audio(
+                    video=tmp_composed,
+                    clip_paths=brief.clip_paths,
+                    transitions=transitions_list,
+                    clip_durations=clip_durations,
+                    output=tmp_transition_audio,
+                    sfx_paths=brief.sfx_paths,
+                    keep_clip_audio=brief.keep_clip_audio,
+                ))
+                video_for_mix = tmp_transition_audio
+            else:
+                video_for_mix = tmp_composed
 
             vo_result = self._run_step("voiceover", lambda: self.voiceover.generate(
                 text=brief.script_text,
@@ -112,7 +145,7 @@ class Stage1Pipeline:
             ))
 
             self._run_step("mix_audio", lambda: self.composer.mix_audio(
-                tmp_composed, vo_result.audio_path, tmp_mixed,
+                video_for_mix, vo_result.audio_path, tmp_mixed,
             ))
 
             self._run_step("burn_subtitles", lambda: self.composer.burn_subtitles(
