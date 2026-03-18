@@ -5,6 +5,7 @@ import pytest
 
 from src.captions.ass_generator import CaptionStyle
 from src.ffmpeg.transitions import TransitionType
+from src.cli import build_parser, cmd_render
 
 
 # ---------------------------------------------------------------------------
@@ -69,3 +70,37 @@ def test_resolve_transition_invalid():
 
     with pytest.raises(ValueError, match="unknown transition"):
         resolve_transition("nonexistent")
+
+
+# ---------------------------------------------------------------------------
+# cmd_render validation
+# ---------------------------------------------------------------------------
+
+
+def test_render_clip_not_found(capsys):
+    parser = build_parser()
+    args = parser.parse_args(["render", "--script", "test text", "--clips", "/no/such/file.mp4"])
+    with pytest.raises(SystemExit) as exc_info:
+        cmd_render(args)
+    assert exc_info.value.code == 1
+    assert "not found" in capsys.readouterr().err
+
+
+def test_render_invalid_style(capsys):
+    parser = build_parser()
+    args = parser.parse_args(["render", "--script", "test", "--clips", __file__, "--style", "nope"])
+    with pytest.raises(SystemExit) as exc_info:
+        cmd_render(args)
+    assert exc_info.value.code == 1
+    assert "unknown style" in capsys.readouterr().err
+
+
+def test_render_invalid_transition(capsys):
+    parser = build_parser()
+    args = parser.parse_args([
+        "render", "--script", "test", "--clips", __file__, "--transition", "nope",
+    ])
+    with pytest.raises(SystemExit) as exc_info:
+        cmd_render(args)
+    assert exc_info.value.code == 1
+    assert "unknown transition" in capsys.readouterr().err

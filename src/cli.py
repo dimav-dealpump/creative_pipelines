@@ -2,7 +2,7 @@
 
 Usage
 -----
-    python -m src render --script script.txt --clips a.mp4 b.mp4 [options]
+    python -m src render --script "voiceover text" --clips a.mp4 b.mp4 [options]
     python -m src test-ffmpeg
 
 Commands
@@ -11,7 +11,7 @@ render
     Render a video from a script, clips, voiceover and captions.
 
     Required:
-        --script PATH           Path to the script text file.
+        --script TEXT           Voiceover script text.
         --clips PATH [PATH …]   One or more video clip paths.
 
     Optional:
@@ -30,17 +30,19 @@ test-ffmpeg
 
 Examples
 --------
-    python -m src render --script my_script.txt --clips clip1.mp4 clip2.mp4
-    python -m src render --script s.txt --clips a.mp4 b.mp4 --style yellow_highlight \\
+    python -m src render --script "my script text" --clips clip1.mp4 clip2.mp4
+    python -m src render --script "short script" --clips a.mp4 b.mp4 --style yellow_highlight \\
         --transition fade --transition-duration 0.5 --output out/video.mp4
     python -m src test-ffmpeg
 """
 from __future__ import annotations
 
 import argparse
+import sys
+from pathlib import Path
 
 from src.captions.ass_generator import CaptionStyle
-from src.ffmpeg.transitions import TransitionType, get_available_transitions
+from src.ffmpeg.transitions import TransitionEffect, TransitionType, get_available_transitions
 
 # ---------------------------------------------------------------------------
 # Style map
@@ -130,8 +132,8 @@ def build_parser() -> argparse.ArgumentParser:
     render_parser.add_argument(
         "--script",
         required=True,
-        metavar="PATH",
-        help="Path to the script text file.",
+        metavar="TEXT",
+        help="Voiceover script text.",
     )
     render_parser.add_argument(
         "--clips",
@@ -203,8 +205,74 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_render(args: argparse.Namespace) -> None:
-    """Render the video (stub)."""
-    pass
+    """Validate inputs, run Stage1Pipeline, print summary."""
+    # Validate clips exist
+    clip_paths = [Path(c) for c in args.clips]
+    for clip in clip_paths:
+        if not clip.exists():
+            print(f"Error: clip not found: {clip}", file=sys.stderr)
+            sys.exit(1)
+
+    # Validate style
+    try:
+        style = resolve_style(args.style)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    # Validate transition
+    transition = None
+    if args.transition is not None:
+        try:
+            tt = resolve_transition(args.transition)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        transition = TransitionEffect(name=tt, duration=args.transition_duration)
+
+    # Validate transition audio
+    if args.transition_audio is not None:
+        audio_path = Path(args.transition_audio)
+        if not audio_path.exists():
+            print(f"Error: transition audio not found: {audio_path}", file=sys.stderr)
+            sys.exit(1)
+        if args.transition is None:
+            print("Warning: --transition-audio ignored: no --transition specified", file=sys.stderr)
+        else:
+            print("Note: --transition-audio is not yet implemented, ignored", file=sys.stderr)
+
+    # Validate resolution
+    try:
+        resolution = parse_resolution(args.resolution)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    # Build brief and run pipeline
+    from src.pipeline.stage1 import RenderBrief, Stage1Pipeline
+
+    brief = RenderBrief(
+        script_text=args.script,
+        clip_paths=clip_paths,
+        voice_id=args.voice_id,
+        caption_style=style,
+        resolution=resolution,
+        transition=transition,
+        output_path=Path(args.output),
+    )
+
+    try:
+        pipeline = Stage1Pipeline()
+        result = pipeline.render(brief)
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"\nRender complete!")
+    print(f"  Output:      {result.output_path}")
+    print(f"  Duration:    {result.duration:.2f}s")
+    print(f"  VO cost:     ${result.voiceover_cost:.4f}")
+    print(f"  Render time: {result.render_time_seconds:.1f}s")
 
 
 def cmd_test_ffmpeg() -> None:
