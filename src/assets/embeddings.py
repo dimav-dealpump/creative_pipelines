@@ -15,11 +15,10 @@ import json
 import logging
 import subprocess
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-import torch
 from PIL import Image
 from sklearn.cluster import KMeans
 
@@ -135,6 +134,7 @@ SIGLIP_MODEL_ID = "google/siglip2-so400m-patch14-384"
 
 def _get_model_and_processor():
     """Lazy-load and cache SigLIP 2 model and processor."""
+    import torch
     global _model, _processor
     if _model is None:
         from transformers import AutoModel, AutoProcessor
@@ -151,12 +151,13 @@ class EmbeddingService:
     """Asset embedding service — content (SigLIP 2) and style (HSV+stats)."""
 
     @staticmethod
-    def _extract_tensor(output) -> torch.Tensor:
+    def _extract_tensor(output):
         """Extract a (batch, hidden) tensor from a model output.
 
         Handles both raw tensors and ModelOutput dataclasses by preferring
         pooler_output (already pooled), then mean-pooling last_hidden_state.
         """
+        import torch
         if isinstance(output, torch.Tensor):
             tensor = output
         elif hasattr(output, "pooler_output") and output.pooler_output is not None:
@@ -170,6 +171,7 @@ class EmbeddingService:
 
     def embed_image(self, image: Image.Image) -> np.ndarray:
         """Embed a PIL Image into a normalized 1152d SigLIP 2 vector."""
+        import torch
         model, processor = _get_model_and_processor()
         inputs = processor(images=[image], return_tensors="pt").to(model.device)
         with torch.no_grad():
@@ -181,6 +183,7 @@ class EmbeddingService:
 
     def embed_text(self, text: str) -> np.ndarray:
         """Embed text into a normalized 1152d SigLIP 2 vector (same space as images)."""
+        import torch
         model, processor = _get_model_and_processor()
         inputs = processor(text=[text], return_tensors="pt", padding="max_length").to(
             model.device
@@ -247,10 +250,12 @@ class EmbeddingService:
         mean_saturation = float(s.mean() / 255.0)
         saturation_std = float(s.std() / 255.0)
 
-        # Contrast ratio: V_p95 / V_p5 (avoid division by zero)
+        # Contrast ratio: V_p95 / V_p5, normalized to 0-1 via log scale
+        # Raw ratio can be 1.0–255.0; log1p normalizes to comparable range
         v_p5 = float(np.percentile(v, 5))
         v_p95 = float(np.percentile(v, 95))
-        contrast_ratio = v_p95 / max(v_p5, 1.0)
+        raw_contrast = v_p95 / max(v_p5, 1.0)
+        contrast_ratio = float(np.log1p(raw_contrast) / np.log1p(255.0))
 
         # Dominant colors via K-means (resize for speed)
         small = frame.resize(KMEANS_FRAME_SIZE, Image.Resampling.LANCZOS)
