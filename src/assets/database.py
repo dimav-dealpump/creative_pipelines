@@ -11,6 +11,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -70,6 +71,8 @@ class AssetRecord:
     source: str | None = None
     created_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Joined data (populated by queries that join source_videos)
+    source_video: SourceVideoRecord | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -268,10 +271,19 @@ class AssetDatabase:
             return self._row_to_source_video(row) if row else None
 
     def delete_source_video(self, video_id: uuid.UUID, cascade: bool = False) -> None:
-        """Delete a source video. If cascade, delete linked assets first."""
+        """Delete a source video. If cascade, delete linked asset rows and clip files."""
         with self._conn() as conn:
             cur = conn.cursor()
             if cascade:
+                # Delete scene clip files from disk
+                cur.execute(
+                    "SELECT file_path FROM assets WHERE source_video_id = %s;",
+                    (video_id,),
+                )
+                for row in cur.fetchall():
+                    clip_path = Path(row[0])
+                    if clip_path.exists():
+                        clip_path.unlink()
                 cur.execute("DELETE FROM assets WHERE source_video_id = %s;", (video_id,))
             cur.execute("DELETE FROM source_videos WHERE id = %s;", (video_id,))
 
@@ -357,10 +369,16 @@ class AssetDatabase:
             return [row[0] for row in cur.fetchall()]
 
     def delete_asset(self, asset_id: uuid.UUID) -> None:
-        """Delete an asset by ID."""
+        """Delete an asset row and its scene clip file from disk."""
         with self._conn() as conn:
             cur = conn.cursor()
-            cur.execute("DELETE FROM assets WHERE id = %s;", (asset_id,))
+            cur.execute("SELECT file_path FROM assets WHERE id = %s;", (asset_id,))
+            row = cur.fetchone()
+            if row:
+                clip_path = Path(row[0])
+                if clip_path.exists():
+                    clip_path.unlink()
+                cur.execute("DELETE FROM assets WHERE id = %s;", (asset_id,))
 
     # -----------------------------------------------------------------------
     # Vector search
