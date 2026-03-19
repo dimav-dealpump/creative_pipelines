@@ -1,0 +1,520 @@
+"""Tests for src/assets/database.py — asset database with pgvector."""
+from __future__ import annotations
+
+import os
+import uuid
+
+import numpy as np
+import pytest
+
+from src.assets.database import AssetRecord, SourceVideoRecord
+
+# ---------------------------------------------------------------------------
+# Skip marker
+# ---------------------------------------------------------------------------
+
+requires_db = pytest.mark.skipif(
+    not os.environ.get("DATABASE_URL", "").startswith("postgresql"),
+    reason="DATABASE_URL not set or not PostgreSQL",
+)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _make_asset_with_embeddings(
+    path: str,
+    content_dir: float = 0.0,
+    style_dir: float = 0.0,
+) -> AssetRecord:
+    """Create an AssetRecord with deterministic embeddings pushed in specified directions.
+
+    content_dir and style_dir shift the first element of the embedding to create
+    controlled similarity differences between assets.
+    """
+    content = np.zeros(1152, dtype=np.float32)
+    content[0] = 1.0 + content_dir
+    content[1] = 0.5
+    norm = np.linalg.norm(content)
+    if norm > 0:
+        content = content / norm
+
+    style = np.zeros(149, dtype=np.float32)
+    style[0] = 1.0 + style_dir
+    style[1] = 0.3
+    norm = np.linalg.norm(style)
+    if norm > 0:
+        style = style / norm
+
+    return AssetRecord(
+        file_path=path,
+        filename=path.split("/")[-1],
+        content_embedding=content,
+        style_embedding=style,
+        duration_seconds=5.0,
+        scene_type="action",
+        tags=["test", "generated"],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def db():
+    """Create an AssetDatabase, migrate, yield, then clean up."""
+    from src.assets.database import AssetDatabase
+
+    database_url = os.environ.get("DATABASE_URL", "")
+    database = AssetDatabase(database_url)
+    database.migrate()
+    yield database
+    # Clean up
+    with database._conn() as conn:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM assets;")
+        cur.execute("DELETE FROM source_videos;")
+    database.close()
+
+
+# ---------------------------------------------------------------------------
+# Dataclass defaults (no DB required)
+# ---------------------------------------------------------------------------
+
+
+def test_source_video_record_defaults():
+    """SourceVideoRecord has sensible defaults."""
+    rec = SourceVideoRecord()
+    assert rec.id is None
+    assert rec.file_path == ""
+    assert rec.filename == ""
+    assert rec.duration_seconds is None
+    assert rec.resolution_w is None
+    assert rec.resolution_h is None
+    assert rec.fps is None
+    assert rec.file_size_bytes is None
+    assert rec.scene_count == 0
+    assert rec.scene_threshold == 27.0
+    assert rec.ingested_at is None
+    assert rec.metadata == {}
+
+
+def test_asset_record_defaults():
+    """AssetRecord has sensible defaults."""
+    rec = AssetRecord()
+    assert rec.id is None
+    assert rec.file_path == ""
+    assert rec.filename == ""
+    assert rec.source_video_id is None
+    assert rec.scene_index is None
+    assert rec.start_sec is None
+    assert rec.end_sec is None
+    assert rec.duration_seconds is None
+    assert rec.content_embedding is None
+    assert rec.style_embedding is None
+    assert rec.scene_type is None
+    assert rec.tags == []
+    assert rec.source is None
+    assert rec.created_at is None
+    assert rec.metadata == {}
+
+
+# ---------------------------------------------------------------------------
+# Connection and migration
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_database_connects(db):
+    """Database pool is created and usable."""
+    assert db._pool is not None
+    # Verify we can get a connection
+    with db._conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT 1;")
+        assert cur.fetchone()[0] == 1
+
+
+@requires_db
+def test_migrate_creates_tables(db):
+    """migrate() creates source_videos and assets tables."""
+    with db._conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_name IN ('source_videos', 'assets');"
+        )
+        tables = {row[0] for row in cur.fetchall()}
+    assert "source_videos" in tables
+    assert "assets" in tables
+
+
+@requires_db
+def test_migrate_is_idempotent(db):
+    """Calling migrate() twice does not raise errors."""
+    db.migrate()  # Already called once in fixture; call again
+    # If we get here without error, idempotency is confirmed
+
+
+# ---------------------------------------------------------------------------
+# Source video CRUD
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_insert_source_video(db):
+    """Insert and retrieve a source video."""
+    rec = SourceVideoRecord(
+        file_path="/videos/test.mp4",
+        filename="test.mp4",
+        duration_seconds=120.5,
+        resolution_w=1920,
+        resolution_h=1080,
+        fps=29.97,
+        file_size_bytes=50_000_000,
+        scene_count=5,
+        metadata={"codec": "h264"},
+    )
+    vid_id = db.insert_source_video(rec)
+    assert isinstance(vid_id, uuid.UUID)
+
+    retrieved = db.get_source_video(vid_id)
+    assert retrieved is not None
+    assert retrieved.file_path == "/videos/test.mp4"
+    assert retrieved.filename == "test.mp4"
+    assert retrieved.duration_seconds == pytest.approx(120.5)
+    assert retrieved.resolution_w == 1920
+    assert retrieved.resolution_h == 1080
+    assert retrieved.fps == pytest.approx(29.97)
+    assert retrieved.file_size_bytes == 50_000_000
+    assert retrieved.scene_count == 5
+    assert retrieved.metadata == {"codec": "h264"}
+    assert retrieved.ingested_at is not None
+
+
+@requires_db
+def test_get_source_video_not_found(db):
+    """get_source_video returns None for unknown ID."""
+    result = db.get_source_video(uuid.uuid4())
+    assert result is None
+
+
+# ---------------------------------------------------------------------------
+# Asset CRUD
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_insert_asset(db):
+    """Insert and retrieve an asset with embeddings."""
+    asset = _make_asset_with_embeddings("/clips/scene_001.mp4")
+    asset_id = db.insert_asset(asset)
+    assert isinstance(asset_id, uuid.UUID)
+
+    retrieved = db.get_by_id(asset_id)
+    assert retrieved is not None
+    assert retrieved.file_path == "/clips/scene_001.mp4"
+    assert retrieved.content_embedding is not None
+    assert retrieved.content_embedding.shape == (1152,)
+    assert retrieved.style_embedding is not None
+    assert retrieved.style_embedding.shape == (149,)
+    # Check values are close to originals
+    np.testing.assert_allclose(
+        retrieved.content_embedding, asset.content_embedding, atol=1e-5,
+    )
+    np.testing.assert_allclose(
+        retrieved.style_embedding, asset.style_embedding, atol=1e-5,
+    )
+
+
+@requires_db
+def test_insert_asset_with_source_video(db):
+    """Asset can reference a source video via FK."""
+    src = SourceVideoRecord(
+        file_path="/videos/source.mp4",
+        filename="source.mp4",
+        duration_seconds=60.0,
+    )
+    src_id = db.insert_source_video(src)
+
+    asset = _make_asset_with_embeddings("/clips/scene_from_source.mp4")
+    asset.source_video_id = src_id
+    asset.scene_index = 0
+    asset_id = db.insert_asset(asset)
+
+    retrieved = db.get_by_id(asset_id)
+    assert retrieved is not None
+    assert retrieved.source_video_id == src_id
+    assert retrieved.scene_index == 0
+
+
+@requires_db
+def test_get_by_id_not_found(db):
+    """get_by_id returns None for unknown ID."""
+    result = db.get_by_id(uuid.uuid4())
+    assert result is None
+
+
+@requires_db
+def test_get_scenes_for_source(db):
+    """Get all scenes linked to a source video."""
+    src = SourceVideoRecord(
+        file_path="/videos/multi_scene.mp4",
+        filename="multi_scene.mp4",
+    )
+    src_id = db.insert_source_video(src)
+
+    for i in range(3):
+        asset = _make_asset_with_embeddings(f"/clips/multi_scene_{i}.mp4")
+        asset.source_video_id = src_id
+        asset.scene_index = i
+        db.insert_asset(asset)
+
+    scenes = db.get_scenes_for_source(src_id)
+    assert len(scenes) == 3
+    assert [s.scene_index for s in scenes] == [0, 1, 2]
+
+
+@requires_db
+def test_count(db):
+    """count() reflects inserted assets."""
+    assert db.count() == 0
+
+    db.insert_asset(_make_asset_with_embeddings("/clips/count_a.mp4"))
+    db.insert_asset(_make_asset_with_embeddings("/clips/count_b.mp4"))
+    assert db.count() == 2
+
+
+@requires_db
+def test_list_tags(db):
+    """list_tags returns unique tags across all assets."""
+    a1 = _make_asset_with_embeddings("/clips/tags_a.mp4")
+    a1.tags = ["action", "outdoor"]
+    db.insert_asset(a1)
+
+    a2 = _make_asset_with_embeddings("/clips/tags_b.mp4")
+    a2.tags = ["outdoor", "night"]
+    db.insert_asset(a2)
+
+    tags = db.list_tags()
+    assert set(tags) == {"action", "outdoor", "night"}
+
+
+# ---------------------------------------------------------------------------
+# Content search
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_search_by_content(db):
+    """search_by_content returns results ordered by cosine similarity."""
+    # Create assets with different content directions
+    close = _make_asset_with_embeddings("/clips/close.mp4", content_dir=0.0)
+    mid = _make_asset_with_embeddings("/clips/mid.mp4", content_dir=1.0)
+    far = _make_asset_with_embeddings("/clips/far.mp4", content_dir=5.0)
+
+    db.insert_asset(close)
+    db.insert_asset(mid)
+    db.insert_asset(far)
+
+    # Query with close's embedding — close should be first
+    results = db.search_by_content(close.content_embedding, limit=3)
+    assert len(results) == 3
+    assert results[0].file_path == "/clips/close.mp4"
+
+
+@requires_db
+def test_search_by_content_with_filters(db):
+    """search_by_content respects scene_type and tag filters."""
+    a1 = _make_asset_with_embeddings("/clips/filt_a.mp4")
+    a1.scene_type = "action"
+    a1.tags = ["outdoor"]
+    db.insert_asset(a1)
+
+    a2 = _make_asset_with_embeddings("/clips/filt_b.mp4", content_dir=0.1)
+    a2.scene_type = "dialogue"
+    a2.tags = ["indoor"]
+    db.insert_asset(a2)
+
+    # Filter by scene_type
+    results = db.search_by_content(
+        a1.content_embedding, limit=10, filters={"scene_type": "action"},
+    )
+    assert len(results) == 1
+    assert results[0].file_path == "/clips/filt_a.mp4"
+
+    # Filter by tags
+    results = db.search_by_content(
+        a1.content_embedding, limit=10, filters={"tags": ["indoor"]},
+    )
+    assert len(results) == 1
+    assert results[0].file_path == "/clips/filt_b.mp4"
+
+
+@requires_db
+def test_search_by_content_duration_filter(db):
+    """search_by_content respects min_duration filter."""
+    short = _make_asset_with_embeddings("/clips/short.mp4")
+    short.duration_seconds = 2.0
+    db.insert_asset(short)
+
+    long = _make_asset_with_embeddings("/clips/long.mp4", content_dir=0.1)
+    long.duration_seconds = 10.0
+    db.insert_asset(long)
+
+    results = db.search_by_content(
+        short.content_embedding, limit=10, filters={"min_duration": 5.0},
+    )
+    assert len(results) == 1
+    assert results[0].file_path == "/clips/long.mp4"
+
+
+# ---------------------------------------------------------------------------
+# Style search
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_search_by_style(db):
+    """search_by_style returns results ordered by style similarity."""
+    close = _make_asset_with_embeddings("/clips/style_close.mp4", style_dir=0.0)
+    far = _make_asset_with_embeddings("/clips/style_far.mp4", style_dir=5.0)
+
+    db.insert_asset(close)
+    db.insert_asset(far)
+
+    results = db.search_by_style(close.style_embedding, limit=2)
+    assert len(results) == 2
+    assert results[0].file_path == "/clips/style_close.mp4"
+
+
+@requires_db
+def test_search_by_style_min_similarity(db):
+    """search_by_style filters by minimum similarity threshold."""
+    close = _make_asset_with_embeddings("/clips/sim_close.mp4", style_dir=0.0)
+    far = _make_asset_with_embeddings("/clips/sim_far.mp4", style_dir=10.0)
+
+    db.insert_asset(close)
+    db.insert_asset(far)
+
+    # High threshold should filter out the dissimilar asset
+    results = db.search_by_style(close.style_embedding, limit=10, min_similarity=0.99)
+    assert len(results) == 1
+    assert results[0].file_path == "/clips/sim_close.mp4"
+
+
+# ---------------------------------------------------------------------------
+# Two-stage search
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_search_two_stage_without_style(db):
+    """Without style_anchor, two-stage search falls back to content-only."""
+    a1 = _make_asset_with_embeddings("/clips/twostage_a.mp4", content_dir=0.0)
+    a2 = _make_asset_with_embeddings("/clips/twostage_b.mp4", content_dir=2.0)
+
+    db.insert_asset(a1)
+    db.insert_asset(a2)
+
+    results = db.search_two_stage(a1.content_embedding, style_anchor=None, limit=2)
+    assert len(results) == 2
+    assert results[0].file_path == "/clips/twostage_a.mp4"
+
+
+@requires_db
+def test_search_two_stage_with_style(db):
+    """Two-stage search blends content and style scores."""
+    # Asset a: close in content, close in style
+    a = _make_asset_with_embeddings(
+        "/clips/blend_a.mp4", content_dir=0.0, style_dir=0.0,
+    )
+    # Asset b: close in content, far in style
+    b = _make_asset_with_embeddings(
+        "/clips/blend_b.mp4", content_dir=0.1, style_dir=5.0,
+    )
+    # Asset c: moderately far in content, close in style
+    c = _make_asset_with_embeddings(
+        "/clips/blend_c.mp4", content_dir=0.5, style_dir=0.0,
+    )
+
+    db.insert_asset(a)
+    db.insert_asset(b)
+    db.insert_asset(c)
+
+    query_content = a.content_embedding
+    query_style = a.style_embedding
+
+    # With high style_weight, style-similar assets should rank higher
+    results_high_style = db.search_two_stage(
+        query_content, style_anchor=query_style, limit=3, style_weight=0.9,
+    )
+    # With low style_weight, content-similar assets should dominate
+    results_low_style = db.search_two_stage(
+        query_content, style_anchor=query_style, limit=3, style_weight=0.1,
+    )
+
+    # Asset a should be first in both (closest in both dimensions)
+    assert results_high_style[0].file_path == "/clips/blend_a.mp4"
+    assert results_low_style[0].file_path == "/clips/blend_a.mp4"
+
+
+# ---------------------------------------------------------------------------
+# Delete operations
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_delete_asset(db):
+    """delete_asset removes the row."""
+    asset = _make_asset_with_embeddings("/clips/to_delete.mp4")
+    asset_id = db.insert_asset(asset)
+
+    assert db.get_by_id(asset_id) is not None
+    db.delete_asset(asset_id)
+    assert db.get_by_id(asset_id) is None
+
+
+@requires_db
+def test_delete_source_video_no_cascade(db):
+    """Deleting source video without cascade nulls the asset FK."""
+    src = SourceVideoRecord(
+        file_path="/videos/del_src.mp4",
+        filename="del_src.mp4",
+    )
+    src_id = db.insert_source_video(src)
+
+    asset = _make_asset_with_embeddings("/clips/del_linked.mp4")
+    asset.source_video_id = src_id
+    asset_id = db.insert_asset(asset)
+
+    db.delete_source_video(src_id, cascade=False)
+
+    assert db.get_source_video(src_id) is None
+    # Asset should still exist but with source_video_id set to NULL
+    remaining = db.get_by_id(asset_id)
+    assert remaining is not None
+    assert remaining.source_video_id is None
+
+
+@requires_db
+def test_delete_source_video_cascade(db):
+    """Deleting source video with cascade removes linked assets too."""
+    src = SourceVideoRecord(
+        file_path="/videos/cascade_src.mp4",
+        filename="cascade_src.mp4",
+    )
+    src_id = db.insert_source_video(src)
+
+    asset = _make_asset_with_embeddings("/clips/cascade_linked.mp4")
+    asset.source_video_id = src_id
+    asset_id = db.insert_asset(asset)
+
+    db.delete_source_video(src_id, cascade=True)
+
+    assert db.get_source_video(src_id) is None
+    assert db.get_by_id(asset_id) is None

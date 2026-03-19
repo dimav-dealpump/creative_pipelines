@@ -1,0 +1,500 @@
+"""Asset database — PostgreSQL + pgvector storage for video assets and embeddings.
+
+Provides CRUD operations and vector similarity search for content and style
+embeddings. Uses pgvector's cosine distance operator (<=>) for nearest-neighbor
+retrieval, with optional two-stage re-ranking that blends content and style scores.
+"""
+from __future__ import annotations
+
+import logging
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+from psycopg2.pool import SimpleConnectionPool
+
+from pgvector.psycopg2 import register_vector
+
+if TYPE_CHECKING:
+    from src.assets.embeddings import EmbeddingService
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Dataclasses
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SourceVideoRecord:
+    """A source video ingested into the pipeline."""
+
+    id: uuid.UUID | None = None
+    file_path: str = ""
+    filename: str = ""
+    duration_seconds: float | None = None
+    resolution_w: int | None = None
+    resolution_h: int | None = None
+    fps: float | None = None
+    file_size_bytes: int | None = None
+    scene_count: int = 0
+    scene_threshold: float = 27.0
+    ingested_at: datetime | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class AssetRecord:
+    """A single video asset (scene clip) with embeddings and metadata."""
+
+    id: uuid.UUID | None = None
+    file_path: str = ""
+    filename: str = ""
+    source_video_id: uuid.UUID | None = None
+    scene_index: int | None = None
+    start_sec: float | None = None
+    end_sec: float | None = None
+    duration_seconds: float | None = None
+    resolution_w: int | None = None
+    resolution_h: int | None = None
+    fps: float | None = None
+    file_size_bytes: int | None = None
+    content_embedding: np.ndarray | None = None
+    style_embedding: np.ndarray | None = None
+    scene_type: str | None = None
+    tags: list[str] = field(default_factory=list)
+    source: str | None = None
+    created_at: datetime | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Database class
+# ---------------------------------------------------------------------------
+
+
+class AssetDatabase:
+    """PostgreSQL + pgvector asset database."""
+
+    _SOURCE_VIDEO_COLS = (
+        "id, file_path, filename, duration_seconds, resolution_w, resolution_h, "
+        "fps, file_size_bytes, scene_count, scene_threshold, ingested_at, metadata"
+    )
+
+    _ASSET_COLS = (
+        "id, file_path, filename, source_video_id, scene_index, start_sec, end_sec, "
+        "duration_seconds, resolution_w, resolution_h, fps, file_size_bytes, "
+        "content_embedding, style_embedding, scene_type, tags, source, created_at, metadata"
+    )
+
+    def __init__(self, database_url: str, min_conn: int = 1, max_conn: int = 5) -> None:
+        self._pool = SimpleConnectionPool(min_conn, max_conn, database_url)
+        logger.info("AssetDatabase pool created (min=%d, max=%d)", min_conn, max_conn)
+
+    @contextmanager
+    def _conn(self):
+        """Get a connection from the pool, register pgvector, auto-commit/rollback."""
+        conn = self._pool.getconn()
+        try:
+            register_vector(conn)
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            self._pool.putconn(conn)
+
+    def close(self) -> None:
+        """Close all connections in the pool."""
+        self._pool.closeall()
+        logger.info("AssetDatabase pool closed")
+
+    # -----------------------------------------------------------------------
+    # Schema migration
+    # -----------------------------------------------------------------------
+
+    def migrate(self) -> None:
+        """Create pgvector extension and tables if they don't exist."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS source_videos (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    file_path TEXT NOT NULL UNIQUE,
+                    filename TEXT NOT NULL,
+                    duration_seconds FLOAT,
+                    resolution_w INT,
+                    resolution_h INT,
+                    fps FLOAT,
+                    file_size_bytes BIGINT,
+                    scene_count INT DEFAULT 0,
+                    scene_threshold FLOAT DEFAULT 27.0,
+                    ingested_at TIMESTAMPTZ DEFAULT NOW(),
+                    metadata JSONB DEFAULT '{}'
+                );
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS assets (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    file_path TEXT NOT NULL UNIQUE,
+                    filename TEXT NOT NULL,
+                    source_video_id UUID REFERENCES source_videos(id) ON DELETE SET NULL,
+                    scene_index INT,
+                    start_sec FLOAT,
+                    end_sec FLOAT,
+                    duration_seconds FLOAT,
+                    resolution_w INT,
+                    resolution_h INT,
+                    fps FLOAT,
+                    file_size_bytes BIGINT,
+                    content_embedding vector(1152),
+                    style_embedding vector(149),
+                    scene_type TEXT,
+                    tags TEXT[],
+                    source TEXT,
+                    created_at TIMESTAMPTZ DEFAULT NOW(),
+                    metadata JSONB DEFAULT '{}'
+                );
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_content_emb
+                ON assets USING ivfflat (content_embedding vector_cosine_ops) WITH (lists = 20);
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_style_emb
+                ON assets USING ivfflat (style_embedding vector_cosine_ops) WITH (lists = 10);
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_source_video ON assets (source_video_id);
+            """)
+        logger.info("Database migration complete")
+
+    # -----------------------------------------------------------------------
+    # Row mappers
+    # -----------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_source_video(row: tuple) -> SourceVideoRecord:
+        return SourceVideoRecord(
+            id=row[0],
+            file_path=row[1],
+            filename=row[2],
+            duration_seconds=row[3],
+            resolution_w=row[4],
+            resolution_h=row[5],
+            fps=row[6],
+            file_size_bytes=row[7],
+            scene_count=row[8],
+            scene_threshold=row[9],
+            ingested_at=row[10],
+            metadata=row[11] or {},
+        )
+
+    @staticmethod
+    def _row_to_asset(row: tuple) -> AssetRecord:
+        content_emb = row[12]
+        style_emb = row[13]
+        return AssetRecord(
+            id=row[0],
+            file_path=row[1],
+            filename=row[2],
+            source_video_id=row[3],
+            scene_index=row[4],
+            start_sec=row[5],
+            end_sec=row[6],
+            duration_seconds=row[7],
+            resolution_w=row[8],
+            resolution_h=row[9],
+            fps=row[10],
+            file_size_bytes=row[11],
+            content_embedding=np.array(content_emb) if content_emb is not None else None,
+            style_embedding=np.array(style_emb) if style_emb is not None else None,
+            scene_type=row[14],
+            tags=row[15] or [],
+            source=row[16],
+            created_at=row[17],
+            metadata=row[18] or {},
+        )
+
+    # -----------------------------------------------------------------------
+    # CRUD — source videos
+    # -----------------------------------------------------------------------
+
+    def insert_source_video(self, record: SourceVideoRecord) -> uuid.UUID:
+        """Insert a source video record. Returns the generated UUID."""
+        import json
+
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO source_videos
+                    (file_path, filename, duration_seconds, resolution_w, resolution_h,
+                     fps, file_size_bytes, scene_count, scene_threshold, metadata)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id;
+                """,
+                (
+                    record.file_path,
+                    record.filename,
+                    record.duration_seconds,
+                    record.resolution_w,
+                    record.resolution_h,
+                    record.fps,
+                    record.file_size_bytes,
+                    record.scene_count,
+                    record.scene_threshold,
+                    json.dumps(record.metadata),
+                ),
+            )
+            row = cur.fetchone()
+            return row[0]
+
+    def get_source_video(self, video_id: uuid.UUID) -> SourceVideoRecord | None:
+        """Retrieve a source video by ID. Returns None if not found."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._SOURCE_VIDEO_COLS} FROM source_videos WHERE id = %s;",
+                (video_id,),
+            )
+            row = cur.fetchone()
+            return self._row_to_source_video(row) if row else None
+
+    def delete_source_video(self, video_id: uuid.UUID, cascade: bool = False) -> None:
+        """Delete a source video. If cascade, delete linked assets first."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            if cascade:
+                cur.execute("DELETE FROM assets WHERE source_video_id = %s;", (video_id,))
+            cur.execute("DELETE FROM source_videos WHERE id = %s;", (video_id,))
+
+    # -----------------------------------------------------------------------
+    # CRUD — assets
+    # -----------------------------------------------------------------------
+
+    def insert_asset(self, asset: AssetRecord) -> uuid.UUID:
+        """Insert an asset record. Returns the generated UUID."""
+        import json
+
+        content_emb = asset.content_embedding.tolist() if asset.content_embedding is not None else None
+        style_emb = asset.style_embedding.tolist() if asset.style_embedding is not None else None
+
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO assets
+                    (file_path, filename, source_video_id, scene_index, start_sec, end_sec,
+                     duration_seconds, resolution_w, resolution_h, fps, file_size_bytes,
+                     content_embedding, style_embedding, scene_type, tags, source, metadata)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id;
+                """,
+                (
+                    asset.file_path,
+                    asset.filename,
+                    asset.source_video_id,
+                    asset.scene_index,
+                    asset.start_sec,
+                    asset.end_sec,
+                    asset.duration_seconds,
+                    asset.resolution_w,
+                    asset.resolution_h,
+                    asset.fps,
+                    asset.file_size_bytes,
+                    content_emb,
+                    style_emb,
+                    asset.scene_type,
+                    asset.tags or None,
+                    asset.source,
+                    json.dumps(asset.metadata),
+                ),
+            )
+            row = cur.fetchone()
+            return row[0]
+
+    def get_by_id(self, asset_id: uuid.UUID) -> AssetRecord | None:
+        """Retrieve an asset by ID. Returns None if not found."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._ASSET_COLS} FROM assets WHERE id = %s;",
+                (asset_id,),
+            )
+            row = cur.fetchone()
+            return self._row_to_asset(row) if row else None
+
+    def get_scenes_for_source(self, source_video_id: uuid.UUID) -> list[AssetRecord]:
+        """Get all asset scenes linked to a source video, ordered by scene_index."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._ASSET_COLS} FROM assets "
+                "WHERE source_video_id = %s ORDER BY scene_index;",
+                (source_video_id,),
+            )
+            return [self._row_to_asset(row) for row in cur.fetchall()]
+
+    def count(self) -> int:
+        """Return total number of assets."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*) FROM assets;")
+            return cur.fetchone()[0]
+
+    def list_tags(self) -> list[str]:
+        """Return all unique tags across all assets."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT DISTINCT unnest(tags) FROM assets ORDER BY 1;")
+            return [row[0] for row in cur.fetchall()]
+
+    def delete_asset(self, asset_id: uuid.UUID) -> None:
+        """Delete an asset by ID."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM assets WHERE id = %s;", (asset_id,))
+
+    # -----------------------------------------------------------------------
+    # Vector search
+    # -----------------------------------------------------------------------
+
+    def search_by_content(
+        self,
+        embedding: np.ndarray,
+        limit: int = 10,
+        filters: dict[str, Any] | None = None,
+    ) -> list[AssetRecord]:
+        """Search assets by content embedding similarity (cosine distance).
+
+        Filters:
+            scene_type (str): exact match
+            tags (list[str]): ANY match via && (overlap operator)
+            min_duration (float): duration_seconds >= value
+            max_duration (float): duration_seconds <= value
+        """
+        query_vec = embedding.tolist()
+        where_clauses = ["content_embedding IS NOT NULL"]
+        params: list[Any] = []
+
+        if filters:
+            if "scene_type" in filters:
+                where_clauses.append("scene_type = %s")
+                params.append(filters["scene_type"])
+            if "tags" in filters:
+                where_clauses.append("tags && %s")
+                params.append(filters["tags"])
+            if "min_duration" in filters:
+                where_clauses.append("duration_seconds >= %s")
+                params.append(filters["min_duration"])
+            if "max_duration" in filters:
+                where_clauses.append("duration_seconds <= %s")
+                params.append(filters["max_duration"])
+
+        where_sql = " AND ".join(where_clauses)
+        params.extend([query_vec, limit])
+
+        sql = (
+            f"SELECT {self._ASSET_COLS} FROM assets "
+            f"WHERE {where_sql} "
+            "ORDER BY content_embedding <=> %s ASC "
+            "LIMIT %s;"
+        )
+
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(sql, params)
+            return [self._row_to_asset(row) for row in cur.fetchall()]
+
+    def search_by_style(
+        self,
+        style_vec: np.ndarray,
+        limit: int = 10,
+        min_similarity: float = 0.0,
+    ) -> list[AssetRecord]:
+        """Search assets by style embedding similarity (cosine distance).
+
+        Optionally filter by minimum similarity threshold.
+        """
+        query_vec = style_vec.tolist()
+        if min_similarity > 0.0:
+            sql = (
+                f"SELECT {self._ASSET_COLS} FROM assets "
+                "WHERE style_embedding IS NOT NULL "
+                "AND 1 - (style_embedding <=> %s) >= %s "
+                "ORDER BY style_embedding <=> %s ASC "
+                "LIMIT %s;"
+            )
+            params = [query_vec, min_similarity, query_vec, limit]
+        else:
+            sql = (
+                f"SELECT {self._ASSET_COLS} FROM assets "
+                "WHERE style_embedding IS NOT NULL "
+                "ORDER BY style_embedding <=> %s ASC "
+                "LIMIT %s;"
+            )
+            params = [query_vec, limit]
+
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(sql, params)
+            return [self._row_to_asset(row) for row in cur.fetchall()]
+
+    def search_two_stage(
+        self,
+        content_emb: np.ndarray,
+        style_anchor: np.ndarray | None = None,
+        limit: int = 10,
+        style_weight: float = 0.4,
+        filters: dict[str, Any] | None = None,
+    ) -> list[AssetRecord]:
+        """Two-stage search: content retrieval + optional style re-ranking.
+
+        1. Fetch top limit*3 candidates by content similarity.
+        2. If style_anchor provided, re-rank with blended score:
+           final_score = (1 - style_weight) * content_score + style_weight * style_score
+        """
+        candidates = self.search_by_content(content_emb, limit=limit * 3, filters=filters)
+
+        if style_anchor is None or len(candidates) == 0:
+            return candidates[:limit]
+
+        # Re-rank with blended content + style score
+        scored: list[tuple[float, AssetRecord]] = []
+        for asset in candidates:
+            # Content score: cosine similarity = 1 - cosine distance
+            if asset.content_embedding is not None:
+                content_score = float(np.dot(content_emb, asset.content_embedding))
+            else:
+                content_score = 0.0
+
+            if asset.style_embedding is not None:
+                style_score = float(np.dot(style_anchor, asset.style_embedding))
+            else:
+                style_score = 0.0
+
+            final_score = (1 - style_weight) * content_score + style_weight * style_score
+            scored.append((final_score, asset))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [asset for _, asset in scored[:limit]]
+
+    def search_by_text(
+        self,
+        text: str,
+        embedding_service: EmbeddingService,
+        style_anchor: np.ndarray | None = None,
+        limit: int = 10,
+    ) -> list[AssetRecord]:
+        """Convenience: embed text then search_two_stage."""
+        content_emb = embedding_service.embed_text(text)
+        return self.search_two_stage(
+            content_emb, style_anchor=style_anchor, limit=limit,
+        )
