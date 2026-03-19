@@ -90,8 +90,22 @@ graph TD
 ### assets
 
 - **Path:** `src/assets/`
-- **Status:** Skeleton -- not yet implemented
-- **Purpose:** Manage source assets (images, clips, fonts, audio) -- fetching, caching, and organizing them for the pipeline.
+- **Status:** Partially implemented (embeddings module)
+- **Purpose:** Manage source assets (images, clips, fonts, audio) -- fetching, caching, organizing, and embedding them for the pipeline.
+
+### assets/embeddings
+
+- **Path:** `src/assets/embeddings.py`
+- **Status:** Implemented
+- **Purpose:** Compute semantic content and visual style embeddings for video assets, enabling text-to-image retrieval and visual consistency filtering.
+- **Key classes:**
+  - `EmbeddingService` — Main class. `embed_image(image)` and `embed_text(text)` return normalized 1152d SigLIP 2 vectors. `embed_video_keyframes(video_path, num_frames)` extracts and embeds keyframes. `embed_video_representative(video_path)` returns the medoid keyframe embedding. `compute_style_vector(video_path, sample_frames)` returns a 149d HSV histogram + statistics vector. `style_similarity(vec_a, vec_b)` computes cosine similarity between style vectors. `embed_asset(video_path)` returns an `AssetEmbeddings` dataclass with all embeddings.
+  - `AssetEmbeddings` — Dataclass: `content_embedding` (1152d), `style_embedding` (149d), `keyframe_embeddings` (list of 1152d vectors).
+  - `extract_frames(video_path, num_frames)` — Module-level utility: extracts evenly-spaced frames as PIL Images via ffmpeg.
+- **Content embedding:** SigLIP 2 (`google/siglip2-so400m-patch14-384`) via `transformers`. Model lazy-loaded as module singleton, GPU if available, CPU fallback. Both image and text embed into the same 1152d space.
+- **Style embedding (149d):** 128d HSV histogram (8 hue × 4 sat × 4 val bins, averaged across sampled frames) + 21d statistics (brightness mean/std, saturation mean/std, contrast ratio, 5 dominant colors via K-means on 256×256 resized frames, color diversity). L2-normalized.
+- **Why two embeddings:** SigLIP entangles content and style. Separating style into a cheap vector enables: (1) search by CONTENT via SigLIP cosine, (2) filter by STYLE via style_similarity threshold, ensuring visual coherence without manual tagging.
+- **Dependencies:** torch, transformers, Pillow, scikit-learn, numpy.
 
 ### pipeline
 
@@ -145,6 +159,11 @@ flowchart LR
 | pydantic | ^2.0.0 | Data validation and settings schema |
 | pydantic-settings | ^2.0.0 | `.env` file and environment variable loading for `Settings` |
 | python-dotenv | ^1.0.0 | `.env` file parsing (used by pydantic-settings) |
+| torch | >=2.0.0 | GPU-accelerated tensor computation (SigLIP inference) |
+| transformers | >=4.45.0 | SigLIP 2 model loading and inference |
+| Pillow | >=10.0.0 | Image loading, HSV color space conversion |
+| scikit-learn | >=1.3.0 | K-means clustering for dominant color extraction |
+| numpy | >=1.24.0 | Numerical computation for embeddings |
 | pytest | ^8.0.0 | Test runner (dev) |
 | ruff | ^0.4.0 | Linter and formatter (dev) |
 
@@ -162,6 +181,7 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `src/ffmpeg/audio_mixer.py` | AudioMixer — transition SFX and clip audio crossfade |
 | `src/voiceover/elevenlabs_tts.py` | VoiceoverGenerator, dataclasses, timestamp helpers |
 | `src/captions/ass_generator.py` | CaptionGenerator, CaptionStyle, ASS helpers |
+| `src/assets/embeddings.py` | EmbeddingService — SigLIP 2 content + HSV style embeddings |
 | `src/cli.py` | CLI — render and test-ffmpeg commands |
 | `src/__main__.py` | Enables `python -m src` entry point |
 | `src/pipeline/stage1.py` | Stage1Pipeline, RenderBrief, RenderResult |
@@ -172,6 +192,7 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `tests/test_captions.py` | Tests for CaptionGenerator (unit + integration) |
 | `tests/test_stage1.py` | Tests for Stage1Pipeline (unit + integration, mocked voiceover) |
 | `tests/test_audio_mixer.py` | Tests for AudioMixer (unit + integration) |
+| `tests/test_embeddings.py` | Tests for embedding service (unit + integration) |
 | `tests/test_cli.py` | Tests for CLI parsing, validation, commands |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
@@ -223,6 +244,9 @@ make lint          # or: poetry run ruff check src tests
 - `src/cli.py` — covered by `tests/test_cli.py`:
   - Unit: resolution parsing, style mapping, transition mapping, `--keep-clip-audio` flag parsing.
   - Integration: render validation (missing clips, invalid style, invalid transition, SFX count mismatch), test-ffmpeg mocked checks.
+- `src/assets/embeddings.py` — covered by `tests/test_embeddings.py`:
+  - Unit: frame extraction (count, type, single frame), content embedding (shape, normalization, text-image similarity sanity), style embedding (shape, normalization, self-similarity, cross-video dissimilarity), combined interface (dataclass, shapes, keyframes).
+  - Integration tests require ffmpeg (marked with `@requires_ffmpeg`) and ML dependencies (marked with `@requires_ml`).
 - All other modules are empty skeletons with no tests yet.
 
 **Manual testing:**
