@@ -305,6 +305,30 @@ class EmbeddingService:
         vec = vec / np.linalg.norm(vec)
         return vec
 
+    def embed_asset(self, video_path: Path) -> AssetEmbeddings:
+        """Compute all embeddings for a video asset.
+
+        Returns an AssetEmbeddings with:
+        - content_embedding: 1152d SigLIP 2 representative vector (medoid)
+        - style_embedding: 149d HSV histogram + stats vector
+        - keyframe_embeddings: per-frame SigLIP 2 vectors (for debugging/inspection)
+        """
+        keyframes = self.embed_video_keyframes(video_path, num_frames=3)
+
+        # Representative = medoid (closest to mean)
+        mean_vec = np.mean(keyframes, axis=0)
+        similarities = [float(np.dot(kf, mean_vec)) for kf in keyframes]
+        best_idx = int(np.argmax(similarities))
+        content = keyframes[best_idx]
+
+        style = self.compute_style_vector(video_path)
+
+        return AssetEmbeddings(
+            content_embedding=content,
+            style_embedding=style,
+            keyframe_embeddings=keyframes,
+        )
+
     @staticmethod
     def style_similarity(vec_a: np.ndarray, vec_b: np.ndarray) -> float:
         """Cosine similarity between two style vectors."""

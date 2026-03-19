@@ -271,3 +271,60 @@ def test_style_similarity_range(tmp_path):
     other = other / np.linalg.norm(other)
     sim = service.style_similarity(vec, other)
     assert -1.0 <= sim <= 1.0
+
+
+# ---------------------------------------------------------------------------
+# Combined embed_asset interface
+# ---------------------------------------------------------------------------
+
+
+@requires_ffmpeg
+@requires_ml
+def test_embed_asset_returns_dataclass(tmp_path):
+    """embed_asset returns an AssetEmbeddings dataclass."""
+    video = _make_test_video(tmp_path / "test.mp4", duration=3.0)
+    from src.assets.embeddings import AssetEmbeddings, EmbeddingService
+
+    service = EmbeddingService()
+    result = service.embed_asset(video)
+    assert isinstance(result, AssetEmbeddings)
+
+
+@requires_ffmpeg
+@requires_ml
+def test_embed_asset_content_shape(tmp_path):
+    """Content embedding is 1152d."""
+    video = _make_test_video(tmp_path / "test.mp4", duration=3.0)
+    from src.assets.embeddings import EmbeddingService
+
+    service = EmbeddingService()
+    result = service.embed_asset(video)
+    assert result.content_embedding.shape == (1152,)
+    assert np.linalg.norm(result.content_embedding) == pytest.approx(1.0, abs=1e-5)
+
+
+@requires_ffmpeg
+@requires_ml
+def test_embed_asset_style_shape(tmp_path):
+    """Style embedding is 149d."""
+    from src.assets.embeddings import STYLE_VECTOR_DIM, EmbeddingService
+
+    video = _make_test_video(tmp_path / "test.mp4", duration=3.0)
+    service = EmbeddingService()
+    result = service.embed_asset(video)
+    assert result.style_embedding.shape == (STYLE_VECTOR_DIM,)
+    assert np.linalg.norm(result.style_embedding) == pytest.approx(1.0, abs=1e-5)
+
+
+@requires_ffmpeg
+@requires_ml
+def test_embed_asset_keyframes(tmp_path):
+    """Keyframe embeddings are included for inspection."""
+    video = _make_test_video(tmp_path / "test.mp4", duration=4.0)
+    from src.assets.embeddings import EmbeddingService
+
+    service = EmbeddingService()
+    result = service.embed_asset(video)
+    assert len(result.keyframe_embeddings) == 3
+    for kf in result.keyframe_embeddings:
+        assert kf.shape == (1152,)
