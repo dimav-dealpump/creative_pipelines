@@ -88,10 +88,10 @@ def db():
 
 def test_source_video_record_defaults():
     """SourceVideoRecord has sensible defaults."""
-    rec = SourceVideoRecord()
+    rec = SourceVideoRecord(file_path="/test.mp4", filename="test.mp4")
     assert rec.id is None
-    assert rec.file_path == ""
-    assert rec.filename == ""
+    assert rec.file_path == "/test.mp4"
+    assert rec.filename == "test.mp4"
     assert rec.duration_seconds is None
     assert rec.resolution_w is None
     assert rec.resolution_h is None
@@ -105,10 +105,10 @@ def test_source_video_record_defaults():
 
 def test_asset_record_defaults():
     """AssetRecord has sensible defaults."""
-    rec = AssetRecord()
+    rec = AssetRecord(file_path="/scene.mp4", filename="scene.mp4")
     assert rec.id is None
-    assert rec.file_path == ""
-    assert rec.filename == ""
+    assert rec.file_path == "/scene.mp4"
+    assert rec.filename == "scene.mp4"
     assert rec.source_video_id is None
     assert rec.scene_index is None
     assert rec.start_sec is None
@@ -518,3 +518,25 @@ def test_delete_source_video_cascade(db):
 
     assert db.get_source_video(src_id) is None
     assert db.get_by_id(asset_id) is None
+
+
+# ---------------------------------------------------------------------------
+# Text search (mocked embedding service)
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_search_by_text(db):
+    """search_by_text embeds text then delegates to search_two_stage."""
+    from unittest.mock import MagicMock
+
+    asset = _make_asset_with_embeddings("/clips/text_search.mp4")
+    db.insert_asset(asset)
+
+    mock_service = MagicMock()
+    mock_service.embed_text.return_value = asset.content_embedding
+
+    results = db.search_by_text("test query", mock_service, limit=5)
+    mock_service.embed_text.assert_called_once_with("test query")
+    assert len(results) >= 1
+    assert results[0].file_path == "/clips/text_search.mp4"

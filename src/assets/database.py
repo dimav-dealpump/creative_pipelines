@@ -6,6 +6,7 @@ retrieval, with optional two-stage re-ranking that blends content and style scor
 """
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from contextlib import contextmanager
@@ -34,9 +35,9 @@ logger = logging.getLogger(__name__)
 class SourceVideoRecord:
     """A source video ingested into the pipeline."""
 
+    file_path: str
+    filename: str
     id: uuid.UUID | None = None
-    file_path: str = ""
-    filename: str = ""
     duration_seconds: float | None = None
     resolution_w: int | None = None
     resolution_h: int | None = None
@@ -52,9 +53,9 @@ class SourceVideoRecord:
 class AssetRecord:
     """A single video asset (scene clip) with embeddings and metadata."""
 
+    file_path: str
+    filename: str
     id: uuid.UUID | None = None
-    file_path: str = ""
-    filename: str = ""
     source_video_id: uuid.UUID | None = None
     scene_index: int | None = None
     start_sec: float | None = None
@@ -231,8 +232,6 @@ class AssetDatabase:
 
     def insert_source_video(self, record: SourceVideoRecord) -> uuid.UUID:
         """Insert a source video record. Returns the generated UUID."""
-        import json
-
         with self._conn() as conn:
             cur = conn.cursor()
             cur.execute(
@@ -293,8 +292,6 @@ class AssetDatabase:
 
     def insert_asset(self, asset: AssetRecord) -> uuid.UUID:
         """Insert an asset record. Returns the generated UUID."""
-        import json
-
         content_emb = asset.content_embedding.tolist() if asset.content_embedding is not None else None
         style_emb = asset.style_embedding.tolist() if asset.style_embedding is not None else None
 
@@ -479,10 +476,19 @@ class AssetDatabase:
         2. If style_anchor provided, re-rank with blended score:
            final_score = (1 - style_weight) * content_score + style_weight * style_score
         """
+        # Normalize query vectors for correct cosine similarity via dot product
+        norm = np.linalg.norm(content_emb)
+        if norm > 0:
+            content_emb = content_emb / norm
+
         candidates = self.search_by_content(content_emb, limit=limit * 3, filters=filters)
 
         if style_anchor is None or len(candidates) == 0:
             return candidates[:limit]
+
+        style_norm = np.linalg.norm(style_anchor)
+        if style_norm > 0:
+            style_anchor = style_anchor / style_norm
 
         # Re-rank with blended content + style score
         scored: list[tuple[float, AssetRecord]] = []
