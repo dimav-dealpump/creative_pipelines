@@ -311,7 +311,8 @@ class EmbeddingService:
         2. Convert each frame to HSV once (shared by histogram and stats).
         3. Compute HSV histogram (128d) per frame, average across frames.
         4. Compute per-frame statistics (21d), average across frames.
-        5. Concatenate histogram + stats, L2-normalize.
+        5. L2-normalize histogram and stats independently (equal weighting).
+        6. Concatenate and L2-normalize the final vector.
         """
         frames = extract_frames(video_path, num_frames=sample_frames)
 
@@ -325,6 +326,17 @@ class EmbeddingService:
 
         avg_histogram = np.mean(histograms, axis=0)
         avg_stats = np.mean(stats_list, axis=0)
+
+        # Normalize each part independently before concatenation so that
+        # the histogram (128d) and stats (21d) contribute equally.
+        # Without this, stats values (~0.1–0.5) dominate the tiny histogram
+        # bins (~0.008) and the histogram signal is lost after L2-norm.
+        hist_norm = np.linalg.norm(avg_histogram)
+        stats_norm = np.linalg.norm(avg_stats)
+        if hist_norm > 0:
+            avg_histogram = avg_histogram / hist_norm
+        if stats_norm > 0:
+            avg_stats = avg_stats / stats_norm
 
         vec = np.concatenate([avg_histogram, avg_stats])
         vec = vec / np.linalg.norm(vec)
