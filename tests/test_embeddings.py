@@ -144,3 +144,62 @@ def test_text_image_similarity_sanity():
     sim_red = float(np.dot(img_vec, red_text_vec))
     sim_blue = float(np.dot(img_vec, blue_text_vec))
     assert sim_red > sim_blue
+
+
+# ---------------------------------------------------------------------------
+# Video embedding
+# ---------------------------------------------------------------------------
+
+
+@requires_ffmpeg
+@requires_ml
+def test_embed_video_keyframes_count(tmp_path):
+    """embed_video_keyframes returns one embedding per requested frame."""
+    video = _make_test_video(tmp_path / "test.mp4", duration=4.0)
+    from src.assets.embeddings import EmbeddingService
+
+    service = EmbeddingService()
+    vecs = service.embed_video_keyframes(video, num_frames=3)
+    assert len(vecs) == 3
+
+
+@requires_ffmpeg
+@requires_ml
+def test_embed_video_keyframes_shape(tmp_path):
+    """Each keyframe embedding is 1152d and normalized."""
+    video = _make_test_video(tmp_path / "test.mp4", duration=4.0)
+    from src.assets.embeddings import EmbeddingService
+
+    service = EmbeddingService()
+    vecs = service.embed_video_keyframes(video, num_frames=2)
+    for vec in vecs:
+        assert vec.shape == (1152,)
+        assert np.linalg.norm(vec) == pytest.approx(1.0, abs=1e-5)
+
+
+@requires_ffmpeg
+@requires_ml
+def test_embed_video_representative_is_real_frame(tmp_path):
+    """Representative embedding must be one of the keyframe embeddings, not their mean."""
+    video = _make_test_video(tmp_path / "test.mp4", duration=4.0)
+    from src.assets.embeddings import EmbeddingService
+
+    service = EmbeddingService()
+    keyframes = service.embed_video_keyframes(video, num_frames=3)
+    representative = service.embed_video_representative(video)
+
+    matches = [np.allclose(representative, kf, atol=1e-6) for kf in keyframes]
+    assert any(matches), "Representative must be one of the actual keyframe embeddings"
+
+
+@requires_ffmpeg
+@requires_ml
+def test_embed_video_representative_shape(tmp_path):
+    """Representative embedding is 1152d and normalized."""
+    video = _make_test_video(tmp_path / "test.mp4", duration=3.0)
+    from src.assets.embeddings import EmbeddingService
+
+    service = EmbeddingService()
+    vec = service.embed_video_representative(video)
+    assert vec.shape == (1152,)
+    assert np.linalg.norm(vec) == pytest.approx(1.0, abs=1e-5)

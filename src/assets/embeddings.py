@@ -169,3 +169,22 @@ class EmbeddingService:
         vec = features[0].cpu().numpy().astype(np.float32)
         vec = vec / np.linalg.norm(vec)
         return vec
+
+    def embed_video_keyframes(
+        self, video_path: Path, num_frames: int = 3,
+    ) -> list[np.ndarray]:
+        """Extract keyframes and embed each. Returns list of normalized 1152d vectors."""
+        frames = extract_frames(video_path, num_frames=num_frames)
+        return [self.embed_image(frame) for frame in frames]
+
+    def embed_video_representative(self, video_path: Path) -> np.ndarray:
+        """Embed 3 keyframes, return the one closest to the mean (medoid).
+
+        The mean of embedding-space vectors is a blurry representation that
+        matches nothing well. The medoid preserves a real frame's semantics.
+        """
+        keyframes = self.embed_video_keyframes(video_path, num_frames=3)
+        mean_vec = np.mean(keyframes, axis=0)
+        similarities = [float(np.dot(kf, mean_vec)) for kf in keyframes]
+        best_idx = int(np.argmax(similarities))
+        return keyframes[best_idx]
