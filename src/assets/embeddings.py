@@ -18,9 +18,10 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import warnings
+
 import numpy as np
 from PIL import Image
-from sklearn.cluster import KMeans
 
 # ---------------------------------------------------------------------------
 # Style embedding constants
@@ -78,7 +79,12 @@ def _probe_duration(path: Path) -> float:
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe failed for {path}: {result.stderr}")
     data = json.loads(result.stdout)
-    return float(data["format"]["duration"])
+    try:
+        return float(data["format"]["duration"])
+    except (KeyError, TypeError) as exc:
+        raise RuntimeError(
+            f"ffprobe returned no duration for {path} — file may be corrupt or empty"
+        ) from exc
 
 
 def extract_frames(video_path: Path, num_frames: int = 3) -> list[Image.Image]:
@@ -108,7 +114,6 @@ def extract_frames(video_path: Path, num_frames: int = 3) -> list[Image.Image]:
                     "-ss", f"{ts:.3f}",
                     "-i", str(video_path),
                     "-frames:v", "1",
-                    "-q:v", "2",
                     str(frame_path),
                 ],
                 capture_output=True, text=True,
@@ -162,8 +167,13 @@ class EmbeddingService:
             tensor = output
         elif hasattr(output, "pooler_output") and output.pooler_output is not None:
             tensor = output.pooler_output  # (batch, hidden)
-        else:
+        elif hasattr(output, "last_hidden_state"):
             tensor = output.last_hidden_state  # (batch, seq, hidden)
+        else:
+            raise TypeError(
+                f"Cannot extract embedding tensor from {type(output).__name__}. "
+                f"Expected torch.Tensor or ModelOutput with pooler_output/last_hidden_state."
+            )
 
         if tensor.ndim == 3:
             tensor = tensor.mean(dim=1)  # mean-pool → (batch, hidden)
@@ -214,16 +224,14 @@ class EmbeddingService:
         best_idx = int(np.argmax(similarities))
         return keyframes[best_idx]
 
-    def _compute_hsv_histogram(self, frame: Image.Image) -> np.ndarray:
-        """Compute a binned HSV histogram (128 bins) from a PIL Image.
+    @staticmethod
+    def _hsv_histogram(pixels_hsv: np.ndarray) -> np.ndarray:
+        """Compute a binned HSV histogram (128 bins) from an (N, 3) HSV pixel array.
 
         Pillow HSV ranges: H=0-255, S=0-255, V=0-255.
         Bins: 8 hue × 4 saturation × 4 value.
         """
-        hsv = frame.convert("HSV")
-        pixels = np.array(hsv).reshape(-1, 3).astype(np.float32)
-
-        h, s, v = pixels[:, 0], pixels[:, 1], pixels[:, 2]
+        h, s, v = pixels_hsv[:, 0], pixels_hsv[:, 1], pixels_hsv[:, 2]
         h_bins = np.clip((h / 256 * HSV_HUE_BINS).astype(int), 0, HSV_HUE_BINS - 1)
         s_bins = np.clip((s / 256 * HSV_SAT_BINS).astype(int), 0, HSV_SAT_BINS - 1)
         v_bins = np.clip((v / 256 * HSV_VAL_BINS).astype(int), 0, HSV_VAL_BINS - 1)
@@ -233,16 +241,20 @@ class EmbeddingService:
         histogram = histogram / histogram.sum()
         return histogram
 
-    def _compute_frame_stats(self, frame: Image.Image) -> np.ndarray:
+    @staticmethod
+    def _frame_stats(pixels_hsv: np.ndarray, frame: Image.Image) -> np.ndarray:
         """Compute per-frame statistics (21d) from HSV pixel values.
+
+        *pixels_hsv* is the full-resolution (N, 3) float32 array.
+        *frame* is the original PIL Image (needed for K-means resize).
 
         Returns: [mean_brightness, brightness_std, mean_saturation, saturation_std,
                   contrast_ratio, dominant_color_0_h, _s, _v, ..., dominant_color_4_h,
                   _s, _v, color_diversity]
         """
-        hsv = frame.convert("HSV")
-        pixels = np.array(hsv).reshape(-1, 3).astype(np.float32)
-        h, s, v = pixels[:, 0], pixels[:, 1], pixels[:, 2]
+        from sklearn.cluster import KMeans
+
+        h, s, v = pixels_hsv[:, 0], pixels_hsv[:, 1], pixels_hsv[:, 2]
 
         # Brightness and saturation stats (normalized to 0-1)
         mean_brightness = float(v.mean() / 255.0)
@@ -260,10 +272,12 @@ class EmbeddingService:
         # Dominant colors via K-means (resize for speed)
         small = frame.resize(KMEANS_FRAME_SIZE, Image.Resampling.LANCZOS)
         small_hsv = np.array(small.convert("HSV")).reshape(-1, 3).astype(np.float32)
-        kmeans = KMeans(n_clusters=KMEANS_N_COLORS, n_init=3, random_state=42)
-        kmeans.fit(small_hsv)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*Number of distinct clusters.*")
+            kmeans = KMeans(n_clusters=KMEANS_N_COLORS, n_init=3, random_state=42)
+            kmeans.fit(small_hsv)
         # Sort clusters by size (largest first)
-        labels, counts = np.unique(kmeans.labels_, return_counts=True)
+        _, counts = np.unique(kmeans.labels_, return_counts=True)
         sorted_indices = np.argsort(-counts)
         centers = kmeans.cluster_centers_[sorted_indices]
         # Pad to KMEANS_N_COLORS rows if fewer clusters were found (e.g. solid-color frames)
@@ -294,16 +308,22 @@ class EmbeddingService:
 
         Steps:
         1. Extract sample_frames evenly-spaced frames.
-        2. Compute HSV histogram (128d) per frame, average across frames.
-        3. Compute per-frame statistics (21d), average across frames.
-        4. Concatenate histogram + stats, L2-normalize.
+        2. Convert each frame to HSV once (shared by histogram and stats).
+        3. Compute HSV histogram (128d) per frame, average across frames.
+        4. Compute per-frame statistics (21d), average across frames.
+        5. Concatenate histogram + stats, L2-normalize.
         """
         frames = extract_frames(video_path, num_frames=sample_frames)
 
-        histograms = [self._compute_hsv_histogram(f) for f in frames]
-        avg_histogram = np.mean(histograms, axis=0)
+        histograms: list[np.ndarray] = []
+        stats_list: list[np.ndarray] = []
+        for frame in frames:
+            # Single HSV conversion per frame, shared by histogram and stats
+            pixels_hsv = np.array(frame.convert("HSV")).reshape(-1, 3).astype(np.float32)
+            histograms.append(self._hsv_histogram(pixels_hsv))
+            stats_list.append(self._frame_stats(pixels_hsv, frame))
 
-        stats_list = [self._compute_frame_stats(f) for f in frames]
+        avg_histogram = np.mean(histograms, axis=0)
         avg_stats = np.mean(stats_list, axis=0)
 
         vec = np.concatenate([avg_histogram, avg_stats])
