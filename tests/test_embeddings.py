@@ -203,3 +203,71 @@ def test_embed_video_representative_shape(tmp_path):
     vec = service.embed_video_representative(video)
     assert vec.shape == (1152,)
     assert np.linalg.norm(vec) == pytest.approx(1.0, abs=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# Style embedding
+# ---------------------------------------------------------------------------
+
+
+@requires_ffmpeg
+def test_compute_style_vector_shape(tmp_path):
+    """Style vector has correct dimensionality (149d)."""
+    from src.assets.embeddings import STYLE_VECTOR_DIM, EmbeddingService
+
+    video = _make_test_video(tmp_path / "test.mp4", duration=3.0, color="orange")
+    service = EmbeddingService()
+    vec = service.compute_style_vector(video)
+    assert vec.shape == (STYLE_VECTOR_DIM,)
+
+
+@requires_ffmpeg
+def test_compute_style_vector_normalized(tmp_path):
+    """Style vector is L2-normalized."""
+    from src.assets.embeddings import EmbeddingService
+
+    video = _make_test_video(tmp_path / "test.mp4", duration=3.0, color="green")
+    service = EmbeddingService()
+    vec = service.compute_style_vector(video)
+    assert np.linalg.norm(vec) == pytest.approx(1.0, abs=1e-5)
+
+
+@requires_ffmpeg
+def test_style_similarity_same_video(tmp_path):
+    """Same video should have high style self-similarity."""
+    from src.assets.embeddings import EmbeddingService
+
+    video = _make_test_video(tmp_path / "test.mp4", duration=3.0, color="blue")
+    service = EmbeddingService()
+    vec = service.compute_style_vector(video)
+    sim = service.style_similarity(vec, vec)
+    assert sim == pytest.approx(1.0, abs=1e-5)
+
+
+@requires_ffmpeg
+def test_style_similarity_different_colors(tmp_path):
+    """Visually different videos should have lower style similarity."""
+    from src.assets.embeddings import EmbeddingService
+
+    warm_video = _make_test_video(tmp_path / "warm.mp4", duration=3.0, color="0xFF8800")
+    cold_video = _make_test_video(tmp_path / "cold.mp4", duration=3.0, color="0x0044FF")
+    service = EmbeddingService()
+    warm_vec = service.compute_style_vector(warm_video)
+    cold_vec = service.compute_style_vector(cold_video)
+    sim = service.style_similarity(warm_vec, cold_vec)
+    assert sim < 0.95
+
+
+@requires_ffmpeg
+def test_style_similarity_range(tmp_path):
+    """style_similarity returns a value between -1 and 1."""
+    from src.assets.embeddings import EmbeddingService
+
+    video = _make_test_video(tmp_path / "test.mp4", duration=3.0, color="red")
+    service = EmbeddingService()
+    vec = service.compute_style_vector(video)
+    other = vec.copy()
+    other[0] += 0.1
+    other = other / np.linalg.norm(other)
+    sim = service.style_similarity(vec, other)
+    assert -1.0 <= sim <= 1.0
