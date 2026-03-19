@@ -103,9 +103,9 @@ graph TD
   - `AssetEmbeddings` — Dataclass: `content_embedding` (1152d), `style_embedding` (149d), `keyframe_embeddings` (list of 1152d vectors).
   - `extract_frames(video_path, num_frames)` — Module-level utility: extracts evenly-spaced frames as PIL Images via ffmpeg.
 - **Content embedding:** SigLIP 2 (`google/siglip2-so400m-patch14-384`) via `transformers`. Model lazy-loaded as module singleton, GPU if available, CPU fallback. Both image and text embed into the same 1152d space.
-- **Style embedding (149d):** 128d HSV histogram (8 hue × 4 sat × 4 val bins, averaged across sampled frames) + 21d statistics (brightness mean/std, saturation mean/std, contrast ratio, 5 dominant colors via K-means on 256×256 resized frames, color diversity). L2-normalized.
-- **Why two embeddings:** SigLIP entangles content and style. Separating style into a cheap vector enables: (1) search by CONTENT via SigLIP cosine, (2) filter by STYLE via style_similarity threshold, ensuring visual coherence without manual tagging.
-- **Dependencies:** torch, transformers, Pillow, scikit-learn, numpy.
+- **Style embedding (149d):** 128d HSV histogram (8 hue × 4 sat × 4 val bins, averaged across sampled frames) + 21d statistics (brightness mean/std, saturation mean/std, contrast ratio via log-scale, 5 dominant colors via K-means on 256×256 resized frames, color diversity). Histogram and stats are L2-normalized independently before concatenation to ensure equal contribution (without this, stats dominate and histogram signal is lost). Final vector is L2-normalized.
+- **Why two embeddings:** SigLIP entangles content and style — searching for "warm-toned" also biases toward warm-toned content (sunsets, food), missing warm-toned product shots. Separating style into a cheap vector enables: (1) search by CONTENT via SigLIP cosine, (2) filter by STYLE via style_similarity threshold (e.g., 0.75 against a "style anchor" clip), ensuring visual coherence without manual tagging. Empirically, content and style similarities have ~0.18 Pearson correlation — they measure nearly independent signals.
+- **Dependencies:** torch, transformers, Pillow, scikit-learn, numpy (all lazy-imported to avoid module-level import cost).
 
 ### pipeline
 
@@ -197,6 +197,7 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
 | `try_full_pipeline.py` | End-to-end test -- compose, voiceover, subtitles into `output/final_with_subtitles.mp4` |
+| `try_embeddings.py` | Manual test -- embeds all assets, text search ranking, style similarity matrix |
 | `docs/adr/` | Architecture Decision Records |
 
 ## Testing
@@ -281,4 +282,9 @@ python try_compose.py
 python try_full_pipeline.py
 # Outputs: output/final_with_voiceover.mp4, output/final_with_subtitles.mp4
 # Requires: ElevenLabs API key in .env, ffmpeg with libass, clips in assets/
+
+# Embeddings — text search + style similarity matrix:
+python try_embeddings.py
+# Embeds all clips in assets/, runs text queries, prints style similarity matrix
+# First run downloads SigLIP 2 model (~1.6GB). Requires: ffmpeg, clips in assets/
 ```
