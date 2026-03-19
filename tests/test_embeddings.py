@@ -7,11 +7,27 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 
 # Skip all tests if ffmpeg is not installed
 requires_ffmpeg = pytest.mark.skipif(
     shutil.which("ffmpeg") is None,
     reason="ffmpeg not installed",
+)
+
+
+def _has_ml_deps() -> bool:
+    try:
+        import torch  # noqa: F401
+        import transformers  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+requires_ml = pytest.mark.skipif(
+    not _has_ml_deps(),
+    reason="torch/transformers not available",
 )
 
 
@@ -65,3 +81,66 @@ def test_extract_frames_single(tmp_path):
 
     frames = extract_frames(video, num_frames=1)
     assert len(frames) == 1
+
+
+# ---------------------------------------------------------------------------
+# Content embedding (SigLIP 2)
+# ---------------------------------------------------------------------------
+
+
+@requires_ml
+def test_embed_image_shape():
+    """Image embedding returns a 1152d vector."""
+    from src.assets.embeddings import EmbeddingService
+
+    service = EmbeddingService()
+    img = Image.new("RGB", (256, 256), color="red")
+    vec = service.embed_image(img)
+    assert vec.shape == (1152,)
+
+
+@requires_ml
+def test_embed_image_normalized():
+    """Image embedding is L2-normalized."""
+    from src.assets.embeddings import EmbeddingService
+
+    service = EmbeddingService()
+    img = Image.new("RGB", (256, 256), color="blue")
+    vec = service.embed_image(img)
+    assert np.linalg.norm(vec) == pytest.approx(1.0, abs=1e-5)
+
+
+@requires_ml
+def test_embed_text_shape():
+    """Text embedding returns a 1152d vector."""
+    from src.assets.embeddings import EmbeddingService
+
+    service = EmbeddingService()
+    vec = service.embed_text("a red square")
+    assert vec.shape == (1152,)
+
+
+@requires_ml
+def test_embed_text_normalized():
+    """Text embedding is L2-normalized."""
+    from src.assets.embeddings import EmbeddingService
+
+    service = EmbeddingService()
+    vec = service.embed_text("a blue ocean")
+    assert np.linalg.norm(vec) == pytest.approx(1.0, abs=1e-5)
+
+
+@requires_ml
+def test_text_image_similarity_sanity():
+    """Red image should be more similar to 'red square' than 'blue ocean'."""
+    from src.assets.embeddings import EmbeddingService
+
+    service = EmbeddingService()
+    red_img = Image.new("RGB", (256, 256), color="red")
+    img_vec = service.embed_image(red_img)
+    red_text_vec = service.embed_text("a red square")
+    blue_text_vec = service.embed_text("a blue ocean")
+
+    sim_red = float(np.dot(img_vec, red_text_vec))
+    sim_blue = float(np.dot(img_vec, blue_text_vec))
+    assert sim_red > sim_blue

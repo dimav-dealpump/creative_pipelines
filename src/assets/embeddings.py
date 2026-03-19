@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import torch
 from PIL import Image
 
 logger = logging.getLogger(__name__)
@@ -98,3 +99,73 @@ def extract_frames(video_path: Path, num_frames: int = 3) -> list[Image.Image]:
             frames.append(Image.open(frame_path).copy())
 
     return frames
+
+
+# ---------------------------------------------------------------------------
+# Model singleton — lazy-loaded on first use
+# ---------------------------------------------------------------------------
+
+_model = None
+_processor = None
+
+SIGLIP_MODEL_ID = "google/siglip2-so400m-patch14-384"
+
+
+def _get_model_and_processor():
+    """Lazy-load and cache SigLIP 2 model and processor."""
+    global _model, _processor
+    if _model is None:
+        from transformers import AutoModel, AutoProcessor
+
+        logger.info("Loading SigLIP 2 model: %s", SIGLIP_MODEL_ID)
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        _model = AutoModel.from_pretrained(SIGLIP_MODEL_ID).to(device).eval()
+        _processor = AutoProcessor.from_pretrained(SIGLIP_MODEL_ID)
+        logger.info("SigLIP 2 loaded on %s", device)
+    return _model, _processor
+
+
+class EmbeddingService:
+    """Asset embedding service — content (SigLIP 2) and style (HSV+stats)."""
+
+    @staticmethod
+    def _extract_tensor(output) -> torch.Tensor:
+        """Extract a (batch, hidden) tensor from a model output.
+
+        Handles both raw tensors and ModelOutput dataclasses by preferring
+        pooler_output (already pooled), then mean-pooling last_hidden_state.
+        """
+        if isinstance(output, torch.Tensor):
+            tensor = output
+        elif hasattr(output, "pooler_output") and output.pooler_output is not None:
+            tensor = output.pooler_output  # (batch, hidden)
+        else:
+            tensor = output.last_hidden_state  # (batch, seq, hidden)
+
+        if tensor.ndim == 3:
+            tensor = tensor.mean(dim=1)  # mean-pool → (batch, hidden)
+        return tensor
+
+    def embed_image(self, image: Image.Image) -> np.ndarray:
+        """Embed a PIL Image into a normalized 1152d SigLIP 2 vector."""
+        model, processor = _get_model_and_processor()
+        inputs = processor(images=[image], return_tensors="pt").to(model.device)
+        with torch.no_grad():
+            output = model.get_image_features(**inputs)
+        features = self._extract_tensor(output)
+        vec = features[0].cpu().numpy().astype(np.float32)
+        vec = vec / np.linalg.norm(vec)
+        return vec
+
+    def embed_text(self, text: str) -> np.ndarray:
+        """Embed text into a normalized 1152d SigLIP 2 vector (same space as images)."""
+        model, processor = _get_model_and_processor()
+        inputs = processor(text=[text], return_tensors="pt", padding="max_length").to(
+            model.device
+        )
+        with torch.no_grad():
+            output = model.get_text_features(**inputs)
+        features = self._extract_tensor(output)
+        vec = features[0].cpu().numpy().astype(np.float32)
+        vec = vec / np.linalg.norm(vec)
+        return vec
