@@ -428,39 +428,36 @@ def test_search_two_stage_without_style(db):
 
 @requires_db
 def test_search_two_stage_with_style(db):
-    """Two-stage search blends content and style scores."""
-    # Asset a: close in content, close in style
+    """Two-stage search blends content and style scores, changing ranking order."""
+    # Asset a: best in content, worst in style
     a = _make_asset_with_embeddings(
-        "/clips/blend_a.mp4", content_dir=0.0, style_dir=0.0,
+        "/clips/blend_a.mp4", content_dir=0.0, style_dir=5.0,
     )
-    # Asset b: close in content, far in style
+    # Asset b: worst in content, best in style
     b = _make_asset_with_embeddings(
-        "/clips/blend_b.mp4", content_dir=0.1, style_dir=5.0,
-    )
-    # Asset c: moderately far in content, close in style
-    c = _make_asset_with_embeddings(
-        "/clips/blend_c.mp4", content_dir=0.5, style_dir=0.0,
+        "/clips/blend_b.mp4", content_dir=5.0, style_dir=0.0,
     )
 
     db.insert_asset(a)
     db.insert_asset(b)
-    db.insert_asset(c)
 
+    # Query: content close to a, style close to b
     query_content = a.content_embedding
-    query_style = a.style_embedding
+    query_style = b.style_embedding
 
-    # With high style_weight, style-similar assets should rank higher
-    results_high_style = db.search_two_stage(
-        query_content, style_anchor=query_style, limit=3, style_weight=0.9,
+    # With low style_weight (content dominates), a should rank first
+    results_content = db.search_two_stage(
+        query_content, style_anchor=query_style, limit=2, style_weight=0.1,
     )
-    # With low style_weight, content-similar assets should dominate
-    results_low_style = db.search_two_stage(
-        query_content, style_anchor=query_style, limit=3, style_weight=0.1,
-    )
+    assert results_content[0].file_path == "/clips/blend_a.mp4"
+    assert results_content[1].file_path == "/clips/blend_b.mp4"
 
-    # Asset a should be first in both (closest in both dimensions)
-    assert results_high_style[0].file_path == "/clips/blend_a.mp4"
-    assert results_low_style[0].file_path == "/clips/blend_a.mp4"
+    # With high style_weight (style dominates), b should rank first
+    results_style = db.search_two_stage(
+        query_content, style_anchor=query_style, limit=2, style_weight=0.9,
+    )
+    assert results_style[0].file_path == "/clips/blend_b.mp4"
+    assert results_style[1].file_path == "/clips/blend_a.mp4"
 
 
 # ---------------------------------------------------------------------------

@@ -202,8 +202,8 @@ class AssetDatabase:
 
     @staticmethod
     def _row_to_asset(row: tuple) -> AssetRecord:
-        content_emb = row[12]
-        style_emb = row[13]
+        # pgvector's register_vector typecaster returns np.float32 arrays;
+        # we keep them as-is (no copy needed)
         return AssetRecord(
             id=row[0],
             file_path=row[1],
@@ -217,8 +217,8 @@ class AssetDatabase:
             resolution_h=row[9],
             fps=row[10],
             file_size_bytes=row[11],
-            content_embedding=np.array(content_emb) if content_emb is not None else None,
-            style_embedding=np.array(style_emb) if style_emb is not None else None,
+            content_embedding=row[12],
+            style_embedding=row[13],
             scene_type=row[14],
             tags=row[15] or [],
             source=row[16],
@@ -292,9 +292,6 @@ class AssetDatabase:
 
     def insert_asset(self, asset: AssetRecord) -> uuid.UUID:
         """Insert an asset record. Returns the generated UUID."""
-        content_emb = asset.content_embedding.tolist() if asset.content_embedding is not None else None
-        style_emb = asset.style_embedding.tolist() if asset.style_embedding is not None else None
-
         with self._conn() as conn:
             cur = conn.cursor()
             cur.execute(
@@ -318,10 +315,10 @@ class AssetDatabase:
                     asset.resolution_h,
                     asset.fps,
                     asset.file_size_bytes,
-                    content_emb,
-                    style_emb,
+                    asset.content_embedding,
+                    asset.style_embedding,
                     asset.scene_type,
-                    asset.tags or None,
+                    asset.tags,
                     asset.source,
                     json.dumps(asset.metadata),
                 ),
@@ -395,7 +392,6 @@ class AssetDatabase:
             min_duration (float): duration_seconds >= value
             max_duration (float): duration_seconds <= value
         """
-        query_vec = embedding.tolist()
         where_clauses = ["content_embedding IS NOT NULL"]
         params: list[Any] = []
 
@@ -414,7 +410,7 @@ class AssetDatabase:
                 params.append(filters["max_duration"])
 
         where_sql = " AND ".join(where_clauses)
-        params.extend([query_vec, limit])
+        params.extend([embedding, limit])
 
         sql = (
             f"SELECT {self._ASSET_COLS} FROM assets "
@@ -438,7 +434,6 @@ class AssetDatabase:
 
         Optionally filter by minimum similarity threshold.
         """
-        query_vec = style_vec.tolist()
         if min_similarity > 0.0:
             sql = (
                 f"SELECT {self._ASSET_COLS} FROM assets "
@@ -447,7 +442,7 @@ class AssetDatabase:
                 "ORDER BY style_embedding <=> %s ASC "
                 "LIMIT %s;"
             )
-            params = [query_vec, min_similarity, query_vec, limit]
+            params: list[Any] = [style_vec, min_similarity, style_vec, limit]
         else:
             sql = (
                 f"SELECT {self._ASSET_COLS} FROM assets "
@@ -455,7 +450,7 @@ class AssetDatabase:
                 "ORDER BY style_embedding <=> %s ASC "
                 "LIMIT %s;"
             )
-            params = [query_vec, limit]
+            params: list[Any] = [style_vec, limit]
 
         with self._conn() as conn:
             cur = conn.cursor()
