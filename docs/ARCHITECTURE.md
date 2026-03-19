@@ -90,7 +90,7 @@ graph TD
 ### assets
 
 - **Path:** `src/assets/`
-- **Status:** Partially implemented (embeddings module)
+- **Status:** Partially implemented (embeddings + database modules)
 - **Purpose:** Manage source assets (images, clips, fonts, audio) -- fetching, caching, organizing, and embedding them for the pipeline.
 
 ### assets/embeddings
@@ -106,6 +106,25 @@ graph TD
 - **Style embedding (149d):** 128d HSV histogram (8 hue × 4 sat × 4 val bins, averaged across sampled frames) + 21d statistics (brightness mean/std, saturation mean/std, contrast ratio via log-scale, 5 dominant colors via K-means on 256×256 resized frames, color diversity). Histogram and stats are L2-normalized independently before concatenation to ensure equal contribution (without this, stats dominate and histogram signal is lost). Final vector is L2-normalized.
 - **Why two embeddings:** SigLIP entangles content and style — searching for "warm-toned" also biases toward warm-toned content (sunsets, food), missing warm-toned product shots. Separating style into a cheap vector enables: (1) search by CONTENT via SigLIP cosine, (2) filter by STYLE via style_similarity threshold (e.g., 0.75 against a "style anchor" clip), ensuring visual coherence without manual tagging. Empirically, content and style similarities have ~0.18 Pearson correlation — they measure nearly independent signals.
 - **Dependencies:** torch, transformers, Pillow, scikit-learn, numpy (all lazy-imported to avoid module-level import cost).
+
+### assets/database
+
+- **Path:** `src/assets/database.py`
+- **Status:** Implemented
+- **Purpose:** PostgreSQL + pgvector storage for video assets and embeddings. Stores source videos and scene clips with dual vector embeddings, supports content/style/two-stage search.
+- **Key classes:**
+  - `AssetDatabase` — Main class. Connection pooling via `psycopg2.pool.SimpleConnectionPool`. `migrate()` creates pgvector extension, tables, and IVFFlat indexes. CRUD: `insert_source_video`, `insert_asset`, `get_by_id`, `get_source_video`, `get_scenes_for_source`, `count`, `list_tags`, `delete_asset` (with file cleanup), `delete_source_video` (with optional cascade). Search: `search_by_content` (cosine + filters), `search_by_style` (cosine + min_similarity), `search_two_stage` (content retrieval → style re-ranking), `search_by_text` (embed text → two-stage).
+  - `SourceVideoRecord` — Dataclass mirroring `source_videos` table (original files before scene splitting).
+  - `AssetRecord` — Dataclass mirroring `assets` table (scene clips with embeddings and metadata).
+- **Schema:**
+  - `source_videos` — tracks original source videos with metadata (duration, resolution, fps, file_size, scene_count, scene_threshold).
+  - `assets` — scene clips with dual pgvector columns: `content_embedding vector(1152)` (SigLIP semantic) and `style_embedding vector(149)` (HSV histogram + color stats).
+- **Search paths:**
+  1. **Content search** — cosine similarity on SigLIP 1152d, with optional filters (scene_type, tags ANY match, min/max duration).
+  2. **Style search** — cosine similarity on HSV 149d, with optional min_similarity threshold.
+  3. **Two-stage search** — fetch top limit×3 by content cosine, then re-rank with blended score: `final = (1 - style_weight) × content_score + style_weight × style_score`. Query vectors are L2-normalized before dot-product re-ranking.
+- **Indexes:** IVFFlat with `vector_cosine_ops` — `idx_content_emb` (lists=20) and `idx_style_emb` (lists=10). Note: IVFFlat indexes become effective after sufficient rows (≥ lists × 10).
+- **Dependencies:** psycopg2-binary, pgvector, PostgreSQL with pgvector extension.
 
 ### pipeline
 
@@ -164,6 +183,8 @@ flowchart LR
 | Pillow | >=10.0.0 | Image loading, HSV color space conversion |
 | scikit-learn | >=1.3.0 | K-means clustering for dominant color extraction |
 | numpy | >=1.24.0 | Numerical computation for embeddings |
+| psycopg2-binary | >=2.9.0 | PostgreSQL database driver |
+| pgvector | >=0.2.0 | pgvector Python client for vector similarity search |
 | pytest | ^8.0.0 | Test runner (dev) |
 | ruff | ^0.4.0 | Linter and formatter (dev) |
 
@@ -182,6 +203,7 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `src/voiceover/elevenlabs_tts.py` | VoiceoverGenerator, dataclasses, timestamp helpers |
 | `src/captions/ass_generator.py` | CaptionGenerator, CaptionStyle, ASS helpers |
 | `src/assets/embeddings.py` | EmbeddingService — SigLIP 2 content + HSV style embeddings |
+| `src/assets/database.py` | AssetDatabase — PostgreSQL + pgvector storage, CRUD, vector search |
 | `src/cli.py` | CLI — render and test-ffmpeg commands |
 | `src/__main__.py` | Enables `python -m src` entry point |
 | `src/pipeline/stage1.py` | Stage1Pipeline, RenderBrief, RenderResult |
@@ -193,6 +215,7 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `tests/test_stage1.py` | Tests for Stage1Pipeline (unit + integration, mocked voiceover) |
 | `tests/test_audio_mixer.py` | Tests for AudioMixer (unit + integration) |
 | `tests/test_embeddings.py` | Tests for embedding service (unit + integration) |
+| `tests/test_database.py` | Tests for asset database (unit + integration, requires PostgreSQL) |
 | `tests/test_cli.py` | Tests for CLI parsing, validation, commands |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
@@ -248,6 +271,10 @@ make lint          # or: poetry run ruff check src tests
 - `src/assets/embeddings.py` — covered by `tests/test_embeddings.py`:
   - Unit: frame extraction (count, type, single frame), content embedding (shape, normalization, text-image similarity sanity), style embedding (shape, normalization, self-similarity, cross-video dissimilarity), combined interface (dataclass, shapes, keyframes).
   - Integration tests require ffmpeg (marked with `@requires_ffmpeg`) and ML dependencies (marked with `@requires_ml`).
+- `src/assets/database.py` — covered by `tests/test_database.py`:
+  - Unit: dataclass defaults and required fields.
+  - Integration: connection, migration idempotency, insert/retrieve source videos and assets, embedding round-trip (shape + values), FK relationships, scenes for source, count, tags aggregation, content search ordering and filters (scene_type, tags, duration), style search with min_similarity, two-stage blended search, text search with mocked EmbeddingService, delete asset, delete source video (cascade and no-cascade with FK nulling).
+  - Integration tests require PostgreSQL with pgvector (marked with `@requires_db`, skipped when `DATABASE_URL` not set).
 - All other modules are empty skeletons with no tests yet.
 
 **Manual testing:**
