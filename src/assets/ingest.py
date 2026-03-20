@@ -316,3 +316,93 @@ class AssetIngestor:
             scene_count=len(scenes),
             skipped=False,
         )
+
+    def reingest_source(
+        self,
+        source_video_id: uuid.UUID,
+        scene_threshold: float = 27.0,
+    ) -> IngestResult:
+        """Re-ingest a source video with a new scene detection threshold.
+
+        Deletes all existing scene clips and asset rows, then re-runs scene
+        detection and embedding on the original file in originals/.
+        """
+        source = self.db.get_source_video(source_video_id)
+        if source is None:
+            raise ValueError(f"Source video {source_video_id} not found")
+
+        original_path = Path(source.file_path)
+        if not original_path.exists():
+            raise FileNotFoundError(
+                f"Original file not found: {original_path}"
+            )
+
+        # Preserve metadata from the old source before deleting
+        old_metadata = source.metadata or {}
+        old_scene_type = None
+        old_tags: list[str] = []
+        old_source_field: str | None = None
+
+        # Get old assets to preserve scene_type/tags/source
+        old_assets = self.db.get_scenes_for_source(source_video_id)
+        if old_assets:
+            old_scene_type = old_assets[0].scene_type
+            old_tags = old_assets[0].tags
+            old_source_field = old_assets[0].source
+
+        # Delete old scene clips from disk + DB rows (cascade)
+        self.db.delete_source_video(source_video_id, cascade=True)
+        logger.info("Deleted old source_video %s and its scenes", source_video_id)
+
+        # Re-ingest from the original file (already in originals/, no re-copy needed)
+        return self.ingest_file(
+            original_path,
+            scene_type=old_scene_type,
+            tags=old_tags,
+            source=old_source_field,
+            scene_threshold=scene_threshold,
+        )
+
+    def ingest_directory(
+        self,
+        dir_path: Path,
+        recursive: bool = True,
+        **kwargs,
+    ) -> list[IngestResult]:
+        """Walk a directory and ingest all video files.
+
+        Skips non-video files. Prints progress with tqdm.
+        """
+        from tqdm import tqdm
+
+        dir_path = Path(dir_path)
+        if not dir_path.is_dir():
+            raise ValueError(f"Not a directory: {dir_path}")
+
+        # Collect video files
+        video_files: list[Path] = []
+        if recursive:
+            for ext in VIDEO_EXTENSIONS:
+                video_files.extend(dir_path.rglob(f"*{ext}"))
+        else:
+            for ext in VIDEO_EXTENSIONS:
+                video_files.extend(dir_path.glob(f"*{ext}"))
+
+        video_files.sort()
+        logger.info("Found %d video files in %s", len(video_files), dir_path)
+
+        results: list[IngestResult] = []
+        for video_path in tqdm(video_files, desc="Ingesting"):
+            try:
+                result = self.ingest_file(video_path, **kwargs)
+                results.append(result)
+            except Exception:
+                logger.exception("Failed to ingest %s", video_path)
+
+        total_scenes = sum(r.scene_count for r in results)
+        skipped = sum(1 for r in results if r.skipped)
+        logger.info(
+            "Ingested %d/%d files (%d scenes, %d skipped)",
+            len(results) - skipped, len(video_files), total_scenes, skipped,
+        )
+        return results

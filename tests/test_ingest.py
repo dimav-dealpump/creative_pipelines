@@ -278,3 +278,124 @@ def test_ingest_file_multi_scene(tmp_path):
     assert calls[0][0][0].scene_index == 0
     assert calls[1][0][0].scene_index == 1
     assert calls[2][0][0].scene_index == 2
+
+
+def test_reingest_source_cleans_up_old_scenes(tmp_path):
+    """reingest_source deletes old assets before re-creating, preserving metadata."""
+    from src.assets.database import AssetRecord
+    from src.assets.ingest import AssetIngestor
+
+    mock_db = MagicMock()
+    mock_embed = MagicMock()
+
+    source_id = uuid.uuid4()
+    new_asset_id = uuid.uuid4()
+
+    # Setup: source video exists with one old scene that has metadata
+    old_source = SourceVideoRecord(
+        file_path=str(tmp_path / "assets" / "originals" / f"{source_id}_old.mp4"),
+        filename="old.mp4",
+        duration_seconds=10.0,
+    )
+    old_source.id = source_id
+    mock_db.get_source_video.return_value = old_source
+
+    # Old asset with scene_type/tags/source metadata to preserve
+    old_asset = AssetRecord(
+        file_path="/old/scene.mp4",
+        filename="scene.mp4",
+        scene_type="lifestyle_outdoor",
+        tags=["urban", "nature"],
+        source="stock_lib",
+    )
+    mock_db.get_scenes_for_source.return_value = [old_asset]
+
+    mock_db.delete_source_video.return_value = None
+    mock_db.insert_source_video.return_value = source_id
+    mock_db.insert_asset.return_value = new_asset_id
+
+    content_emb = np.random.randn(1152).astype(np.float32)
+    content_emb /= np.linalg.norm(content_emb)
+    style_emb = np.random.randn(149).astype(np.float32)
+    style_emb /= np.linalg.norm(style_emb)
+    mock_embed.embed_video_representative.return_value = content_emb
+    mock_embed.compute_style_vector.return_value = style_emb
+
+    assets_dir = tmp_path / "assets"
+    ingestor = AssetIngestor(mock_db, mock_embed, assets_dir)
+
+    # Create the original file on disk so reingest can find it
+    originals_dir = assets_dir / "originals"
+    original_file = originals_dir / f"{source_id}_old.mp4"
+    original_file.write_bytes(b"fake video content")
+
+    with (
+        patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
+        patch("src.assets.ingest._detect_scenes") as mock_scenes,
+        patch("src.assets.ingest._split_and_reencode"),
+        patch.object(ingestor, "auto_tag", return_value=[]),
+    ):
+        mock_probe.return_value = {
+            "duration_seconds": 10.0,
+            "resolution_w": 1920,
+            "resolution_h": 1080,
+            "fps": 30.0,
+            "file_size_bytes": 5000000,
+        }
+        mock_scenes.return_value = [(0.0, 5.0), (5.0, 10.0)]
+
+        result = ingestor.reingest_source(source_id, scene_threshold=20.0)
+
+    # Should have called cascade delete on old assets
+    mock_db.delete_source_video.assert_called_once_with(source_id, cascade=True)
+    # Should have re-inserted source and new scenes
+    assert result.scene_count == 2
+    assert len(result.asset_ids) == 2
+
+    # Verify metadata was preserved from old assets
+    insert_calls = mock_db.insert_asset.call_args_list
+    assert insert_calls[0][0][0].scene_type == "lifestyle_outdoor"
+    assert insert_calls[0][0][0].source == "stock_lib"
+    # Tags should include the old tags (urban, nature)
+    assert "urban" in insert_calls[0][0][0].tags
+    assert "nature" in insert_calls[0][0][0].tags
+
+
+def test_ingest_directory_finds_videos(tmp_path):
+    """ingest_directory walks directory and ingests video files."""
+    from src.assets.ingest import AssetIngestor, IngestResult
+
+    mock_db = MagicMock()
+    mock_embed = MagicMock()
+
+    assets_dir = tmp_path / "assets"
+    ingestor = AssetIngestor(mock_db, mock_embed, assets_dir)
+
+    # Create fake video files
+    video_dir = tmp_path / "videos"
+    video_dir.mkdir()
+    (video_dir / "clip1.mp4").write_bytes(b"video1")
+    (video_dir / "clip2.mov").write_bytes(b"video2")
+    (video_dir / "readme.txt").write_bytes(b"not a video")
+    sub_dir = video_dir / "subdir"
+    sub_dir.mkdir()
+    (sub_dir / "clip3.webm").write_bytes(b"video3")
+
+    fake_result = IngestResult(
+        source_video_id=uuid.uuid4(),
+        asset_ids=[uuid.uuid4()],
+        scene_count=1,
+    )
+
+    with patch.object(ingestor, "ingest_file", return_value=fake_result) as mock_ingest:
+        results = ingestor.ingest_directory(video_dir, recursive=True)
+
+    # Should have found 3 video files (mp4, mov, webm)
+    assert len(results) == 3
+    assert mock_ingest.call_count == 3
+
+    # Non-recursive should find only 2
+    with patch.object(ingestor, "ingest_file", return_value=fake_result) as mock_ingest:
+        results = ingestor.ingest_directory(video_dir, recursive=False)
+
+    assert len(results) == 2
