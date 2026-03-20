@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     elevenlabs_api_key: str = ""
     elevenlabs_voice_id: str = "21m00Tcm4TlvDq8ikWAM"  # Rachel
     openai_api_key: str = ""
+    llm_model: str = "gpt-4o-mini"
     database_url: str = "postgresql://localhost:5432/creative_pipeline"
     assets_dir: str = "./assets"
 
