@@ -101,3 +101,102 @@ class BriefProcessor:
             return json.loads(content)
         except json.JSONDecodeError as e:
             raise ValueError(f"Failed to parse LLM response as JSON: {e}\nRaw: {content}")
+
+    SYSTEM_PROMPT = """You are a creative ad scriptwriter. Given a creative brief, produce a voiceover script broken into timed segments.
+
+Output ONLY valid JSON matching this exact schema:
+{
+  "full_script": "<complete voiceover script as a single string>",
+  "segments": [
+    {
+      "segment_text": "<voiceover text for this segment>",
+      "segment_type": "<hook|body|cta>",
+      "target_duration": <seconds as float>,
+      "visual_search_queries": ["<concrete visual description 1>", "<concrete visual description 2>"],
+      "visual_style_hint": "<visual style note>"
+    }
+  ]
+}
+
+Rules:
+- Write the full voiceover script from the provided hook, body, and CTA text
+- Break it into segments: start with "hook", then one or more "body" segments, end with "cta"
+- Segment durations MUST sum to the target duration
+- visual_search_queries: 2-3 per segment. These must be CONCRETE visual descriptions suitable for image search (e.g. "close-up of hands typing on laptop keyboard", "wide aerial shot of city at sunset"). NOT abstract concepts.
+- visual_style_hint: derive from the creative direction for each segment"""
+
+    def process(self, brief: CreativeBrief) -> ProcessedBrief:
+        """Transform a creative brief into a processed brief with timed segments."""
+        user_msg = (
+            f"Hook: {brief.hook_text}\n"
+            f"Body: {brief.body_text}\n"
+            f"CTA: {brief.cta_text}\n"
+            f"Creative direction: {brief.creative_direction}\n"
+            f"Platform: {brief.platform}\n"
+            f"Target duration: {brief.duration_target} seconds"
+        )
+        messages = [
+            {"role": "system", "content": self.SYSTEM_PROMPT},
+            {"role": "user", "content": user_msg},
+        ]
+        raw = self._call_llm(messages)
+        segments = self._parse_response(raw, brief.duration_target)
+
+        return ProcessedBrief(
+            full_script=raw["full_script"],
+            segments=segments,
+            platform_specs=PlatformSpecs.for_platform(brief.platform),
+            style_config=StyleConfig(
+                consistency=brief.style_consistency,
+                anchor_mode=brief.style_anchor_mode,
+                reference_path=brief.style_reference_path,
+            ),
+        )
+
+    def _parse_response(self, data: dict, duration_target: int) -> list[ScriptSegment]:
+        """Validate and parse LLM response into ScriptSegments."""
+        if "full_script" not in data or "segments" not in data:
+            raise ValueError(
+                f"Missing required field: need 'full_script' and 'segments', got: {list(data.keys())}"
+            )
+
+        segments = []
+        for i, seg in enumerate(data["segments"]):
+            seg_type = seg.get("segment_type", "")
+            if seg_type not in VALID_SEGMENT_TYPES:
+                raise ValueError(
+                    f"Invalid segment_type '{seg_type}' in segment {i}. "
+                    f"Must be one of {VALID_SEGMENT_TYPES}"
+                )
+
+            queries = seg.get("visual_search_queries", [])
+            if not queries:
+                raise ValueError(
+                    f"Segment {i} has empty visual_search_queries. "
+                    "Each segment needs at least one visual description."
+                )
+            if len(queries) > 5:
+                logger.warning("Segment %d has %d visual_search_queries (expected 2-3)", i, len(queries))
+
+            for field in ("segment_text", "target_duration"):
+                if field not in seg:
+                    raise ValueError(
+                        f"Missing required field '{field}' in segment {i}: {list(seg.keys())}"
+                    )
+
+            segments.append(ScriptSegment(
+                segment_text=seg["segment_text"],
+                segment_type=seg_type,
+                target_duration=float(seg["target_duration"]),
+                visual_search_queries=queries,
+                visual_style_hint=seg.get("visual_style_hint", ""),
+            ))
+
+        total = sum(s.target_duration for s in segments)
+        if abs(total - duration_target) / duration_target > 0.1:
+            logger.warning(
+                "Segment durations sum to %.1fs, target was %ds (%.0f%% drift)",
+                total, duration_target, abs(total - duration_target) / duration_target * 100,
+            )
+
+        return segments
