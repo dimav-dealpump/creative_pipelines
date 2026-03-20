@@ -267,20 +267,14 @@ class AssetIngestor:
                 h.update(chunk)
         file_hash = h.hexdigest()[:16]
 
-        # Check for duplicate by filename
-        with self.db._conn() as conn:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT id FROM source_videos WHERE filename = %s;",
-                (filename,),
+        # Check for duplicate by file hash
+        existing = self.db.find_source_by_hash(file_hash)
+        if existing:
+            logger.info("Skipping already-ingested file: %s (hash %s)", filename, file_hash)
+            return IngestResult(
+                source_video_id=existing.id,
+                skipped=True,
             )
-            existing = cur.fetchone()
-            if existing:
-                logger.info("Skipping already-ingested file: %s", filename)
-                return IngestResult(
-                    source_video_id=existing[0],
-                    skipped=True,
-                )
 
         # Step 2: Copy original (skip if already in originals/)
         if video_path.resolve().parent == self.originals_dir.resolve():
@@ -357,12 +351,7 @@ class AssetIngestor:
             logger.info("Inserted asset %s (scene %d/%d)", asset_id, i + 1, len(scenes))
 
         # Step 8: Update scene_count
-        with self.db._conn() as conn:
-            cur = conn.cursor()
-            cur.execute(
-                "UPDATE source_videos SET scene_count = %s WHERE id = %s;",
-                (len(scenes), source_video_id),
-            )
+        self.db.update_scene_count(source_video_id, len(scenes))
 
         return IngestResult(
             source_video_id=source_video_id,
@@ -438,6 +427,18 @@ class AssetIngestor:
 
         asset_ids: list[uuid.UUID] = []
         for clip_path in clip_files:
+            # Dedup by file hash
+            h = hashlib.sha256()
+            with open(clip_path, "rb") as f:
+                for chunk in iter(lambda: f.read(8192), b""):
+                    h.update(chunk)
+            file_hash = h.hexdigest()[:16]
+
+            existing = self.db.find_source_by_hash(file_hash)
+            if existing:
+                logger.info("Skipping already-ingested clip: %s", clip_path.name)
+                continue
+
             # Copy original
             original_id = uuid.uuid4()
             original_dest = self.originals_dir / f"{original_id}_{clip_path.name}"
@@ -456,7 +457,7 @@ class AssetIngestor:
                 fps=meta["fps"],
                 file_size_bytes=meta["file_size_bytes"],
                 scene_count=1,
-                metadata={"original_path": str(clip_path), "precut": True},
+                metadata={"original_path": str(clip_path), "precut": True, "file_hash": file_hash},
             )
             source_video_id = self.db.insert_source_video(source_record)
 

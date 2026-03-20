@@ -184,7 +184,7 @@ def test_ingest_file_single_scene(tmp_path):
     video_path.write_bytes(b"fake video content")
 
     # Ensure duplicate check finds nothing
-    mock_db._conn.return_value.__enter__.return_value.cursor.return_value.fetchone.return_value = None
+    mock_db.find_source_by_hash.return_value = None
 
     with (
         patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
@@ -244,7 +244,7 @@ def test_ingest_file_multi_scene(tmp_path):
     video_path.write_bytes(b"fake video content")
 
     # Ensure duplicate check finds nothing
-    mock_db._conn.return_value.__enter__.return_value.cursor.return_value.fetchone.return_value = None
+    mock_db.find_source_by_hash.return_value = None
 
     with (
         patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
@@ -335,7 +335,7 @@ def test_reingest_source_cleans_up_old_scenes(tmp_path):
     original_file.write_bytes(b"fake video content")
 
     # Ensure duplicate check finds nothing (reingest always re-creates)
-    mock_db._conn.return_value.__enter__.return_value.cursor.return_value.fetchone.return_value = None
+    mock_db.find_source_by_hash.return_value = None
 
     with (
         patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
@@ -420,6 +420,7 @@ def test_ingest_precut_clips_skips_scene_detection(tmp_path):
     asset_id = uuid.uuid4()
     mock_db.insert_source_video.return_value = source_id
     mock_db.insert_asset.return_value = asset_id
+    mock_db.find_source_by_hash.return_value = None
 
     content_emb = np.random.randn(1152).astype(np.float32)
     content_emb /= np.linalg.norm(content_emb)
@@ -517,27 +518,27 @@ def test_split_and_reencode_no_audio(tmp_path):
 
 
 def test_ingest_file_skips_duplicate(tmp_path):
-    """ingest_file returns skipped=True if filename already exists in source_videos."""
+    """ingest_file returns skipped=True if file hash already exists in source_videos."""
     from src.assets.ingest import AssetIngestor
 
     mock_db = MagicMock()
     mock_embed = MagicMock()
 
     existing_id = uuid.uuid4()
+    existing_source = SourceVideoRecord(
+        file_path="/old/path.mp4",
+        filename="path.mp4",
+    )
+    existing_source.id = existing_id
+
+    # find_source_by_hash returns a match → duplicate
+    mock_db.find_source_by_hash.return_value = existing_source
 
     assets_dir = tmp_path / "assets"
     ingestor = AssetIngestor(mock_db, mock_embed, assets_dir)
 
     video_path = tmp_path / "already_ingested.mp4"
     video_path.write_bytes(b"duplicate content")
-
-    # Mock the _conn context manager to return a cursor that finds an existing record
-    mock_cursor = MagicMock()
-    mock_cursor.fetchone.return_value = (existing_id,)
-    mock_conn = MagicMock()
-    mock_conn.cursor.return_value = mock_cursor
-    mock_db._conn.return_value.__enter__ = MagicMock(return_value=mock_conn)
-    mock_db._conn.return_value.__exit__ = MagicMock(return_value=False)
 
     result = ingestor.ingest_file(video_path)
 
@@ -549,3 +550,55 @@ def test_ingest_file_skips_duplicate(tmp_path):
     # Should NOT have tried to insert anything
     mock_db.insert_source_video.assert_not_called()
     mock_db.insert_asset.assert_not_called()
+
+
+def test_ingest_precut_clips_skips_duplicates(tmp_path):
+    """ingest_precut_clips skips clips that are already ingested (by hash)."""
+    from src.assets.ingest import AssetIngestor
+
+    mock_db = MagicMock()
+    mock_embed = MagicMock()
+
+    source_id = uuid.uuid4()
+    asset_id = uuid.uuid4()
+    mock_db.insert_source_video.return_value = source_id
+    mock_db.insert_asset.return_value = asset_id
+
+    content_emb = np.random.randn(1152).astype(np.float32)
+    content_emb /= np.linalg.norm(content_emb)
+    style_emb = np.random.randn(149).astype(np.float32)
+    style_emb /= np.linalg.norm(style_emb)
+    mock_embed.embed_video_representative.return_value = content_emb
+    mock_embed.compute_style_vector.return_value = style_emb
+
+    assets_dir = tmp_path / "assets"
+    ingestor = AssetIngestor(mock_db, mock_embed, assets_dir)
+
+    clips_dir = tmp_path / "precut"
+    clips_dir.mkdir()
+    (clips_dir / "new_clip.mp4").write_bytes(b"new content")
+    (clips_dir / "old_clip.mp4").write_bytes(b"already ingested")
+
+    # First clip: not found → ingest. Second clip: found → skip.
+    existing_source = SourceVideoRecord(file_path="/old.mp4", filename="old.mp4")
+    existing_source.id = uuid.uuid4()
+    mock_db.find_source_by_hash.side_effect = [None, existing_source]
+
+    with (
+        patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
+        patch("src.assets.ingest._split_and_reencode"),
+        patch.object(ingestor, "auto_tag", return_value=[]),
+    ):
+        mock_probe.return_value = {
+            "duration_seconds": 3.0,
+            "resolution_w": 1080,
+            "resolution_h": 1920,
+            "fps": 30.0,
+            "file_size_bytes": 500000,
+        }
+
+        result_ids = ingestor.ingest_precut_clips(clips_dir, tags=["broll"])
+
+    # Only 1 new asset (the other was skipped)
+    assert len(result_ids) == 1
+    assert mock_db.insert_source_video.call_count == 1
