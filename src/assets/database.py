@@ -177,6 +177,10 @@ class AssetDatabase:
             cur.execute("""
                 CREATE INDEX IF NOT EXISTS idx_source_video ON assets (source_video_id);
             """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_file_hash
+                ON source_videos ((metadata->>'file_hash'));
+            """)
         logger.info("Database migration complete")
 
     # -----------------------------------------------------------------------

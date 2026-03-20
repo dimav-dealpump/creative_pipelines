@@ -123,7 +123,7 @@ graph TD
   1. **Content search** — cosine similarity on SigLIP 1152d, with optional filters (scene_type, tags ANY match, min/max duration).
   2. **Style search** — cosine similarity on HSV 149d, with optional min_similarity threshold.
   3. **Two-stage search** — fetch top limit×3 by content cosine, then re-rank with blended score: `final = (1 - style_weight) × content_score + style_weight × style_score`. Query vectors are L2-normalized before dot-product re-ranking.
-- **Indexes:** IVFFlat with `vector_cosine_ops` — `idx_content_emb` (lists=20) and `idx_style_emb` (lists=10). Note: IVFFlat indexes become effective after sufficient rows (≥ lists × 10).
+- **Indexes:** IVFFlat with `vector_cosine_ops` — `idx_content_emb` (lists=20) and `idx_style_emb` (lists=10). Note: IVFFlat indexes become effective after sufficient rows (≥ lists × 10). Functional index `idx_file_hash` on `source_videos (metadata->>'file_hash')` for dedup lookups.
 - **Implementation notes:** Numpy arrays are passed directly to psycopg2 (no `.tolist()`) — `register_vector` provides native numpy→pgvector adapters. Row mappers return pgvector's numpy arrays as-is (no redundant copy). Query vectors in `search_two_stage` are L2-normalized before dot-product re-ranking.
 - **Dependencies:** psycopg2-binary, pgvector, PostgreSQL with pgvector extension.
 
@@ -138,6 +138,10 @@ graph TD
 - **Storage model:** Originals in `ASSETS_DIR/originals/{uuid}_{filename}.mp4`, scene clips in `ASSETS_DIR/scenes/{source_video_id}_scene_{index:03d}.mp4`. All scene clips re-encoded to 1080x1920, 30fps, libx264, aac. Videos without audio get a silent track injected during re-encoding.
 - **Auto-tagging:** Samples 3 frames, embeds each with SigLIP, computes cosine similarity against 15 predefined scene descriptions (product_closeup, lifestyle_outdoor, etc.), returns top-3 with avg similarity > 0.15. Description embeddings are cached after first computation.
 - **Dependencies:** PySceneDetect (ContentDetector), ffmpeg (subprocess), tqdm.
+- **Known limitations / future work:**
+  - **Double frame extraction:** `auto_tag` and `embed_video_representative` each extract 3 frames independently (6 ffmpeg calls per scene). Could be optimized by extracting once and passing frames to both. Requires adding `from_frames()` variants to `EmbeddingService`.
+  - **Scene boundary precision:** `_split_and_reencode` uses `-ss` before `-i` (input seeking, keyframe-based) for speed. For scenes where a cut falls mid-GOP, a few frames from the adjacent scene may leak. For frame-exact splits, use `-ss` after `-i` (slower, decode-based). Current approach is the standard fast path and the re-encode trims precisely with `-t`.
+  - **Shared ffprobe utility:** `_ffprobe_metadata` in ingest.py and `_probe_duration` in embeddings.py both call ffprobe with overlapping logic. Could be unified into a shared utility, but they serve different needs (ingest needs full metadata, embeddings only needs duration).
 
 ### pipeline
 
