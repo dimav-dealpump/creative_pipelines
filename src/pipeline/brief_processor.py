@@ -7,6 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from openai import OpenAI
+
+from src.config import settings
+
 SegmentType = Literal["hook", "body", "cta"]
 VALID_SEGMENT_TYPES = ("hook", "body", "cta")
 
@@ -76,3 +80,24 @@ class ProcessedBrief:
     @property
     def estimated_duration(self) -> float:
         return sum(s.target_duration for s in self.segments)
+
+
+class BriefProcessor:
+    """Transforms a CreativeBrief into a ProcessedBrief via LLM."""
+
+    def __init__(self, model: str | None = None) -> None:
+        self.model = model or settings.llm_model
+        self._client = OpenAI(api_key=settings.openai_api_key)
+
+    def _call_llm(self, messages: list[dict]) -> dict:
+        """Call LLM and return parsed JSON response."""
+        response = self._client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            response_format={"type": "json_object"},
+        )
+        content = response.choices[0].message.content
+        try:
+            return json.loads(content)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Failed to parse LLM response as JSON: {e}\nRaw: {content}")

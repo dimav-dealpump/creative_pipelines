@@ -2,10 +2,12 @@
 import json
 import logging
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from src.pipeline.brief_processor import (
+    BriefProcessor,
     CreativeBrief,
     PlatformSpecs,
     ProcessedBrief,
@@ -110,3 +112,51 @@ class TestProcessedBrief:
             style_config=StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None),
         )
         assert processed.estimated_duration == 30.0
+
+
+class TestCallLlm:
+    @patch("src.pipeline.brief_processor.OpenAI")
+    def test_call_llm_returns_parsed_json(self, mock_openai_cls):
+        mock_client = MagicMock()
+        mock_openai_cls.return_value = mock_client
+
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = '{"key": "value"}'
+        mock_client.chat.completions.create.return_value = mock_response
+
+        processor = BriefProcessor()
+        result = processor._call_llm([{"role": "user", "content": "test"}])
+
+        assert result == {"key": "value"}
+        mock_client.chat.completions.create.assert_called_once()
+
+    @patch("src.pipeline.brief_processor.OpenAI")
+    def test_call_llm_uses_configured_model(self, mock_openai_cls):
+        mock_client = MagicMock()
+        mock_openai_cls.return_value = mock_client
+
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = '{"ok": true}'
+        mock_client.chat.completions.create.return_value = mock_response
+
+        processor = BriefProcessor(model="gpt-4o")
+        processor._call_llm([{"role": "user", "content": "test"}])
+
+        call_kwargs = mock_client.chat.completions.create.call_args
+        assert call_kwargs.kwargs["model"] == "gpt-4o"
+
+    @patch("src.pipeline.brief_processor.OpenAI")
+    def test_call_llm_invalid_json_raises(self, mock_openai_cls):
+        mock_client = MagicMock()
+        mock_openai_cls.return_value = mock_client
+
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = "not json at all"
+        mock_client.chat.completions.create.return_value = mock_response
+
+        processor = BriefProcessor()
+        with pytest.raises(ValueError, match="Failed to parse LLM response as JSON"):
+            processor._call_llm([{"role": "user", "content": "test"}])
