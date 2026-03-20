@@ -184,6 +184,9 @@ def test_ingest_file_single_scene(tmp_path):
     video_path = tmp_path / "input.mp4"
     video_path.write_bytes(b"fake video content")
 
+    # Ensure duplicate check finds nothing
+    mock_db._conn.return_value.__enter__.return_value.cursor.return_value.fetchone.return_value = None
+
     with (
         patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
         patch("src.assets.ingest._detect_scenes") as mock_scenes,
@@ -240,6 +243,9 @@ def test_ingest_file_multi_scene(tmp_path):
 
     video_path = tmp_path / "multi.mp4"
     video_path.write_bytes(b"fake video content")
+
+    # Ensure duplicate check finds nothing
+    mock_db._conn.return_value.__enter__.return_value.cursor.return_value.fetchone.return_value = None
 
     with (
         patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
@@ -328,6 +334,9 @@ def test_reingest_source_cleans_up_old_scenes(tmp_path):
     originals_dir = assets_dir / "originals"
     original_file = originals_dir / f"{source_id}_old.mp4"
     original_file.write_bytes(b"fake video content")
+
+    # Ensure duplicate check finds nothing (reingest always re-creates)
+    mock_db._conn.return_value.__enter__.return_value.cursor.return_value.fetchone.return_value = None
 
     with (
         patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
@@ -481,3 +490,38 @@ def test_get_storage_stats(tmp_path):
     assert stats["scenes_size_gb"] == pytest.approx(1500 / (1024**3), abs=1e-9)
     assert stats["total_size_gb"] == pytest.approx(4500 / (1024**3), abs=1e-9)
     assert stats["avg_scenes_per_source"] == pytest.approx(1.5)
+
+
+def test_ingest_file_skips_duplicate(tmp_path):
+    """ingest_file returns skipped=True if filename already exists in source_videos."""
+    from src.assets.ingest import AssetIngestor
+
+    mock_db = MagicMock()
+    mock_embed = MagicMock()
+
+    existing_id = uuid.uuid4()
+
+    assets_dir = tmp_path / "assets"
+    ingestor = AssetIngestor(mock_db, mock_embed, assets_dir)
+
+    video_path = tmp_path / "already_ingested.mp4"
+    video_path.write_bytes(b"duplicate content")
+
+    # Mock the _conn context manager to return a cursor that finds an existing record
+    mock_cursor = MagicMock()
+    mock_cursor.fetchone.return_value = (existing_id,)
+    mock_conn = MagicMock()
+    mock_conn.cursor.return_value = mock_cursor
+    mock_db._conn.return_value.__enter__ = MagicMock(return_value=mock_conn)
+    mock_db._conn.return_value.__exit__ = MagicMock(return_value=False)
+
+    result = ingestor.ingest_file(video_path)
+
+    assert result.skipped is True
+    assert result.source_video_id == existing_id
+    assert result.asset_ids == []
+    assert result.scene_count == 0
+
+    # Should NOT have tried to insert anything
+    mock_db.insert_source_video.assert_not_called()
+    mock_db.insert_asset.assert_not_called()

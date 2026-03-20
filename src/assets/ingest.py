@@ -228,6 +228,21 @@ class AssetIngestor:
                 h.update(chunk)
         file_hash = h.hexdigest()[:16]
 
+        # Check for duplicate by filename
+        with self.db._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT id FROM source_videos WHERE filename = %s;",
+                (filename,),
+            )
+            existing = cur.fetchone()
+            if existing:
+                logger.info("Skipping already-ingested file: %s", filename)
+                return IngestResult(
+                    source_video_id=existing[0],
+                    skipped=True,
+                )
+
         # Step 2: Copy original (skip if already in originals/)
         if video_path.resolve().parent == self.originals_dir.resolve():
             original_dest = video_path
