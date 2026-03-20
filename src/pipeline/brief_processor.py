@@ -7,12 +7,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from openai import OpenAI
+from openai import APIError, OpenAI
 
 from src.config import settings
 
 SegmentType = Literal["hook", "body", "cta"]
 VALID_SEGMENT_TYPES = ("hook", "body", "cta")
+VALID_PLATFORMS = ("meta", "tiktok", "youtube_shorts")
+VALID_ANCHOR_MODES = ("first_clip", "reference_clip", "average")
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +31,23 @@ class CreativeBrief:
     style_consistency: float = 0.4
     style_anchor_mode: str = "first_clip"
     style_reference_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        if self.duration_target <= 0:
+            raise ValueError(f"duration_target must be positive, got {self.duration_target}")
+        if not 0.0 <= self.style_consistency <= 1.0:
+            raise ValueError(
+                f"style_consistency must be between 0.0 and 1.0, got {self.style_consistency}"
+            )
+        if self.platform not in VALID_PLATFORMS:
+            raise ValueError(
+                f"Unknown platform '{self.platform}'. Valid: {list(VALID_PLATFORMS)}"
+            )
+        if self.style_anchor_mode not in VALID_ANCHOR_MODES:
+            raise ValueError(
+                f"Unknown style_anchor_mode '{self.style_anchor_mode}'. "
+                f"Valid: {list(VALID_ANCHOR_MODES)}"
+            )
 
 
 @dataclass
@@ -85,23 +104,6 @@ class ProcessedBrief:
 class BriefProcessor:
     """Transforms a CreativeBrief into a ProcessedBrief via LLM."""
 
-    def __init__(self, model: str | None = None) -> None:
-        self.model = model or settings.llm_model
-        self._client = OpenAI(api_key=settings.openai_api_key)
-
-    def _call_llm(self, messages: list[dict]) -> dict:
-        """Call LLM and return parsed JSON response."""
-        response = self._client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            response_format={"type": "json_object"},
-        )
-        content = response.choices[0].message.content
-        try:
-            return json.loads(content)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Failed to parse LLM response as JSON: {e}\nRaw: {content}")
-
     SYSTEM_PROMPT = """You are a creative ad scriptwriter. Given a creative brief, produce a voiceover script broken into timed segments.
 
 Output ONLY valid JSON matching this exact schema:
@@ -125,6 +127,36 @@ Rules:
 - visual_search_queries: 2-3 per segment. These must be CONCRETE visual descriptions suitable for image search (e.g. "close-up of hands typing on laptop keyboard", "wide aerial shot of city at sunset"). NOT abstract concepts.
 - visual_style_hint: derive from the creative direction for each segment"""
 
+    def __init__(self, model: str | None = None) -> None:
+        self.model = model or settings.llm_model
+        self._client: OpenAI | None = None
+
+    def _get_client(self) -> OpenAI:
+        """Lazy-initialize the OpenAI client on first use."""
+        if self._client is None:
+            self._client = OpenAI(api_key=settings.openai_api_key)
+        return self._client
+
+    def _call_llm(self, messages: list[dict]) -> dict:
+        """Call LLM and return parsed JSON response."""
+        try:
+            response = self._get_client().chat.completions.create(
+                model=self.model,
+                messages=messages,
+                response_format={"type": "json_object"},
+            )
+        except APIError as e:
+            raise RuntimeError(f"OpenAI API error: {e}") from e
+
+        if not response.choices:
+            raise ValueError("LLM returned empty choices list (possibly content filtered)")
+
+        content = response.choices[0].message.content
+        try:
+            return json.loads(content)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Failed to parse LLM response as JSON: {e}\nRaw: {content}")
+
     def process(self, brief: CreativeBrief) -> ProcessedBrief:
         """Transform a creative brief into a processed brief with timed segments."""
         user_msg = (
@@ -140,10 +172,10 @@ Rules:
             {"role": "user", "content": user_msg},
         ]
         raw = self._call_llm(messages)
-        segments = self._parse_response(raw, brief.duration_target)
+        full_script, segments = self._parse_response(raw, brief.duration_target)
 
         return ProcessedBrief(
-            full_script=raw["full_script"],
+            full_script=full_script,
             segments=segments,
             platform_specs=PlatformSpecs.for_platform(brief.platform),
             style_config=StyleConfig(
@@ -153,11 +185,14 @@ Rules:
             ),
         )
 
-    def _parse_response(self, data: dict, duration_target: int) -> list[ScriptSegment]:
-        """Validate and parse LLM response into ScriptSegments."""
+    def _parse_response(
+        self, data: dict, duration_target: int
+    ) -> tuple[str, list[ScriptSegment]]:
+        """Validate and parse LLM response into full_script + ScriptSegments."""
         if "full_script" not in data or "segments" not in data:
             raise ValueError(
-                f"Missing required field: need 'full_script' and 'segments', got: {list(data.keys())}"
+                f"Missing required field: need 'full_script' and 'segments', "
+                f"got: {list(data.keys())}"
             )
 
         segments = []
@@ -176,7 +211,9 @@ Rules:
                     "Each segment needs at least one visual description."
                 )
             if not 2 <= len(queries) <= 3:
-                logger.warning("Segment %d has %d visual_search_queries (expected 2-3)", i, len(queries))
+                logger.warning(
+                    "Segment %d has %d visual_search_queries (expected 2-3)", i, len(queries)
+                )
 
             for field in ("segment_text", "target_duration"):
                 if field not in seg:
@@ -184,19 +221,23 @@ Rules:
                         f"Missing required field '{field}' in segment {i}: {list(seg.keys())}"
                     )
 
+            style_hint = seg.get("visual_style_hint", "")
+            if not style_hint:
+                logger.warning("Segment %d is missing visual_style_hint", i)
+
             segments.append(ScriptSegment(
                 segment_text=seg["segment_text"],
                 segment_type=seg_type,
                 target_duration=float(seg["target_duration"]),
                 visual_search_queries=queries,
-                visual_style_hint=seg.get("visual_style_hint", ""),
+                visual_style_hint=style_hint,
             ))
 
         total = sum(s.target_duration for s in segments)
-        if abs(total - duration_target) / duration_target > 0.1:
+        if duration_target > 0 and abs(total - duration_target) / duration_target > 0.1:
             logger.warning(
                 "Segment durations sum to %.1fs, target was %ds (%.0f%% drift)",
                 total, duration_target, abs(total - duration_target) / duration_target * 100,
             )
 
-        return segments
+        return data["full_script"], segments

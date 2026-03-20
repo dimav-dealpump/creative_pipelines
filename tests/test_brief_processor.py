@@ -43,6 +43,50 @@ class TestPlatformSpecs:
             PlatformSpecs.for_platform("snapchat")
 
 
+class TestCreativeBriefValidation:
+    def test_negative_duration_raises(self):
+        with pytest.raises(ValueError, match="duration_target must be positive"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                creative_direction="d", duration_target=-1,
+            )
+
+    def test_zero_duration_raises(self):
+        with pytest.raises(ValueError, match="duration_target must be positive"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                creative_direction="d", duration_target=0,
+            )
+
+    def test_style_consistency_too_low(self):
+        with pytest.raises(ValueError, match="style_consistency"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                creative_direction="d", style_consistency=-0.1,
+            )
+
+    def test_style_consistency_too_high(self):
+        with pytest.raises(ValueError, match="style_consistency"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                creative_direction="d", style_consistency=1.5,
+            )
+
+    def test_invalid_platform_raises(self):
+        with pytest.raises(ValueError, match="Unknown platform"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                creative_direction="d", platform="snapchat",
+            )
+
+    def test_invalid_anchor_mode_raises(self):
+        with pytest.raises(ValueError, match="style_anchor_mode"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                creative_direction="d", style_anchor_mode="banana",
+            )
+
+
 class TestStyleConfig:
     def test_style_config_from_brief(self):
         brief = CreativeBrief(
@@ -114,36 +158,30 @@ class TestProcessedBrief:
         assert processed.estimated_duration == 30.0
 
 
+def _mock_openai(mock_openai_cls, response_dict):
+    """Set up mock OpenAI client returning the given response dict."""
+    mock_client = MagicMock()
+    mock_openai_cls.return_value = mock_client
+    mock_response = MagicMock()
+    mock_response.choices = [MagicMock()]
+    mock_response.choices[0].message.content = json.dumps(response_dict)
+    mock_client.chat.completions.create.return_value = mock_response
+    return mock_client
+
+
 class TestCallLlm:
     @patch("src.pipeline.brief_processor.OpenAI")
     def test_call_llm_returns_parsed_json(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = '{"key": "value"}'
-        mock_client.chat.completions.create.return_value = mock_response
-
+        _mock_openai(mock_openai_cls, {"key": "value"})
         processor = BriefProcessor()
         result = processor._call_llm([{"role": "user", "content": "test"}])
-
         assert result == {"key": "value"}
-        mock_client.chat.completions.create.assert_called_once()
 
     @patch("src.pipeline.brief_processor.OpenAI")
     def test_call_llm_uses_configured_model(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = '{"ok": true}'
-        mock_client.chat.completions.create.return_value = mock_response
-
+        mock_client = _mock_openai(mock_openai_cls, {"ok": True})
         processor = BriefProcessor(model="gpt-4o")
         processor._call_llm([{"role": "user", "content": "test"}])
-
         call_kwargs = mock_client.chat.completions.create.call_args
         assert call_kwargs.kwargs["model"] == "gpt-4o"
 
@@ -151,7 +189,6 @@ class TestCallLlm:
     def test_call_llm_invalid_json_raises(self, mock_openai_cls):
         mock_client = MagicMock()
         mock_openai_cls.return_value = mock_client
-
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
         mock_response.choices[0].message.content = "not json at all"
@@ -160,6 +197,41 @@ class TestCallLlm:
         processor = BriefProcessor()
         with pytest.raises(ValueError, match="Failed to parse LLM response as JSON"):
             processor._call_llm([{"role": "user", "content": "test"}])
+
+    @patch("src.pipeline.brief_processor.OpenAI")
+    def test_call_llm_empty_choices_raises(self, mock_openai_cls):
+        mock_client = MagicMock()
+        mock_openai_cls.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.choices = []
+        mock_client.chat.completions.create.return_value = mock_response
+
+        processor = BriefProcessor()
+        with pytest.raises(ValueError, match="empty choices"):
+            processor._call_llm([{"role": "user", "content": "test"}])
+
+    @patch("src.pipeline.brief_processor.OpenAI")
+    def test_call_llm_api_error_wrapped(self, mock_openai_cls):
+        from openai import APIError
+
+        mock_client = MagicMock()
+        mock_openai_cls.return_value = mock_client
+        mock_client.chat.completions.create.side_effect = APIError(
+            message="rate limit", request=MagicMock(), body=None,
+        )
+
+        processor = BriefProcessor()
+        with pytest.raises(RuntimeError, match="OpenAI API error"):
+            processor._call_llm([{"role": "user", "content": "test"}])
+
+    @patch("src.pipeline.brief_processor.OpenAI")
+    def test_lazy_client_init(self, mock_openai_cls):
+        """Client is not created until first _call_llm / _get_client call."""
+        processor = BriefProcessor()
+        mock_openai_cls.assert_not_called()
+        _mock_openai(mock_openai_cls, {"ok": True})
+        processor._call_llm([{"role": "user", "content": "test"}])
+        mock_openai_cls.assert_called_once()
 
 
 MOCK_LLM_RESPONSE = {
@@ -214,13 +286,7 @@ def _make_brief(**overrides) -> CreativeBrief:
 class TestProcess:
     @patch("src.pipeline.brief_processor.OpenAI")
     def test_happy_path(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps(MOCK_LLM_RESPONSE)
-        mock_client.chat.completions.create.return_value = mock_response
-
+        _mock_openai(mock_openai_cls, MOCK_LLM_RESPONSE)
         processor = BriefProcessor()
         result = processor.process(_make_brief())
 
@@ -230,13 +296,7 @@ class TestProcess:
 
     @patch("src.pipeline.brief_processor.OpenAI")
     def test_segment_types_present(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps(MOCK_LLM_RESPONSE)
-        mock_client.chat.completions.create.return_value = mock_response
-
+        _mock_openai(mock_openai_cls, MOCK_LLM_RESPONSE)
         processor = BriefProcessor()
         result = processor.process(_make_brief())
 
@@ -247,13 +307,7 @@ class TestProcess:
 
     @patch("src.pipeline.brief_processor.OpenAI")
     def test_visual_search_queries_nonempty(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps(MOCK_LLM_RESPONSE)
-        mock_client.chat.completions.create.return_value = mock_response
-
+        _mock_openai(mock_openai_cls, MOCK_LLM_RESPONSE)
         processor = BriefProcessor()
         result = processor.process(_make_brief())
 
@@ -262,13 +316,7 @@ class TestProcess:
 
     @patch("src.pipeline.brief_processor.OpenAI")
     def test_style_config_propagation(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps(MOCK_LLM_RESPONSE)
-        mock_client.chat.completions.create.return_value = mock_response
-
+        _mock_openai(mock_openai_cls, MOCK_LLM_RESPONSE)
         ref = Path("/ref/style.mp4")
         brief = _make_brief(
             style_consistency=0.8,
@@ -283,24 +331,14 @@ class TestProcess:
         assert result.style_config.reference_path == ref
 
     @patch("src.pipeline.brief_processor.OpenAI")
-    def test_platform_specs_meta(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps(MOCK_LLM_RESPONSE)
-        mock_client.chat.completions.create.return_value = mock_response
-
+    def test_platform_specs_tiktok(self, mock_openai_cls):
+        _mock_openai(mock_openai_cls, MOCK_LLM_RESPONSE)
         processor = BriefProcessor()
         result = processor.process(_make_brief(platform="tiktok"))
-
         assert result.platform_specs.safe_zone_pct == 0.85
 
     @patch("src.pipeline.brief_processor.OpenAI")
     def test_invalid_segment_type_raises(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-
         bad_response = {
             "full_script": "test",
             "segments": [{
@@ -311,20 +349,13 @@ class TestProcess:
                 "visual_style_hint": "test",
             }],
         }
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps(bad_response)
-        mock_client.chat.completions.create.return_value = mock_response
-
+        _mock_openai(mock_openai_cls, bad_response)
         processor = BriefProcessor()
         with pytest.raises(ValueError, match="Invalid segment_type"):
             processor.process(_make_brief())
 
     @patch("src.pipeline.brief_processor.OpenAI")
     def test_empty_queries_raises(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-
         bad_response = {
             "full_script": "test",
             "segments": [{
@@ -335,35 +366,20 @@ class TestProcess:
                 "visual_style_hint": "test",
             }],
         }
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps(bad_response)
-        mock_client.chat.completions.create.return_value = mock_response
-
+        _mock_openai(mock_openai_cls, bad_response)
         processor = BriefProcessor()
         with pytest.raises(ValueError, match="visual_search_queries"):
             processor.process(_make_brief())
 
     @patch("src.pipeline.brief_processor.OpenAI")
     def test_missing_fields_raises(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-
-        bad_response = {"full_script": "test"}  # missing segments
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps(bad_response)
-        mock_client.chat.completions.create.return_value = mock_response
-
+        _mock_openai(mock_openai_cls, {"full_script": "test"})
         processor = BriefProcessor()
         with pytest.raises(ValueError, match="Missing required field"):
             processor.process(_make_brief())
 
     @patch("src.pipeline.brief_processor.OpenAI")
     def test_duration_drift_warns(self, mock_openai_cls, caplog):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-
         drifted = {
             "full_script": "test",
             "segments": [
@@ -383,14 +399,29 @@ class TestProcess:
                 },
             ],
         }
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps(drifted)
-        mock_client.chat.completions.create.return_value = mock_response
-
+        _mock_openai(mock_openai_cls, drifted)
         processor = BriefProcessor()
         with caplog.at_level(logging.WARNING):
             result = processor.process(_make_brief(duration_target=30))
 
         assert "duration" in caplog.text.lower()
         assert result.estimated_duration == 40.0
+
+    @patch("src.pipeline.brief_processor.OpenAI")
+    def test_missing_style_hint_warns(self, mock_openai_cls, caplog):
+        response = {
+            "full_script": "test",
+            "segments": [{
+                "segment_text": "test",
+                "segment_type": "hook",
+                "target_duration": 30.0,
+                "visual_search_queries": ["close-up shot", "wide angle"],
+            }],
+        }
+        _mock_openai(mock_openai_cls, response)
+        processor = BriefProcessor()
+        with caplog.at_level(logging.WARNING):
+            result = processor.process(_make_brief())
+
+        assert "visual_style_hint" in caplog.text
+        assert result.segments[0].visual_style_hint == ""
