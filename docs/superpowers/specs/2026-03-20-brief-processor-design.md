@@ -21,10 +21,13 @@ class CreativeBrief:
     cta_text: str                           # "call to action"
     creative_direction: str                 # "mood/style notes, e.g. energetic, dark, minimal"
     platform: str = "meta"                  # "meta", "tiktok", "youtube_shorts"
-    duration_target: int = 30               # seconds
-    style_consistency: float = 0.4          # 0.0 = ignore style, 1.0 = style-only matching
+    duration_target: int = 30               # seconds, must be > 0
+    style_consistency: float = 0.4          # 0.0 = ignore style, 1.0 = style-only matching (validated 0-1)
     style_anchor_mode: str = "first_clip"   # "first_clip", "reference_clip", "average"
     style_reference_path: Path | None = None  # used when style_anchor_mode = "reference_clip"
+
+    # __post_init__ validates: duration_target > 0, 0 <= style_consistency <= 1,
+    # platform in (meta, tiktok, youtube_shorts), style_anchor_mode in valid set
 ```
 
 ### ScriptSegment
@@ -98,16 +101,27 @@ class ProcessedBrief:
 ```python
 class BriefProcessor:
     def __init__(self, model: str | None = None):
-        """Uses settings.llm_model as default. Override with model param."""
+        """Uses settings.llm_model as default. Override with model param.
+        OpenAI client is lazy-initialized on first _call_llm invocation."""
 
     def process(self, brief: CreativeBrief) -> ProcessedBrief:
         """Transform a creative brief into a processed brief with timed segments."""
 
+    def _get_client(self) -> OpenAI:
+        """Lazy-initialize OpenAI client on first use. Avoids constructor
+        failure when openai_api_key is empty (e.g. in test setup)."""
+
     def _call_llm(self, messages: list[dict]) -> dict:
         """Thin wrapper around openai.OpenAI().chat.completions.create().
         Returns parsed JSON dict. Uses settings.openai_api_key.
+        Wraps openai.APIError in RuntimeError with context.
+        Guards against empty choices list (content filtering).
         Relies on SDK default retries and timeout.
         Swap provider by changing model + base_url in the future."""
+
+    def _parse_response(self, data: dict, duration_target: int) -> tuple[str, list[ScriptSegment]]:
+        """Validate and parse LLM response. Returns (full_script, segments) tuple
+        to co-locate validation with access."""
 ```
 
 ### LLM System Prompt Strategy
@@ -143,9 +157,10 @@ Uses `response_format={"type": "json_object"}` for reliable JSON output.
 
 After parsing the LLM JSON response:
 - Validate `segment_type` is one of "hook", "body", "cta"
-- Validate `visual_search_queries` has 1-5 items per segment (warn outside 2-3, error if empty)
-- Warn if segment durations sum differs from `duration_target` by more than 10%
-- Raise `ValueError` with context if required fields are missing
+- Validate `visual_search_queries` is non-empty per segment (warn outside 2-3 range)
+- Warn if `visual_style_hint` is missing
+- Warn if segment durations sum differs from `duration_target` by more than 10% (guarded against division by zero)
+- Raise `ValueError` with context if required fields (`full_script`, `segments`, `segment_text`, `target_duration`) are missing
 
 ## Config Changes
 
@@ -185,14 +200,30 @@ CreativeBrief → BriefProcessor → ProcessedBrief
 
 ## Testing
 
-All tests in `tests/test_brief_processor.py`. Mock `openai.OpenAI` client.
+All tests in `tests/test_brief_processor.py`. Mock `openai.OpenAI` client. 29 tests total.
 
-1. **Happy path**: mock LLM returns valid JSON → verify ProcessedBrief has correct segments,
-   full_script, estimated_duration
-2. **Segment coverage**: all segment_types present (hook, body, cta)
-3. **Duration**: segment durations sum to approximately duration_target
-4. **visual_search_queries**: non-empty list per segment, 2-3 items each
-5. **style_config propagation**: CreativeBrief.style_consistency → StyleConfig.consistency, etc.
-6. **platform_specs**: "meta"/"tiktok"/"youtube_shorts" resolve to correct presets
-7. **Unknown platform**: raises ValueError
-8. **Malformed LLM response**: missing fields → raises clean error with context
+**CreativeBrief validation:**
+1. Negative/zero duration_target raises ValueError
+2. style_consistency outside 0-1 raises ValueError
+3. Invalid platform raises ValueError
+4. Invalid style_anchor_mode raises ValueError
+
+**_call_llm:**
+5. Returns parsed JSON dict
+6. Uses configured model override
+7. Invalid JSON raises ValueError
+8. Empty choices list raises ValueError
+9. APIError wrapped in RuntimeError
+10. Lazy client initialization (not created until first call)
+
+**process() integration (mocked OpenAI):**
+11. Happy path: correct full_script, segments, duration
+12. Segment type coverage (hook/body/cta present)
+13. visual_search_queries non-empty per segment
+14. style_config propagation from brief
+15. platform_specs resolved correctly
+16. Invalid segment_type raises ValueError
+17. Empty queries raises ValueError
+18. Missing fields raises ValueError
+19. Duration drift warns
+20. Missing visual_style_hint warns
