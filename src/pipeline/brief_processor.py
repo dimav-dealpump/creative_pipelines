@@ -175,7 +175,7 @@ Rules:
                     f"Segment {i} has empty visual_search_queries. "
                     "Each segment needs at least one visual description."
                 )
-            if len(queries) > 5:
+            if not 2 <= len(queries) <= 3:
                 logger.warning("Segment %d has %d visual_search_queries (expected 2-3)", i, len(queries))
 
             for field in ("segment_text", "target_duration"):
