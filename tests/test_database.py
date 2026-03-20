@@ -203,6 +203,39 @@ def test_get_source_video_not_found(db):
     assert result is None
 
 
+@requires_db
+def test_find_source_by_hash(db):
+    """find_source_by_hash returns the source video matching the hash."""
+    rec = SourceVideoRecord(
+        file_path="/videos/hashed.mp4",
+        filename="hashed.mp4",
+        metadata={"file_hash": "abc123"},
+    )
+    vid_id = db.insert_source_video(rec)
+
+    found = db.find_source_by_hash("abc123")
+    assert found is not None
+    assert found.id == vid_id
+
+    # Non-existent hash returns None
+    assert db.find_source_by_hash("nonexistent") is None
+
+
+@requires_db
+def test_update_scene_count(db):
+    """update_scene_count sets the scene_count on a source video."""
+    rec = SourceVideoRecord(
+        file_path="/videos/scene_count.mp4",
+        filename="scene_count.mp4",
+    )
+    vid_id = db.insert_source_video(rec)
+
+    db.update_scene_count(vid_id, 5)
+
+    updated = db.get_source_video(vid_id)
+    assert updated.scene_count == 5
+
+
 # ---------------------------------------------------------------------------
 # Asset CRUD
 # ---------------------------------------------------------------------------

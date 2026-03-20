@@ -269,6 +269,27 @@ class AssetDatabase:
             row = cur.fetchone()
             return self._row_to_source_video(row) if row else None
 
+    def find_source_by_hash(self, file_hash: str) -> SourceVideoRecord | None:
+        """Find a source video by file_hash stored in metadata. Returns None if not found."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._SOURCE_VIDEO_COLS} FROM source_videos "
+                "WHERE metadata->>'file_hash' = %s;",
+                (file_hash,),
+            )
+            row = cur.fetchone()
+            return self._row_to_source_video(row) if row else None
+
+    def update_scene_count(self, video_id: uuid.UUID, scene_count: int) -> None:
+        """Update the scene_count on a source video."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE source_videos SET scene_count = %s WHERE id = %s;",
+                (scene_count, video_id),
+            )
+
     def delete_source_video(self, video_id: uuid.UUID, cascade: bool = False) -> None:
         """Delete a source video. If cascade, delete linked asset rows and clip files."""
         with self._conn() as conn:
