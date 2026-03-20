@@ -97,17 +97,35 @@ def _detect_scenes(video_path: Path, threshold: float = 27.0) -> list[tuple[floa
     from scenedetect.detectors import ContentDetector
 
     video = open_video(str(video_path))
-    scene_manager = SceneManager()
-    scene_manager.add_detector(ContentDetector(threshold=threshold))
-    scene_manager.detect_scenes(video)
-    scene_list = scene_manager.get_scene_list()
+    try:
+        scene_manager = SceneManager()
+        scene_manager.add_detector(ContentDetector(threshold=threshold))
+        scene_manager.detect_scenes(video)
+        scene_list = scene_manager.get_scene_list()
 
-    if not scene_list:
-        # No cuts detected — whole video is one scene
-        duration = video.duration.get_seconds()
-        return [(0.0, duration)]
+        if not scene_list:
+            duration = video.duration.get_seconds()
+            return [(0.0, duration)]
 
-    return [(s[0].get_seconds(), s[1].get_seconds()) for s in scene_list]
+        return [(s[0].get_seconds(), s[1].get_seconds()) for s in scene_list]
+    finally:
+        if hasattr(video, 'release'):
+            video.release()
+
+
+def _has_audio_stream(path: Path) -> bool:
+    """Check if a video file has an audio stream via ffprobe."""
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "quiet",
+            "-select_streams", "a",
+            "-show_entries", "stream=codec_type",
+            "-of", "csv=p=0",
+            str(path),
+        ],
+        capture_output=True, text=True,
+    )
+    return bool(result.stdout.strip())
 
 
 def _split_and_reencode(
@@ -119,24 +137,38 @@ def _split_and_reencode(
     """Split a segment from input and re-encode to uniform format.
 
     Output: 1080x1920 (vertical), 30fps, libx264, aac.
+    Videos without audio get a silent audio track injected.
     """
     duration = end_sec - start_sec
-    result = subprocess.run(
-        [
-            "ffmpeg", "-y",
-            "-ss", f"{start_sec:.3f}",
-            "-i", str(input_path),
-            "-t", f"{duration:.3f}",
-            "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2",
-            "-r", "30",
-            "-c:v", "libx264", "-preset", "medium", "-crf", "23",
-            "-c:a", "aac", "-b:a", "128k",
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
-            str(output_path),
-        ],
-        capture_output=True, text=True,
-    )
+    has_audio = _has_audio_stream(input_path)
+
+    cmd = [
+        "ffmpeg", "-y",
+        "-ss", f"{start_sec:.3f}",
+        "-i", str(input_path),
+    ]
+
+    # Inject silent audio if input has none
+    if not has_audio:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]
+
+    cmd += [
+        "-t", f"{duration:.3f}",
+        "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,"
+               "pad=1080:1920:(ow-iw)/2:(oh-ih)/2",
+        "-r", "30",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+        "-c:a", "aac", "-b:a", "128k",
+        "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
+    ]
+
+    if not has_audio:
+        cmd += ["-shortest"]
+
+    cmd.append(str(output_path))
+
+    result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg re-encode failed: {result.stderr}")
 

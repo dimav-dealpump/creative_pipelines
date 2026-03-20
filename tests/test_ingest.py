@@ -491,6 +491,31 @@ def test_get_storage_stats(tmp_path):
     assert stats["avg_scenes_per_source"] == pytest.approx(1.5)
 
 
+@requires_ffmpeg
+def test_split_and_reencode_no_audio(tmp_path):
+    """_split_and_reencode handles videos without an audio stream."""
+    from src.assets.ingest import _split_and_reencode
+
+    # Create a video WITHOUT audio
+    source = tmp_path / "silent.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi",
+            "-i", "color=c=red:s=320x240:d=2:r=30",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-an",  # no audio
+            str(source),
+        ],
+        capture_output=True, text=True, check=True,
+    )
+
+    output = tmp_path / "scene_no_audio.mp4"
+    _split_and_reencode(source, output, start_sec=0.0, end_sec=1.5)
+
+    assert output.exists()
+    assert output.stat().st_size > 0
+
+
 def test_ingest_file_skips_duplicate(tmp_path):
     """ingest_file returns skipped=True if filename already exists in source_videos."""
     from src.assets.ingest import AssetIngestor
