@@ -167,6 +167,16 @@ class AssetIngestor:
         self.scenes_dir = self.assets_dir / "scenes"
         self.originals_dir.mkdir(parents=True, exist_ok=True)
         self.scenes_dir.mkdir(parents=True, exist_ok=True)
+        self._desc_embeddings: dict[str, np.ndarray] | None = None
+
+    def _get_desc_embeddings(self) -> dict[str, np.ndarray]:
+        """Lazily compute and cache description embeddings for auto-tagging."""
+        if self._desc_embeddings is None:
+            self._desc_embeddings = {
+                desc: self.embedding_service.embed_text(desc)
+                for desc in AUTO_TAG_DESCRIPTIONS
+            }
+        return self._desc_embeddings
 
     def auto_tag(self, video_path: Path) -> list[str]:
         """Auto-tag a video by matching frames against predefined scene descriptions.
@@ -181,11 +191,8 @@ class AssetIngestor:
         # Embed each frame
         frame_embeddings = [self.embedding_service.embed_image(f) for f in frames]
 
-        # Embed each description
-        desc_embeddings = {
-            desc: self.embedding_service.embed_text(desc)
-            for desc in AUTO_TAG_DESCRIPTIONS
-        }
+        # Use cached description embeddings
+        desc_embeddings = self._get_desc_embeddings()
 
         # Compute average similarity per description across frames
         scores: dict[str, float] = {}
@@ -352,8 +359,7 @@ class AssetIngestor:
                 f"Original file not found: {original_path}"
             )
 
-        # Preserve metadata from the old source before deleting
-        old_metadata = source.metadata or {}
+        # Preserve metadata from the old assets before deleting
         old_scene_type = None
         old_tags: list[str] = []
         old_source_field: str | None = None
@@ -468,14 +474,14 @@ class AssetIngestor:
         Returns dict with: originals_count, originals_size_gb, scenes_count,
         scenes_size_gb, total_size_gb, avg_scenes_per_source.
         """
-        originals = list(self.originals_dir.iterdir())
-        scenes = list(self.scenes_dir.iterdir())
+        originals_files = [f for f in self.originals_dir.iterdir() if f.is_file()]
+        scenes_files = [f for f in self.scenes_dir.iterdir() if f.is_file()]
 
-        originals_size = sum(f.stat().st_size for f in originals if f.is_file())
-        scenes_size = sum(f.stat().st_size for f in scenes if f.is_file())
+        originals_size = sum(f.stat().st_size for f in originals_files)
+        scenes_size = sum(f.stat().st_size for f in scenes_files)
 
-        originals_count = len([f for f in originals if f.is_file()])
-        scenes_count = len([f for f in scenes if f.is_file()])
+        originals_count = len(originals_files)
+        scenes_count = len(scenes_files)
 
         return {
             "originals_count": originals_count,

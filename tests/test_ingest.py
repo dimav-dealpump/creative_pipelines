@@ -128,7 +128,6 @@ def test_auto_tag_returns_top_tags():
 
     # Mock extract_frames to return 3 dummy frames
     dummy_frame = MagicMock()
-    num_descriptions = len(AUTO_TAG_DESCRIPTIONS)
 
     # Mock embed_image: return a vector that's similar to first 3 descriptions
     frame_vec = np.zeros(1152, dtype=np.float32)
@@ -190,7 +189,7 @@ def test_ingest_file_single_scene(tmp_path):
     with (
         patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
         patch("src.assets.ingest._detect_scenes") as mock_scenes,
-        patch("src.assets.ingest._split_and_reencode") as mock_split,
+        patch("src.assets.ingest._split_and_reencode"),
         patch.object(ingestor, "auto_tag", return_value=["urban", "lifestyle_outdoor"]),
     ):
         mock_probe.return_value = {
