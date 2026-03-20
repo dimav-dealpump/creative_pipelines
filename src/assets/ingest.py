@@ -363,6 +363,114 @@ class AssetIngestor:
             scene_threshold=scene_threshold,
         )
 
+    def ingest_precut_clips(
+        self,
+        dir_path: Path,
+        source: str | None = None,
+        tags: list[str] | None = None,
+    ) -> list[uuid.UUID]:
+        """Ingest pre-cut clips — each file becomes one asset, no scene detection.
+
+        Copies original to originals/, re-encodes to scenes/ in uniform format,
+        embeds, and stores. Faster path for pre-cut stock footage.
+        """
+        dir_path = Path(dir_path)
+        if not dir_path.is_dir():
+            raise ValueError(f"Not a directory: {dir_path}")
+
+        clip_files = sorted(
+            f for f in dir_path.iterdir()
+            if f.suffix.lower() in VIDEO_EXTENSIONS
+        )
+
+        asset_ids: list[uuid.UUID] = []
+        for clip_path in clip_files:
+            # Copy original
+            original_id = uuid.uuid4()
+            original_dest = self.originals_dir / f"{original_id}_{clip_path.name}"
+            shutil.copy2(clip_path, original_dest)
+
+            # Extract metadata
+            meta = _ffprobe_metadata(clip_path)
+
+            # Insert source_video (each clip is its own source)
+            source_record = SourceVideoRecord(
+                file_path=str(original_dest),
+                filename=clip_path.name,
+                duration_seconds=meta["duration_seconds"],
+                resolution_w=meta["resolution_w"],
+                resolution_h=meta["resolution_h"],
+                fps=meta["fps"],
+                file_size_bytes=meta["file_size_bytes"],
+                scene_count=1,
+                metadata={"original_path": str(clip_path), "precut": True},
+            )
+            source_video_id = self.db.insert_source_video(source_record)
+
+            # Re-encode to uniform format
+            scene_filename = f"{source_video_id}_scene_000.mp4"
+            scene_path = self.scenes_dir / scene_filename
+            _split_and_reencode(clip_path, scene_path, 0.0, meta["duration_seconds"])
+
+            # Get scene metadata
+            scene_meta = _ffprobe_metadata(scene_path)
+
+            # Embed
+            content_embedding = self.embedding_service.embed_video_representative(scene_path)
+            style_embedding = self.embedding_service.compute_style_vector(scene_path)
+
+            # Auto-tag
+            auto_tags = self.auto_tag(scene_path)
+            all_tags = list(set((tags or []) + auto_tags))
+
+            # Insert asset
+            asset_record = AssetRecord(
+                file_path=str(scene_path),
+                filename=scene_filename,
+                source_video_id=source_video_id,
+                scene_index=0,
+                start_sec=0.0,
+                end_sec=meta["duration_seconds"],
+                duration_seconds=scene_meta["duration_seconds"],
+                resolution_w=scene_meta["resolution_w"],
+                resolution_h=scene_meta["resolution_h"],
+                fps=scene_meta["fps"],
+                file_size_bytes=scene_meta["file_size_bytes"],
+                content_embedding=content_embedding,
+                style_embedding=style_embedding,
+                tags=all_tags,
+                source=source,
+            )
+            asset_id = self.db.insert_asset(asset_record)
+            asset_ids.append(asset_id)
+            logger.info("Ingested precut clip %s → asset %s", clip_path.name, asset_id)
+
+        return asset_ids
+
+    def get_storage_stats(self) -> dict:
+        """Return storage statistics for originals and scenes directories.
+
+        Returns dict with: originals_count, originals_size_gb, scenes_count,
+        scenes_size_gb, total_size_gb, avg_scenes_per_source.
+        """
+        originals = list(self.originals_dir.iterdir())
+        scenes = list(self.scenes_dir.iterdir())
+
+        originals_size = sum(f.stat().st_size for f in originals if f.is_file())
+        scenes_size = sum(f.stat().st_size for f in scenes if f.is_file())
+
+        originals_count = len([f for f in originals if f.is_file()])
+        scenes_count = len([f for f in scenes if f.is_file()])
+
+        return {
+            "originals_count": originals_count,
+            "originals_size_gb": originals_size / (1024**3),
+            "scenes_count": scenes_count,
+            "scenes_size_gb": scenes_size / (1024**3),
+            "total_size_gb": (originals_size + scenes_size) / (1024**3),
+            "avg_scenes_per_source": scenes_count / max(originals_count, 1),
+        }
+
     def ingest_directory(
         self,
         dir_path: Path,

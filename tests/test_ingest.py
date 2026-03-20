@@ -399,3 +399,85 @@ def test_ingest_directory_finds_videos(tmp_path):
         results = ingestor.ingest_directory(video_dir, recursive=False)
 
     assert len(results) == 2
+
+
+def test_ingest_precut_clips_skips_scene_detection(tmp_path):
+    """ingest_precut_clips treats each file as one asset, no scene detection."""
+    from src.assets.ingest import AssetIngestor
+
+    mock_db = MagicMock()
+    mock_embed = MagicMock()
+
+    source_id = uuid.uuid4()
+    asset_id = uuid.uuid4()
+    mock_db.insert_source_video.return_value = source_id
+    mock_db.insert_asset.return_value = asset_id
+
+    content_emb = np.random.randn(1152).astype(np.float32)
+    content_emb /= np.linalg.norm(content_emb)
+    style_emb = np.random.randn(149).astype(np.float32)
+    style_emb /= np.linalg.norm(style_emb)
+    mock_embed.embed_video_representative.return_value = content_emb
+    mock_embed.compute_style_vector.return_value = style_emb
+
+    assets_dir = tmp_path / "assets"
+    ingestor = AssetIngestor(mock_db, mock_embed, assets_dir)
+
+    # Create fake pre-cut clips
+    clips_dir = tmp_path / "precut"
+    clips_dir.mkdir()
+    (clips_dir / "clip_a.mp4").write_bytes(b"clip a")
+    (clips_dir / "clip_b.mp4").write_bytes(b"clip b")
+
+    with (
+        patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
+        patch("src.assets.ingest._detect_scenes") as mock_scenes,
+        patch("src.assets.ingest._split_and_reencode"),
+        patch.object(ingestor, "auto_tag", return_value=["product_closeup"]),
+    ):
+        mock_probe.return_value = {
+            "duration_seconds": 3.0,
+            "resolution_w": 1080,
+            "resolution_h": 1920,
+            "fps": 30.0,
+            "file_size_bytes": 500000,
+        }
+
+        result_ids = ingestor.ingest_precut_clips(
+            clips_dir, source="stock_footage", tags=["broll"],
+        )
+
+    # Should NOT have called scene detection
+    mock_scenes.assert_not_called()
+
+    # Should have created 2 assets (one per clip)
+    assert len(result_ids) == 2
+
+
+def test_get_storage_stats(tmp_path):
+    """get_storage_stats returns correct counts and sizes."""
+    from src.assets.ingest import AssetIngestor
+
+    mock_db = MagicMock()
+    mock_embed = MagicMock()
+
+    assets_dir = tmp_path / "assets"
+    ingestor = AssetIngestor(mock_db, mock_embed, assets_dir)
+
+    # Create some fake files
+    originals = assets_dir / "originals"
+    scenes = assets_dir / "scenes"
+    (originals / "vid1.mp4").write_bytes(b"x" * 1000)
+    (originals / "vid2.mp4").write_bytes(b"x" * 2000)
+    (scenes / "scene1.mp4").write_bytes(b"x" * 500)
+    (scenes / "scene2.mp4").write_bytes(b"x" * 500)
+    (scenes / "scene3.mp4").write_bytes(b"x" * 500)
+
+    stats = ingestor.get_storage_stats()
+
+    assert stats["originals_count"] == 2
+    assert stats["originals_size_gb"] == pytest.approx(3000 / (1024**3), abs=1e-9)
+    assert stats["scenes_count"] == 3
+    assert stats["scenes_size_gb"] == pytest.approx(1500 / (1024**3), abs=1e-9)
+    assert stats["total_size_gb"] == pytest.approx(4500 / (1024**3), abs=1e-9)
+    assert stats["avg_scenes_per_source"] == pytest.approx(1.5)
