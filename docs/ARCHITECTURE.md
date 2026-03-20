@@ -2,7 +2,7 @@
 
 ## Overview
 
-Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), asset management, and exposes these capabilities through a CLI and (future) UI layer. The project is in active development: the ffmpeg, voiceover, captions, pipeline (Stage 1), and CLI modules are implemented, while assets and UI exist as empty scaffolding.
+Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), asset management, and exposes these capabilities through a CLI and (future) UI layer. The project is in active development: the ffmpeg, voiceover, captions, pipeline (Stage 1), CLI, asset embeddings, and asset database modules are implemented, while the UI layer exists as empty scaffolding.
 
 ## Module Map
 
@@ -37,7 +37,7 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Centralized application settings loaded from environment variables and `.env` files.
 - **Key classes:**
-  - `Settings(BaseSettings)` -- Pydantic settings model with fields for `elevenlabs_api_key`, `elevenlabs_voice_id`, `openai_api_key`, and `database_url`.
+  - `Settings(BaseSettings)` -- Pydantic settings model with fields for `elevenlabs_api_key`, `elevenlabs_voice_id`, `openai_api_key`, and `database_url` (default: `postgresql://localhost:5432/creative_pipeline`).
   - `settings` -- Module-level singleton instance.
 
 ### ffmpeg
@@ -124,6 +124,7 @@ graph TD
   2. **Style search** — cosine similarity on HSV 149d, with optional min_similarity threshold.
   3. **Two-stage search** — fetch top limit×3 by content cosine, then re-rank with blended score: `final = (1 - style_weight) × content_score + style_weight × style_score`. Query vectors are L2-normalized before dot-product re-ranking.
 - **Indexes:** IVFFlat with `vector_cosine_ops` — `idx_content_emb` (lists=20) and `idx_style_emb` (lists=10). Note: IVFFlat indexes become effective after sufficient rows (≥ lists × 10).
+- **Implementation notes:** Numpy arrays are passed directly to psycopg2 (no `.tolist()`) — `register_vector` provides native numpy→pgvector adapters. Row mappers return pgvector's numpy arrays as-is (no redundant copy). Query vectors in `search_two_stage` are L2-normalized before dot-product re-ranking.
 - **Dependencies:** psycopg2-binary, pgvector, PostgreSQL with pgvector extension.
 
 ### pipeline
@@ -188,7 +189,9 @@ flowchart LR
 | pytest | ^8.0.0 | Test runner (dev) |
 | ruff | ^0.4.0 | Linter and formatter (dev) |
 
-External system dependency: **ffmpeg** (and **ffprobe**) must be installed on the host. For subtitle burning, ffmpeg must be compiled with **libass** support. On macOS: `brew install homebrew-ffmpeg/ffmpeg/ffmpeg` (the default Homebrew formula lacks libass).
+External system dependencies:
+- **ffmpeg** (and **ffprobe**) must be installed on the host. For subtitle burning, ffmpeg must be compiled with **libass** support. On macOS: `brew install homebrew-ffmpeg/ffmpeg/ffmpeg` (the default Homebrew formula lacks libass).
+- **PostgreSQL** with the **pgvector** extension must be running for the asset database. On macOS: `brew install postgresql@16 pgvector`. The database URL is configured via `DATABASE_URL` env var.
 
 ## Key Files
 
@@ -221,6 +224,7 @@ External system dependency: **ffmpeg** (and **ffprobe**) must be installed on th
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
 | `try_full_pipeline.py` | End-to-end test -- compose, voiceover, subtitles into `output/final_with_subtitles.mp4` |
 | `try_embeddings.py` | Manual test -- embeds all assets, text search ranking, style similarity matrix |
+| `try_embeddings_compare.py` | Diagnostic — content vs style correlation, histogram vs stats energy breakdown |
 | `docs/adr/` | Architecture Decision Records |
 
 ## Testing
@@ -273,7 +277,7 @@ make lint          # or: poetry run ruff check src tests
   - Integration tests require ffmpeg (marked with `@requires_ffmpeg`) and ML dependencies (marked with `@requires_ml`).
 - `src/assets/database.py` — covered by `tests/test_database.py`:
   - Unit: dataclass defaults and required fields.
-  - Integration: connection, migration idempotency, insert/retrieve source videos and assets, embedding round-trip (shape + values), FK relationships, scenes for source, count, tags aggregation, content search ordering and filters (scene_type, tags, duration), style search with min_similarity, two-stage blended search, text search with mocked EmbeddingService, delete asset, delete source video (cascade and no-cascade with FK nulling).
+  - Integration: connection, migration idempotency, insert/retrieve source videos and assets, embedding round-trip (shape + values), FK relationships, scenes for source, count, tags aggregation, content search ordering and filters (scene_type, tags, duration), style search with min_similarity, two-stage blended search (verifies ranking order flips with different style_weight), text search with mocked EmbeddingService, delete asset, delete source video (cascade and no-cascade with FK nulling).
   - Integration tests require PostgreSQL with pgvector (marked with `@requires_db`, skipped when `DATABASE_URL` not set).
 - All other modules are empty skeletons with no tests yet.
 
