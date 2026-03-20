@@ -146,7 +146,7 @@ graph TD
 ### pipeline
 
 - **Path:** `src/pipeline/`
-- **Status:** Implemented (Stage 1)
+- **Status:** Implemented (Stage 1 + BriefProcessor)
 - **Purpose:** Top-level orchestrator that wires together ffmpeg, voiceover, captions, and assets into an end-to-end content generation workflow.
 - **Key classes:**
   - `Stage1Pipeline` — Orchestrates a full render: compose clips → (optional) mix transition audio → generate voiceover → generate captions → mix audio → burn subtitles. Constructor accepts optional `VideoComposer`, `VoiceoverGenerator`, `CaptionGenerator`, `AudioMixer` for dependency injection.
@@ -154,6 +154,23 @@ graph TD
   - `RenderResult` — Dataclass: `output_path`, `duration`, `voiceover_cost`, `render_time_seconds`.
 - **Error handling:** Each pipeline step is wrapped with `_run_step()` which logs timing and raises `RuntimeError(f"Stage1 failed at step '{name}'")` with chained exception on failure.
 - **Temp files:** Intermediate files (`_tmp_*`) in the output directory are cleaned up on success, retained on failure for debugging.
+
+### pipeline/brief_processor
+
+- **Path:** `src/pipeline/brief_processor.py`
+- **Status:** Implemented
+- **Purpose:** Translate a high-level `CreativeBrief` into a structured `ProcessedBrief` using an LLM, producing a segmented script with per-segment asset search queries for downstream clip selection.
+- **Key classes:**
+  - `BriefProcessor` — Main class. `process(brief)` sends the brief to the LLM and returns a `ProcessedBrief`. Constructor accepts `api_key` (falls back to `settings.openai_api_key`) and `model` (default: `gpt-4o-mini`). Uses the OpenAI SDK with structured JSON output parsing.
+  - `CreativeBrief` — Dataclass: `product_name`, `target_audience`, `key_message`, `tone`, `platform`, `duration_seconds`, `style_notes` (optional).
+  - `ScriptSegment` — Dataclass: `text` (voiceover copy), `duration_seconds`, `visual_search_queries` (list of text strings for SigLIP text-to-image matching), `scene_type` (optional).
+  - `PlatformSpecs` — Dataclass: `resolution` (e.g. `"1080x1920"`), `aspect_ratio`, `max_duration_seconds`, `recommended_cuts`.
+  - `StyleConfig` — Dataclass: `primary_color`, `font_style`, `transition_style`, `pacing`. Carries style parameters for downstream asset selection and rendering.
+  - `ProcessedBrief` — Dataclass: `segments` (list[ScriptSegment]), `platform_specs` (PlatformSpecs), `style_config` (StyleConfig), `total_duration` (float).
+- **Notes:**
+  - `visual_search_queries` in each `ScriptSegment` are designed for SigLIP text-to-image matching — the future `AssetSelector` will use these strings to query the asset database via `search_by_text`.
+  - `StyleConfig` carries style parameters (colors, font, transitions, pacing) that flow downstream to asset selection filtering and caption rendering.
+- **Dependencies:** openai (LLM API client).
 
 ### cli
 
@@ -192,6 +209,7 @@ flowchart LR
 | python | ^3.11 | Runtime |
 | ffmpeg-python | ^0.2.0 | Declared but not used at runtime (see ADR-001); may serve future convenience utilities |
 | elevenlabs | ^1.0.0 | Voiceover generation API client |
+| openai | >=1.0.0 | LLM API client for script generation |
 | pydantic | ^2.0.0 | Data validation and settings schema |
 | pydantic-settings | ^2.0.0 | `.env` file and environment variable loading for `Settings` |
 | python-dotenv | ^1.0.0 | `.env` file parsing (used by pydantic-settings) |
