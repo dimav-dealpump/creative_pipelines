@@ -155,3 +155,126 @@ def test_auto_tag_returns_top_tags():
     assert isinstance(tags, list)
     assert len(tags) <= 3
     assert all(t in AUTO_TAG_DESCRIPTIONS for t in tags)
+
+
+def test_ingest_file_single_scene(tmp_path):
+    """ingest_file with a single-scene video produces one asset."""
+    from src.assets.ingest import AssetIngestor, IngestResult
+
+    mock_db = MagicMock()
+    mock_embed = MagicMock()
+
+    source_id = uuid.uuid4()
+    asset_id = uuid.uuid4()
+    mock_db.insert_source_video.return_value = source_id
+    mock_db.insert_asset.return_value = asset_id
+
+    # Mock embeddings
+    content_emb = np.random.randn(1152).astype(np.float32)
+    content_emb /= np.linalg.norm(content_emb)
+    style_emb = np.random.randn(149).astype(np.float32)
+    style_emb /= np.linalg.norm(style_emb)
+    mock_embed.embed_video_representative.return_value = content_emb
+    mock_embed.compute_style_vector.return_value = style_emb
+
+    assets_dir = tmp_path / "assets"
+    ingestor = AssetIngestor(mock_db, mock_embed, assets_dir)
+
+    # Create a fake video
+    video_path = tmp_path / "input.mp4"
+    video_path.write_bytes(b"fake video content")
+
+    with (
+        patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
+        patch("src.assets.ingest._detect_scenes") as mock_scenes,
+        patch("src.assets.ingest._split_and_reencode") as mock_split,
+        patch.object(ingestor, "auto_tag", return_value=["urban", "lifestyle_outdoor"]),
+    ):
+        mock_probe.return_value = {
+            "duration_seconds": 5.0,
+            "resolution_w": 1920,
+            "resolution_h": 1080,
+            "fps": 30.0,
+            "file_size_bytes": 1000000,
+        }
+        mock_scenes.return_value = [(0.0, 5.0)]
+
+        result = ingestor.ingest_file(video_path)
+
+    assert isinstance(result, IngestResult)
+    assert result.source_video_id == source_id
+    assert result.scene_count == 1
+    assert len(result.asset_ids) == 1
+    assert result.asset_ids[0] == asset_id
+    assert result.skipped is False
+
+    # Verify original was copied
+    assert (assets_dir / "originals").exists()
+
+    # Verify DB calls
+    mock_db.insert_source_video.assert_called_once()
+    mock_db.insert_asset.assert_called_once()
+
+
+def test_ingest_file_multi_scene(tmp_path):
+    """ingest_file with multiple scenes produces correct number of assets."""
+    from src.assets.ingest import AssetIngestor
+
+    mock_db = MagicMock()
+    mock_embed = MagicMock()
+
+    source_id = uuid.uuid4()
+    asset_ids = [uuid.uuid4() for _ in range(3)]
+    mock_db.insert_source_video.return_value = source_id
+    mock_db.insert_asset.side_effect = asset_ids
+
+    content_emb = np.random.randn(1152).astype(np.float32)
+    content_emb /= np.linalg.norm(content_emb)
+    style_emb = np.random.randn(149).astype(np.float32)
+    style_emb /= np.linalg.norm(style_emb)
+    mock_embed.embed_video_representative.return_value = content_emb
+    mock_embed.compute_style_vector.return_value = style_emb
+
+    assets_dir = tmp_path / "assets"
+    ingestor = AssetIngestor(mock_db, mock_embed, assets_dir)
+
+    video_path = tmp_path / "multi.mp4"
+    video_path.write_bytes(b"fake video content")
+
+    with (
+        patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
+        patch("src.assets.ingest._detect_scenes") as mock_scenes,
+        patch("src.assets.ingest._split_and_reencode"),
+        patch.object(ingestor, "auto_tag", return_value=["urban"]),
+    ):
+        mock_probe.return_value = {
+            "duration_seconds": 15.0,
+            "resolution_w": 1920,
+            "resolution_h": 1080,
+            "fps": 30.0,
+            "file_size_bytes": 5000000,
+        }
+        mock_scenes.return_value = [(0.0, 5.0), (5.0, 10.0), (10.0, 15.0)]
+
+        result = ingestor.ingest_file(video_path)
+
+    assert result.scene_count == 3
+    assert len(result.asset_ids) == 3
+    assert result.asset_ids == asset_ids
+
+    # Each scene should have its own insert_asset call
+    assert mock_db.insert_asset.call_count == 3
+
+    # Verify scene start/end times in the asset records
+    calls = mock_db.insert_asset.call_args_list
+    assert calls[0][0][0].start_sec == pytest.approx(0.0)
+    assert calls[0][0][0].end_sec == pytest.approx(5.0)
+    assert calls[1][0][0].start_sec == pytest.approx(5.0)
+    assert calls[1][0][0].end_sec == pytest.approx(10.0)
+    assert calls[2][0][0].start_sec == pytest.approx(10.0)
+    assert calls[2][0][0].end_sec == pytest.approx(15.0)
+
+    # Verify scene_index
+    assert calls[0][0][0].scene_index == 0
+    assert calls[1][0][0].scene_index == 1
+    assert calls[2][0][0].scene_index == 2

@@ -197,3 +197,122 @@ class AssetIngestor:
         filtered = [(desc, score) for desc, score in scores.items() if score > 0.15]
         filtered.sort(key=lambda x: x[1], reverse=True)
         return [desc for desc, _ in filtered[:3]]
+
+    def ingest_file(
+        self,
+        video_path: Path,
+        scene_type: str | None = None,
+        tags: list[str] | None = None,
+        source: str | None = None,
+        scene_threshold: float = 27.0,
+    ) -> IngestResult:
+        """Ingest a video file: copy original, detect scenes, split, embed, store.
+
+        Steps:
+        1. Compute file hash for dedup metadata.
+        2. Copy original to originals/ (skip if already there).
+        3. Extract metadata via ffprobe.
+        4. Insert source_video record.
+        5. Detect scenes via PySceneDetect.
+        6. Split into scene clips (re-encoded to uniform format).
+        7. For each scene: extract metadata, embed, auto-tag, insert asset.
+        8. Update source_video scene_count.
+        """
+        video_path = Path(video_path)
+        filename = video_path.name
+
+        # Step 1: Compute file hash for dedup (chunked to avoid loading large files)
+        h = hashlib.sha256()
+        with open(video_path, "rb") as f:
+            for chunk in iter(lambda: f.read(8192), b""):
+                h.update(chunk)
+        file_hash = h.hexdigest()[:16]
+
+        # Step 2: Copy original (skip if already in originals/)
+        if video_path.resolve().parent == self.originals_dir.resolve():
+            original_dest = video_path
+        else:
+            original_id = uuid.uuid4()
+            original_dest = self.originals_dir / f"{original_id}_{filename}"
+            shutil.copy2(video_path, original_dest)
+            logger.info("Copied original to %s", original_dest)
+
+        # Step 3: Extract metadata
+        meta = _ffprobe_metadata(video_path)
+
+        # Step 4: Insert source_video
+        source_record = SourceVideoRecord(
+            file_path=str(original_dest),
+            filename=filename,
+            duration_seconds=meta["duration_seconds"],
+            resolution_w=meta["resolution_w"],
+            resolution_h=meta["resolution_h"],
+            fps=meta["fps"],
+            file_size_bytes=meta["file_size_bytes"],
+            scene_threshold=scene_threshold,
+            metadata={"original_path": str(video_path), "file_hash": file_hash},
+        )
+        source_video_id = self.db.insert_source_video(source_record)
+        logger.info("Inserted source_video %s for %s", source_video_id, filename)
+
+        # Step 5: Detect scenes
+        scenes = _detect_scenes(video_path, threshold=scene_threshold)
+        logger.info("Detected %d scene(s) in %s", len(scenes), filename)
+
+        # Step 6-7: Split and process each scene
+        asset_ids: list[uuid.UUID] = []
+        for i, (start_sec, end_sec) in enumerate(scenes):
+            scene_filename = f"{source_video_id}_scene_{i:03d}.mp4"
+            scene_path = self.scenes_dir / scene_filename
+
+            # Split and re-encode
+            _split_and_reencode(video_path, scene_path, start_sec, end_sec)
+
+            # Extract scene metadata
+            scene_meta = _ffprobe_metadata(scene_path)
+
+            # Generate embeddings
+            content_embedding = self.embedding_service.embed_video_representative(scene_path)
+            style_embedding = self.embedding_service.compute_style_vector(scene_path)
+
+            # Auto-tag (combine provided tags with auto-detected)
+            auto_tags = self.auto_tag(scene_path)
+            all_tags = list(set((tags or []) + auto_tags))
+
+            # Create asset record
+            asset_record = AssetRecord(
+                file_path=str(scene_path),
+                filename=scene_filename,
+                source_video_id=source_video_id,
+                scene_index=i,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                duration_seconds=scene_meta["duration_seconds"],
+                resolution_w=scene_meta["resolution_w"],
+                resolution_h=scene_meta["resolution_h"],
+                fps=scene_meta["fps"],
+                file_size_bytes=scene_meta["file_size_bytes"],
+                content_embedding=content_embedding,
+                style_embedding=style_embedding,
+                scene_type=scene_type,
+                tags=all_tags,
+                source=source,
+            )
+            asset_id = self.db.insert_asset(asset_record)
+            asset_ids.append(asset_id)
+            logger.info("Inserted asset %s (scene %d/%d)", asset_id, i + 1, len(scenes))
+
+        # Step 8: Update scene_count
+        with self.db._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE source_videos SET scene_count = %s WHERE id = %s;",
+                (len(scenes), source_video_id),
+            )
+
+        return IngestResult(
+            source_video_id=source_video_id,
+            asset_ids=asset_ids,
+            scene_count=len(scenes),
+            skipped=False,
+        )
