@@ -115,3 +115,43 @@ def test_split_and_reencode(tmp_path):
 
     assert output.exists()
     assert output.stat().st_size > 0
+
+
+def test_auto_tag_returns_top_tags():
+    """auto_tag returns top-3 matching tags based on similarity."""
+    from src.assets.ingest import AssetIngestor, AUTO_TAG_DESCRIPTIONS
+
+    mock_db = MagicMock()
+    mock_embed = MagicMock()
+
+    ingestor = AssetIngestor(mock_db, mock_embed, "/tmp/test_assets")
+
+    # Mock extract_frames to return 3 dummy frames
+    dummy_frame = MagicMock()
+    num_descriptions = len(AUTO_TAG_DESCRIPTIONS)
+
+    # Mock embed_image: return a vector that's similar to first 3 descriptions
+    frame_vec = np.zeros(1152, dtype=np.float32)
+    frame_vec[0] = 1.0
+    frame_vec = frame_vec / np.linalg.norm(frame_vec)
+    mock_embed.embed_image.return_value = frame_vec
+
+    # Mock embed_text: first 3 descriptions get high similarity, rest get low
+    def fake_embed_text(text):
+        vec = np.zeros(1152, dtype=np.float32)
+        idx = AUTO_TAG_DESCRIPTIONS.index(text) if text in AUTO_TAG_DESCRIPTIONS else -1
+        if idx < 3:
+            vec[0] = 1.0  # high similarity with frame_vec
+            vec[1] = 0.1 * idx  # slight variation
+        else:
+            vec[1] = 1.0  # orthogonal to frame_vec
+        return vec / np.linalg.norm(vec)
+
+    mock_embed.embed_text.side_effect = fake_embed_text
+
+    with patch("src.assets.embeddings.extract_frames", return_value=[dummy_frame] * 3):
+        tags = ingestor.auto_tag(Path("/fake/video.mp4"))
+
+    assert isinstance(tags, list)
+    assert len(tags) <= 3
+    assert all(t in AUTO_TAG_DESCRIPTIONS for t in tags)

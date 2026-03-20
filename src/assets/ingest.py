@@ -167,3 +167,33 @@ class AssetIngestor:
         self.scenes_dir = self.assets_dir / "scenes"
         self.originals_dir.mkdir(parents=True, exist_ok=True)
         self.scenes_dir.mkdir(parents=True, exist_ok=True)
+
+    def auto_tag(self, video_path: Path) -> list[str]:
+        """Auto-tag a video by matching frames against predefined scene descriptions.
+
+        Samples 3 frames, embeds each with SigLIP, computes similarity against
+        predefined description embeddings, returns top-3 tags with avg similarity > 0.15.
+        """
+        from src.assets.embeddings import extract_frames
+
+        frames = extract_frames(video_path, num_frames=3)
+
+        # Embed each frame
+        frame_embeddings = [self.embedding_service.embed_image(f) for f in frames]
+
+        # Embed each description
+        desc_embeddings = {
+            desc: self.embedding_service.embed_text(desc)
+            for desc in AUTO_TAG_DESCRIPTIONS
+        }
+
+        # Compute average similarity per description across frames
+        scores: dict[str, float] = {}
+        for desc, desc_vec in desc_embeddings.items():
+            sims = [float(np.dot(fv, desc_vec)) for fv in frame_embeddings]
+            scores[desc] = sum(sims) / len(sims)
+
+        # Filter by threshold and take top 3
+        filtered = [(desc, score) for desc, score in scores.items() if score > 0.15]
+        filtered.sort(key=lambda x: x[1], reverse=True)
+        return [desc for desc, _ in filtered[:3]]
