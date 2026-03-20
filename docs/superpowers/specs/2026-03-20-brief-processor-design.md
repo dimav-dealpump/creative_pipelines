@@ -30,13 +30,15 @@ class CreativeBrief:
 ### ScriptSegment
 
 ```python
+SegmentType = Literal["hook", "body", "cta"]
+
 @dataclass
 class ScriptSegment:
-    segment_text: str             # voiceover text for this segment
-    segment_type: str             # "hook", "body", "cta"
-    target_duration: float        # seconds
-    visual_search_queries: list[str]  # 2-3 concrete visual descriptions for SigLIP text encoding
-    visual_style_hint: str        # e.g. "fast cuts", "close-up", "wide angle"
+    segment_text: str                    # voiceover text for this segment
+    segment_type: SegmentType            # validated during LLM response parsing
+    target_duration: float               # seconds
+    visual_search_queries: list[str]     # 2-3 concrete visual descriptions for SigLIP text encoding
+    visual_style_hint: str               # e.g. "fast cuts", "close-up", "wide angle"
 ```
 
 ### PlatformSpecs
@@ -78,10 +80,18 @@ class StyleConfig:
 class ProcessedBrief:
     full_script: str
     segments: list[ScriptSegment]
-    estimated_duration: float
     platform_specs: PlatformSpecs
     style_config: StyleConfig
+
+    @property
+    def estimated_duration(self) -> float:
+        """Sum of segment durations. Computed, not stored, to avoid drift."""
+        return sum(s.target_duration for s in self.segments)
 ```
+
+> **Note on PlatformSpecs vs RenderBrief.resolution**: `RenderBrief` already carries
+> `resolution: tuple[int, int]`. `PlatformSpecs` will become the authoritative source for
+> resolution in a future orchestrator refactor. For now both exist independently.
 
 ## BriefProcessor Class
 
@@ -93,9 +103,10 @@ class BriefProcessor:
     def process(self, brief: CreativeBrief) -> ProcessedBrief:
         """Transform a creative brief into a processed brief with timed segments."""
 
-    def _call_llm(self, messages: list[dict], model: str | None = None) -> dict:
+    def _call_llm(self, messages: list[dict]) -> dict:
         """Thin wrapper around openai.OpenAI().chat.completions.create().
         Returns parsed JSON dict. Uses settings.openai_api_key.
+        Relies on SDK default retries and timeout.
         Swap provider by changing model + base_url in the future."""
 ```
 
@@ -127,6 +138,14 @@ The system prompt instructs the LLM to:
 ```
 
 Uses `response_format={"type": "json_object"}` for reliable JSON output.
+
+### Response Validation
+
+After parsing the LLM JSON response:
+- Validate `segment_type` is one of "hook", "body", "cta"
+- Validate `visual_search_queries` has 1-5 items per segment (warn outside 2-3, error if empty)
+- Warn if segment durations sum differs from `duration_target` by more than 10%
+- Raise `ValueError` with context if required fields are missing
 
 ## Config Changes
 
