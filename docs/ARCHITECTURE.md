@@ -90,7 +90,7 @@ graph TD
 ### assets
 
 - **Path:** `src/assets/`
-- **Status:** Partially implemented (embeddings + database modules)
+- **Status:** Partially implemented (embeddings, database, and ingest modules)
 - **Purpose:** Manage source assets (images, clips, fonts, audio) -- fetching, caching, organizing, and embedding them for the pipeline.
 
 ### assets/embeddings
@@ -126,6 +126,18 @@ graph TD
 - **Indexes:** IVFFlat with `vector_cosine_ops` — `idx_content_emb` (lists=20) and `idx_style_emb` (lists=10). Note: IVFFlat indexes become effective after sufficient rows (≥ lists × 10).
 - **Implementation notes:** Numpy arrays are passed directly to psycopg2 (no `.tolist()`) — `register_vector` provides native numpy→pgvector adapters. Row mappers return pgvector's numpy arrays as-is (no redundant copy). Query vectors in `search_two_stage` are L2-normalized before dot-product re-ranking.
 - **Dependencies:** psycopg2-binary, pgvector, PostgreSQL with pgvector extension.
+
+### assets/ingest
+
+- **Path:** `src/assets/ingest.py`
+- **Status:** Implemented
+- **Purpose:** Ingest video files into the pipeline — copy originals, detect scenes, split clips, embed, auto-tag, and store in database. Implements Option C hybrid storage.
+- **Key classes:**
+  - `AssetIngestor` — Main class. Constructor takes `AssetDatabase`, `EmbeddingService`, and `assets_dir`. `ingest_file(video_path, ...)` ingests a single video: copies original, runs PySceneDetect, splits scenes via ffmpeg, embeds each scene, auto-tags, inserts into DB. Deduplicates by filename (skips if already ingested). `reingest_source(source_video_id, threshold)` deletes old scenes and re-ingests with new threshold, preserving scene_type/tags/source metadata. `ingest_directory(dir_path, recursive)` walks a directory and ingests all video files with tqdm progress. `ingest_precut_clips(dir_path)` ingests pre-cut clips without scene detection. `auto_tag(video_path)` classifies scenes by matching frame embeddings against 15 predefined descriptions (cached). `get_storage_stats()` returns disk usage summary.
+  - `IngestResult` — Dataclass: `source_video_id`, `asset_ids`, `scene_count`, `skipped`.
+- **Storage model:** Originals in `ASSETS_DIR/originals/{uuid}_{filename}.mp4`, scene clips in `ASSETS_DIR/scenes/{source_video_id}_scene_{index:03d}.mp4`. All scene clips re-encoded to 1080x1920, 30fps, libx264, aac.
+- **Auto-tagging:** Samples 3 frames, embeds each with SigLIP, computes cosine similarity against 15 predefined scene descriptions (product_closeup, lifestyle_outdoor, etc.), returns top-3 with avg similarity > 0.15. Description embeddings are cached after first computation.
+- **Dependencies:** PySceneDetect (ContentDetector), ffmpeg (subprocess), tqdm.
 
 ### pipeline
 
@@ -186,6 +198,8 @@ flowchart LR
 | numpy | >=1.24.0 | Numerical computation for embeddings |
 | psycopg2-binary | >=2.9.0 | PostgreSQL database driver |
 | pgvector | >=0.2.0 | pgvector Python client for vector similarity search |
+| scenedetect | >=0.6.0 | Video scene detection (ContentDetector) for automatic scene splitting |
+| tqdm | >=4.60.0 | Progress bars for batch ingestion |
 | pytest | ^8.0.0 | Test runner (dev) |
 | ruff | ^0.4.0 | Linter and formatter (dev) |
 
@@ -207,6 +221,7 @@ External system dependencies:
 | `src/captions/ass_generator.py` | CaptionGenerator, CaptionStyle, ASS helpers |
 | `src/assets/embeddings.py` | EmbeddingService — SigLIP 2 content + HSV style embeddings |
 | `src/assets/database.py` | AssetDatabase — PostgreSQL + pgvector storage, CRUD, vector search |
+| `src/assets/ingest.py` | AssetIngestor — scene detection, splitting, embedding, auto-tagging, storage |
 | `src/cli.py` | CLI — render and test-ffmpeg commands |
 | `src/__main__.py` | Enables `python -m src` entry point |
 | `src/pipeline/stage1.py` | Stage1Pipeline, RenderBrief, RenderResult |
@@ -219,6 +234,7 @@ External system dependencies:
 | `tests/test_audio_mixer.py` | Tests for AudioMixer (unit + integration) |
 | `tests/test_embeddings.py` | Tests for embedding service (unit + integration) |
 | `tests/test_database.py` | Tests for asset database (unit + integration, requires PostgreSQL) |
+| `tests/test_ingest.py` | Tests for asset ingestor (unit + integration, mocked DB/embeddings) |
 | `tests/test_cli.py` | Tests for CLI parsing, validation, commands |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
@@ -279,6 +295,10 @@ make lint          # or: poetry run ruff check src tests
   - Unit: dataclass defaults and required fields.
   - Integration: connection, migration idempotency, insert/retrieve source videos and assets, embedding round-trip (shape + values), FK relationships, scenes for source, count, tags aggregation, content search ordering and filters (scene_type, tags, duration), style search with min_similarity, two-stage blended search (verifies ranking order flips with different style_weight), text search with mocked EmbeddingService, delete asset, delete source video (cascade and no-cascade with FK nulling).
   - Integration tests require PostgreSQL with pgvector (marked with `@requires_db`, skipped when `DATABASE_URL` not set).
+- `src/assets/ingest.py` — covered by `tests/test_ingest.py`:
+  - Unit: IngestResult dataclass defaults, ffprobe metadata extraction, scene detection (single scene), scene splitting/re-encoding.
+  - Integration (mocked DB/embeddings): auto_tag with SigLIP similarity matching, ingest_file single-scene and multi-scene (verifies scene indices, start/end times), duplicate detection (skip already-ingested by filename), reingest_source with cascade delete and metadata preservation, ingest_directory with recursive/non-recursive walk, ingest_precut_clips (verifies scene detection not called), get_storage_stats disk usage.
+  - ffmpeg-dependent tests marked with `@requires_ffmpeg`.
 - All other modules are empty skeletons with no tests yet.
 
 **Manual testing:**
