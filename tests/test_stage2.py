@@ -556,6 +556,79 @@ class TestCLIAssetsStats:
         assert args.assets_command == "stats"
 
 
+class TestCmdGenerate:
+    def test_prints_summary(self, capsys):
+        """cmd_generate prints structured summary with all fields."""
+        from src.cli import cmd_generate
+
+        mock_result = MagicMock()
+        mock_result.output_path = Path("output/test.mp4")
+        mock_result.duration = 29.8
+        mock_result.selected_assets = [
+            MagicMock(source_video_id="sv1", filename="hook.mp4"),
+            MagicMock(source_video_id="sv2", filename="body.mp4"),
+        ]
+        mock_result.style_coherence_score = 0.74
+        mock_result.segment_breakdown = [
+            MagicMock(segment_type="hook", duration=3.2, asset_count=1,
+                      avg_content_score=0.82, avg_style_score=0.75),
+            MagicMock(segment_type="body", duration=7.0, asset_count=1,
+                      avg_content_score=0.78, avg_style_score=0.71),
+        ]
+        mock_result.brief_processing_cost = 0.002
+        mock_result.voiceover_cost = 0.018
+        mock_result.total_cost = 0.020
+        mock_result.render_time_seconds = 45.0
+
+        mock_pipeline = MagicMock()
+        mock_pipeline.render.return_value = mock_result
+
+        args = MagicMock()
+        args.hook = "h"
+        args.body = "b"
+        args.cta = "c"
+        args.direction = "d"
+        args.platform = "meta"
+        args.duration = 30
+        args.style_consistency = 0.4
+        args.anchor_mode = "first_clip"
+        args.transition = None
+        args.transition_duration = 0.5
+        args.voice_id = "default"
+        args.caption_style = "bold_white"
+        args.output = "output/test.mp4"
+
+        with patch("src.pipeline.stage2.Stage2Pipeline", return_value=mock_pipeline):
+            cmd_generate(args)
+
+        output = capsys.readouterr().out
+        assert "Generated Ad" in output
+        assert "output/test.mp4" in output
+        assert "29.8s" in output
+        assert "2 source videos" in output
+        assert "0.74" in output
+        assert "good" in output
+        assert "hook" in output
+        assert "$0.002" in output
+        assert "$0.018" in output
+        assert "$0.020" in output
+
+
+class TestBuildRenderBriefCaptionStyle:
+    def test_invalid_caption_style_raises(self):
+        pipeline = Stage2Pipeline(
+            database=MagicMock(), embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        processed = _make_processed_brief()
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d", caption_style="nonexistent_style",
+        )
+        with pytest.raises(ValueError, match="Unknown caption_style"):
+            pipeline._build_render_brief(processed, [Path("a.mp4")], brief)
+
+
 class TestPipelineExports:
     def test_stage2_exports(self):
         from src.pipeline import (
