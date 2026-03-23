@@ -688,6 +688,32 @@ class TestEdgeCases:
         assert len(sa.per_asset_style_scores) == len(sa.assets)
 
 
+    def test_unknown_anchor_mode_raises(self):
+        """M3: Unknown anchor_mode raises ValueError."""
+        selector = AssetSelector()
+        db, svc = _setup_select_mocks()
+        segments = [_make_segment()]
+        style_config = StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None)
+        # Manually override anchor_mode after construction to bypass CreativeBrief validation
+        style_config.anchor_mode = "unknown_mode"
+        with pytest.raises(ValueError, match="Unknown anchor_mode"):
+            selector.select(segments, style_config, db, svc)
+
+    def test_first_clip_no_hook_segment_uses_first(self):
+        """M2: first_clip mode with no hook segment falls back to first segment."""
+        db, svc = _setup_select_mocks()
+        selector = AssetSelector()
+        segments = [
+            _make_segment(segment_type="body", target_duration=10.0),
+            _make_segment(segment_type="cta", target_duration=5.0),
+        ]
+        style_config = StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None)
+        result = selector.select(segments, style_config, db, svc)
+        assert len(result.segment_assets) == 2
+        # First segment's top asset should be the anchor
+        assert result.style_anchor_asset_id == result.segment_assets[0].assets[0].id
+
+
 class TestPipelineExports:
     def test_importable_from_pipeline(self):
         from src.pipeline import AssetSelector, SegmentAssets, SelectionResult

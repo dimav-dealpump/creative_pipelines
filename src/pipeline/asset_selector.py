@@ -355,9 +355,10 @@ class AssetSelector:
             for j, asset in enumerate(sa.assets, 1):
                 dur = asset.duration_seconds or 0.0
                 # Use per-asset scores if available, otherwise fall back to segment averages
-                if sa.per_asset_content_scores and j - 1 < len(sa.per_asset_content_scores):
-                    cs = sa.per_asset_content_scores[j - 1]
-                    ss = sa.per_asset_style_scores[j - 1] if sa.per_asset_style_scores else 0.0
+                idx = j - 1
+                if sa.per_asset_content_scores and idx < len(sa.per_asset_content_scores):
+                    cs = sa.per_asset_content_scores[idx]
+                    ss = sa.per_asset_style_scores[idx] if sa.per_asset_style_scores and idx < len(sa.per_asset_style_scores) else 0.0
                 else:
                     cs = sa.avg_content_score
                     ss = sa.avg_style_score
@@ -440,8 +441,8 @@ class AssetSelector:
 
             per_segment_candidates.append((seg, query_embeddings, valid))
 
-            # Content-only scoring (no style anchor, no variety penalty)
-            scored = [(self._score_candidate(a, query_embeddings, None, style_config.consistency,
+            # Content-only scoring: style_consistency=0 so content gets full budget
+            scored = [(self._score_candidate(a, query_embeddings, None, 0.0,
                                             seg.target_duration, set()), a) for a in valid]
             scored.sort(key=lambda x: x[0], reverse=True)
             first_pass_picks.append(scored[0][1])
