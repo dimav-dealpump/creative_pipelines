@@ -451,7 +451,10 @@ def cmd_generate(args: argparse.Namespace) -> None:
         try:
             result = pipeline.render(brief)
         finally:
-            pipeline.database.close()
+            try:
+                pipeline.database.close()
+            except Exception:
+                pass
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -497,12 +500,20 @@ def cmd_assets_stats() -> None:
         embedding_service = EmbeddingService()
         ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
 
-        stats = ingestor.get_storage_stats()
+        try:
+            stats = ingestor.get_storage_stats()
+        except FileNotFoundError:
+            print("No assets directory found. Run 'ingest' first.", file=sys.stderr)
+            return
+
         source_count = database.count_source_videos()
         scene_count = database.count()
         tag_counts = database.list_tags_with_counts()
     finally:
-        database.close()
+        try:
+            database.close()
+        except Exception:
+            pass
 
     avg_scenes = scene_count / max(source_count, 1)
     total_gb = stats["total_size_gb"]

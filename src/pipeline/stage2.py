@@ -77,15 +77,39 @@ class Stage2Pipeline:
         brief_processor: BriefProcessor | None = None,
         asset_selector: AssetSelector | None = None,
     ) -> None:
+        self._owns_database = database is None
         self.database = database or AssetDatabase(settings.database_url)
         self.embedding_service = embedding_service or EmbeddingService()
         self.brief_processor = brief_processor or BriefProcessor()
         self.asset_selector = asset_selector or AssetSelector()
         self.stage1 = Stage1Pipeline()
 
+    def close(self) -> None:
+        """Close internally-created resources. No-op if database was injected."""
+        if self._owns_database:
+            try:
+                self.database.close()
+            except Exception:
+                logger.debug("Error closing database pool", exc_info=True)
+
     def render(self, brief: CreativeBrief) -> Stage2RenderResult:
         """Execute the full Stage 2 pipeline: brief → assets → render."""
         start = time.monotonic()
+
+        # Validate rendering params early (before spending on LLM/embedding calls)
+        if brief.caption_style not in CAPTION_PRESETS:
+            raise ValueError(
+                f"Unknown caption_style '{brief.caption_style}'. "
+                f"Available: {', '.join(sorted(CAPTION_PRESETS))}"
+            )
+        if brief.transition:
+            try:
+                TransitionType(brief.transition.lower())
+            except ValueError:
+                raise ValueError(
+                    f"Unknown transition '{brief.transition}'. "
+                    f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
+                ) from None
 
         if self.database.count() == 0:
             raise ValueError("No assets in database. Run 'ingest' first.")
@@ -147,11 +171,17 @@ class Stage2Pipeline:
 
             # Trimming needed — work with a mutable copy of assets
             assets = list(sa.assets)
+            for asset in assets:
+                if asset.duration_seconds is None:
+                    raise ValueError(
+                        f"Cannot trim segment {seg_idx}: asset '{asset.filename}' "
+                        f"has no duration_seconds"
+                    )
             overshoot = sa.total_duration - sa.segment.target_duration
 
             # Drop clips from end while overshoot >= last clip duration
-            while len(assets) > 1 and overshoot >= (assets[-1].duration_seconds or 0.0):
-                overshoot -= assets[-1].duration_seconds or 0.0
+            while len(assets) > 1 and overshoot >= assets[-1].duration_seconds:
+                overshoot -= assets[-1].duration_seconds
                 assets.pop()
 
             # Add untrimmed clips
@@ -172,7 +202,7 @@ class Stage2Pipeline:
                 )
 
             if overshoot > 0:
-                trimmed_dur = (last.duration_seconds or 0.0) - overshoot
+                trimmed_dur = last.duration_seconds - overshoot
                 if trimmed_dur <= 0:
                     raise ValueError(
                         f"Cannot trim segment {seg_idx}: overshoot ({overshoot:.2f}s) "
@@ -214,7 +244,7 @@ class Stage2Pipeline:
                 raise ValueError(
                     f"Unknown transition '{brief.transition}'. "
                     f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
-                )
+                ) from None
             transition = TransitionEffect(name=tt, duration=brief.transition_duration)
 
         caption_style = CAPTION_PRESETS.get(brief.caption_style)

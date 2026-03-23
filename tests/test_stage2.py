@@ -678,6 +678,120 @@ class TestCmdGenerate:
         assert "$0.002" in output
         assert "$0.018" in output
         assert "$0.020" in output
+        # Verify DB connection closed (I2/I3 regression guard)
+        mock_pipeline.database.close.assert_called_once()
+
+
+class TestCmdAssetsStats:
+    @patch("src.assets.ingest.AssetIngestor")
+    @patch("src.assets.embeddings.EmbeddingService")
+    @patch("src.assets.database.AssetDatabase")
+    def test_prints_stats(self, mock_db_cls, mock_emb_cls, mock_ingestor_cls, capsys):
+        """cmd_assets_stats prints formatted stats."""
+        from src.cli import cmd_assets_stats
+
+        mock_db = MagicMock()
+        mock_db.count_source_videos.return_value = 24
+        mock_db.count.return_value = 187
+        mock_db.list_tags_with_counts.return_value = [
+            ("lifestyle", 42), ("product", 38), ("nature", 29),
+        ]
+        mock_db_cls.return_value = mock_db
+
+        mock_ingestor = MagicMock()
+        mock_ingestor.get_storage_stats.return_value = {
+            "originals_count": 24,
+            "originals_size_gb": 1.8,
+            "scenes_count": 187,
+            "scenes_size_gb": 0.5,
+            "total_size_gb": 2.3,
+            "avg_scenes_per_source": 7.8,
+        }
+        mock_ingestor_cls.return_value = mock_ingestor
+
+        cmd_assets_stats()
+
+        output = capsys.readouterr().out
+        assert "Asset Library Stats" in output
+        assert "Source videos: 24" in output
+        assert "Scene clips: 187" in output
+        assert "7.8" in output
+        assert "2.3 GB" in output
+        assert "lifestyle (42)" in output
+        assert "product (38)" in output
+        mock_db.close.assert_called_once()
+
+
+class TestRenderEarlyValidation:
+    def test_invalid_caption_style_fails_before_llm(self):
+        """Invalid caption_style raises before BriefProcessor is called."""
+        pipeline = Stage2Pipeline(
+            database=MagicMock(), embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d", caption_style="nonexistent",
+        )
+        with pytest.raises(ValueError, match="Unknown caption_style"):
+            pipeline.render(brief)
+        pipeline.brief_processor.process.assert_not_called()
+
+    def test_invalid_transition_fails_before_llm(self):
+        """Invalid transition raises before BriefProcessor is called."""
+        pipeline = Stage2Pipeline(
+            database=MagicMock(), embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d", transition="bogus_transition",
+        )
+        with pytest.raises(ValueError, match="Unknown transition"):
+            pipeline.render(brief)
+        pipeline.brief_processor.process.assert_not_called()
+
+
+class TestPrepareClipsNoneDuration:
+    def test_none_duration_raises_during_trimming(self):
+        """ValueError raised when asset has None duration_seconds during trimming."""
+        pipeline = Stage2Pipeline(
+            database=MagicMock(), embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        asset = _make_asset_record("nodur.mp4", None, "/scenes/nodur.mp4")
+        sa = SegmentAssets(
+            segment=_make_segment(target_duration=5.0),
+            assets=[asset],
+            total_duration=8.0,
+            needs_trimming=True,
+            avg_content_score=0.8, avg_style_score=0.7,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with pytest.raises(ValueError, match="has no duration_seconds"):
+                pipeline._prepare_clips([sa], Path(tmp))
+
+
+class TestStage2PipelineClose:
+    def test_close_when_owns_database(self):
+        """close() calls database.close() when database was self-created."""
+        with patch("src.pipeline.stage2.AssetDatabase") as mock_db_cls:
+            with patch("src.pipeline.stage2.EmbeddingService"):
+                with patch("src.pipeline.stage2.BriefProcessor"):
+                    with patch("src.pipeline.stage2.AssetSelector"):
+                        pipeline = Stage2Pipeline()
+            pipeline.close()
+            mock_db_cls.return_value.close.assert_called_once()
+
+    def test_close_when_injected_database(self):
+        """close() does NOT close injected database."""
+        mock_db = MagicMock()
+        pipeline = Stage2Pipeline(
+            database=mock_db, embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        pipeline.close()
+        mock_db.close.assert_not_called()
 
 
 class TestBuildRenderBriefCaptionStyle:
