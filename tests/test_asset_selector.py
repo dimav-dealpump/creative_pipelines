@@ -1,6 +1,6 @@
 """Tests for AssetSelector and related dataclasses."""
 import uuid
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
@@ -231,3 +231,103 @@ class TestScoreCandidate:
         score = selector._score_candidate(asset, [query], style_anchor, 1.0, 5.0, set())
         # content_weight=0, style_weight=0.8, style_score=0, duration_fit=1.0*0.1
         assert abs(score - 0.1) < 0.01
+
+
+def _mock_db_returning(assets: list):
+    """Create a mock AssetDatabase that returns given assets for search_by_content."""
+    db = MagicMock()
+    db.search_by_content.return_value = assets
+    return db
+
+
+def _mock_embedding_service():
+    """Create a mock EmbeddingService that returns unit vectors."""
+    svc = MagicMock()
+    vec = np.zeros(1152, dtype=np.float32)
+    vec[0] = 1.0
+    svc.embed_text.return_value = vec
+    return svc
+
+
+class TestSelectForSegment:
+    def test_single_asset_covers_duration(self):
+        """One asset longer than target — selected, needs_trimming=True."""
+        selector = AssetSelector()
+        segment = _make_segment(target_duration=3.0)
+        asset = _make_asset_record(duration_seconds=5.0, filename="long.mp4")
+        asset.content_embedding = np.zeros(1152, dtype=np.float32)
+        asset.content_embedding[0] = 1.0
+
+        db = _mock_db_returning([asset])
+        svc = _mock_embedding_service()
+
+        sa = selector._select_for_segment(
+            segment=segment, database=db, embedding_service=svc,
+            style_anchor=None, style_consistency=0.4,
+            selected_asset_ids=set(), candidates_per_query=10,
+        )
+        assert len(sa.assets) == 1
+        assert sa.needs_trimming is True
+        assert sa.total_duration == 5.0
+
+    def test_multiple_short_assets_fill_duration(self):
+        """Multiple short clips fill the target duration."""
+        selector = AssetSelector()
+        segment = _make_segment(target_duration=10.0)
+        content_emb = np.zeros(1152, dtype=np.float32)
+        content_emb[0] = 1.0
+        assets = []
+        for i in range(5):
+            a = _make_asset_record(id=uuid.uuid4(), duration_seconds=3.0, filename=f"clip_{i}.mp4")
+            a.content_embedding = content_emb.copy()
+            assets.append(a)
+        db = _mock_db_returning(assets)
+        svc = _mock_embedding_service()
+
+        sa = selector._select_for_segment(
+            segment=segment, database=db, embedding_service=svc,
+            style_anchor=None, style_consistency=0.0,
+            selected_asset_ids=set(), candidates_per_query=10,
+        )
+        assert len(sa.assets) >= 3
+        assert sa.total_duration >= 10.0
+
+    def test_no_candidates_raises(self):
+        """Empty DB results raises ValueError."""
+        selector = AssetSelector()
+        segment = _make_segment()
+        db = _mock_db_returning([])
+        svc = _mock_embedding_service()
+
+        with pytest.raises(ValueError, match="No assets found"):
+            selector._select_for_segment(
+                segment=segment, database=db, embedding_service=svc,
+                style_anchor=None, style_consistency=0.0,
+                selected_asset_ids=set(), candidates_per_query=10,
+            )
+
+    def test_assets_missing_embeddings_skipped(self, caplog):
+        """Assets without content_embedding are skipped with warning."""
+        import logging
+        selector = AssetSelector()
+        segment = _make_segment(target_duration=3.0)
+
+        good_asset = _make_asset_record(duration_seconds=3.0, filename="good.mp4")
+        good_asset.content_embedding = np.zeros(1152, dtype=np.float32)
+        good_asset.content_embedding[0] = 1.0
+
+        bad_asset = _make_asset_record(id=uuid.uuid4(), duration_seconds=3.0, filename="bad.mp4", content_embedding=None)
+
+        db = _mock_db_returning([bad_asset, good_asset])
+        svc = _mock_embedding_service()
+
+        with caplog.at_level(logging.WARNING):
+            sa = selector._select_for_segment(
+                segment=segment, database=db, embedding_service=svc,
+                style_anchor=None, style_consistency=0.0,
+                selected_asset_ids=set(), candidates_per_query=10,
+            )
+
+        assert len(sa.assets) == 1
+        assert sa.assets[0].filename == "good.mp4"
+        assert "missing" in caplog.text.lower() or "skipping" in caplog.text.lower()

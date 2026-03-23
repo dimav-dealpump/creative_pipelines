@@ -89,3 +89,81 @@ class AssetSelector:
             + self.duration_weight * duration_fit
             + self.variety_weight * variety_score
         )
+
+    def _select_for_segment(
+        self,
+        segment: ScriptSegment,
+        database: AssetDatabase,
+        embedding_service: EmbeddingService,
+        style_anchor: np.ndarray | None,
+        style_consistency: float,
+        selected_asset_ids: set[UUID],
+        candidates_per_query: int,
+    ) -> SegmentAssets:
+        """Select assets for a single segment, filling target duration."""
+        query_embeddings = [
+            embedding_service.embed_text(q) for q in segment.visual_search_queries
+        ]
+        candidates: dict[UUID, AssetRecord] = {}
+        for q_emb in query_embeddings:
+            results = database.search_by_content(
+                embedding=q_emb, limit=candidates_per_query * 3
+            )
+            for asset in results:
+                if asset.id is not None and asset.id not in candidates:
+                    candidates[asset.id] = asset
+
+        valid: list[AssetRecord] = []
+        for asset in candidates.values():
+            if asset.content_embedding is None:
+                logger.warning("Skipping asset %s: missing content_embedding", asset.id)
+                continue
+            valid.append(asset)
+
+        if not valid:
+            raise ValueError(
+                f"No assets found for segment '{segment.segment_text[:50]}'"
+            )
+
+        scored = [
+            (self._score_candidate(
+                asset=a, query_embeddings=query_embeddings, style_anchor=style_anchor,
+                style_consistency=style_consistency,
+                segment_target_duration=segment.target_duration,
+                selected_asset_ids=selected_asset_ids,
+            ), a)
+            for a in valid
+        ]
+        scored.sort(key=lambda x: x[0], reverse=True)
+
+        picked: list[tuple[float, AssetRecord]] = []
+        total_dur = 0.0
+        used_in_segment: set[UUID] = set()
+        for score, asset in scored:
+            if asset.id in used_in_segment:
+                continue
+            picked.append((score, asset))
+            used_in_segment.add(asset.id)
+            total_dur += asset.duration_seconds or 0.0
+            if total_dur >= segment.target_duration:
+                break
+
+        assets = [a for _, a in picked]
+        content_scores = []
+        style_scores = []
+        for score, asset in picked:
+            cs = max(float(np.dot(q, asset.content_embedding)) for q in query_embeddings)
+            content_scores.append(cs)
+            if style_anchor is not None and asset.style_embedding is not None:
+                style_scores.append(float(np.dot(style_anchor, asset.style_embedding)))
+            else:
+                style_scores.append(0.0)
+
+        return SegmentAssets(
+            segment=segment,
+            assets=assets,
+            total_duration=total_dur,
+            needs_trimming=total_dur > segment.target_duration,
+            avg_content_score=sum(content_scores) / len(content_scores) if content_scores else 0.0,
+            avg_style_score=sum(style_scores) / len(style_scores) if style_scores else 0.0,
+        )
