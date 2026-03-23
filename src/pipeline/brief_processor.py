@@ -31,6 +31,11 @@ class CreativeBrief:
     style_consistency: float = 0.4
     style_anchor_mode: str = "first_clip"
     style_reference_path: Path | None = None
+    transition: str | None = None
+    transition_duration: float = 0.5
+    voice_id: str = "default"
+    caption_style: str = "bold_white"
+    output_path: Path = Path("output/final.mp4")
 
     def __post_init__(self) -> None:
         if self.duration_target <= 0:
@@ -95,6 +100,7 @@ class ProcessedBrief:
     segments: list[ScriptSegment]
     platform_specs: PlatformSpecs
     style_config: StyleConfig
+    processing_cost: float = 0.0
 
     @property
     def estimated_duration(self) -> float:
@@ -137,8 +143,8 @@ Rules:
             self._client = OpenAI(api_key=settings.openai_api_key)
         return self._client
 
-    def _call_llm(self, messages: list[dict]) -> dict:
-        """Call LLM and return parsed JSON response."""
+    def _call_llm(self, messages: list[dict]) -> tuple[dict, float]:
+        """Call LLM and return parsed JSON response with cost."""
         try:
             response = self._get_client().chat.completions.create(
                 model=self.model,
@@ -153,9 +159,19 @@ Rules:
 
         content = response.choices[0].message.content
         try:
-            return json.loads(content)
+            data = json.loads(content)
         except json.JSONDecodeError as e:
             raise ValueError(f"Failed to parse LLM response as JSON: {e}\nRaw: {content}")
+
+        if response.usage is not None:
+            cost = (
+                response.usage.prompt_tokens * 0.15
+                + response.usage.completion_tokens * 0.60
+            ) / 1_000_000
+        else:
+            cost = 0.0
+
+        return data, cost
 
     def process(self, brief: CreativeBrief) -> ProcessedBrief:
         """Transform a creative brief into a processed brief with timed segments."""
@@ -171,7 +187,7 @@ Rules:
             {"role": "system", "content": self.SYSTEM_PROMPT},
             {"role": "user", "content": user_msg},
         ]
-        raw = self._call_llm(messages)
+        raw, cost = self._call_llm(messages)
         full_script, segments = self._parse_response(raw, brief.duration_target)
 
         return ProcessedBrief(
@@ -183,6 +199,7 @@ Rules:
                 anchor_mode=brief.style_anchor_mode,
                 reference_path=brief.style_reference_path,
             ),
+            processing_cost=cost,
         )
 
     def _parse_response(

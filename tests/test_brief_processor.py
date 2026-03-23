@@ -158,13 +158,15 @@ class TestProcessedBrief:
         assert processed.estimated_duration == 30.0
 
 
-def _mock_openai(mock_openai_cls, response_dict):
+def _mock_openai(mock_openai_cls, response_dict, prompt_tokens=0, completion_tokens=0):
     """Set up mock OpenAI client returning the given response dict."""
     mock_client = MagicMock()
     mock_openai_cls.return_value = mock_client
     mock_response = MagicMock()
     mock_response.choices = [MagicMock()]
     mock_response.choices[0].message.content = json.dumps(response_dict)
+    mock_response.usage.prompt_tokens = prompt_tokens
+    mock_response.usage.completion_tokens = completion_tokens
     mock_client.chat.completions.create.return_value = mock_response
     return mock_client
 
@@ -174,8 +176,9 @@ class TestCallLlm:
     def test_call_llm_returns_parsed_json(self, mock_openai_cls):
         _mock_openai(mock_openai_cls, {"key": "value"})
         processor = BriefProcessor()
-        result = processor._call_llm([{"role": "user", "content": "test"}])
-        assert result == {"key": "value"}
+        data, cost = processor._call_llm([{"role": "user", "content": "test"}])
+        assert data == {"key": "value"}
+        assert isinstance(cost, float)
 
     @patch("src.pipeline.brief_processor.OpenAI")
     def test_call_llm_uses_configured_model(self, mock_openai_cls):
@@ -425,3 +428,135 @@ class TestProcess:
 
         assert "visual_style_hint" in caplog.text
         assert result.segments[0].visual_style_hint == ""
+
+
+class TestCreativeBriefNewFields:
+    def test_new_field_defaults(self):
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c", creative_direction="d"
+        )
+        assert brief.transition is None
+        assert brief.transition_duration == 0.5
+        assert brief.voice_id == "default"
+        assert brief.caption_style == "bold_white"
+        assert brief.output_path == Path("output/final.mp4")
+
+    def test_new_fields_can_be_set(self):
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c", creative_direction="d",
+            transition="fade",
+            transition_duration=1.0,
+            voice_id="en_us_001",
+            caption_style="minimal",
+            output_path=Path("out/custom.mp4"),
+        )
+        assert brief.transition == "fade"
+        assert brief.transition_duration == 1.0
+        assert brief.voice_id == "en_us_001"
+        assert brief.caption_style == "minimal"
+        assert brief.output_path == Path("out/custom.mp4")
+
+
+class TestProcessedBriefProcessingCost:
+    def test_processing_cost_defaults_to_zero(self):
+        segments = [
+            ScriptSegment(
+                segment_text="Hook",
+                segment_type="hook",
+                target_duration=5.0,
+                visual_search_queries=["test visual"],
+                visual_style_hint="fast cuts",
+            )
+        ]
+        processed = ProcessedBrief(
+            full_script="Hook",
+            segments=segments,
+            platform_specs=PlatformSpecs.for_platform("meta"),
+            style_config=StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None),
+        )
+        assert processed.processing_cost == 0.0
+
+    def test_processing_cost_can_be_set(self):
+        segments = [
+            ScriptSegment(
+                segment_text="Hook",
+                segment_type="hook",
+                target_duration=5.0,
+                visual_search_queries=["test visual"],
+                visual_style_hint="fast cuts",
+            )
+        ]
+        processed = ProcessedBrief(
+            full_script="Hook",
+            segments=segments,
+            platform_specs=PlatformSpecs.for_platform("meta"),
+            style_config=StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None),
+            processing_cost=0.00042,
+        )
+        assert processed.processing_cost == 0.00042
+
+
+class TestCallLlmReturnsTuple:
+    @patch("src.pipeline.brief_processor.OpenAI")
+    def test_call_llm_returns_tuple(self, mock_openai_cls):
+        mock_client = MagicMock()
+        mock_openai_cls.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = json.dumps({"key": "value"})
+        mock_response.usage.prompt_tokens = 100
+        mock_response.usage.completion_tokens = 50
+        mock_client.chat.completions.create.return_value = mock_response
+
+        processor = BriefProcessor()
+        result = processor._call_llm([{"role": "user", "content": "test"}])
+        assert isinstance(result, tuple)
+        assert len(result) == 2
+
+    @patch("src.pipeline.brief_processor.OpenAI")
+    def test_call_llm_cost_calculation(self, mock_openai_cls):
+        mock_client = MagicMock()
+        mock_openai_cls.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = json.dumps({"key": "value"})
+        mock_response.usage.prompt_tokens = 1_000_000
+        mock_response.usage.completion_tokens = 1_000_000
+        mock_client.chat.completions.create.return_value = mock_response
+
+        processor = BriefProcessor()
+        data, cost = processor._call_llm([{"role": "user", "content": "test"}])
+        # cost = (1_000_000 * 0.15 + 1_000_000 * 0.60) / 1_000_000 = 0.75
+        assert abs(cost - 0.75) < 1e-9
+        assert data == {"key": "value"}
+
+    @patch("src.pipeline.brief_processor.OpenAI")
+    def test_call_llm_no_usage_returns_zero_cost(self, mock_openai_cls):
+        mock_client = MagicMock()
+        mock_openai_cls.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = json.dumps({"key": "value"})
+        mock_response.usage = None
+        mock_client.chat.completions.create.return_value = mock_response
+
+        processor = BriefProcessor()
+        data, cost = processor._call_llm([{"role": "user", "content": "test"}])
+        assert cost == 0.0
+        assert data == {"key": "value"}
+
+
+class TestProcessPopulatesProcessingCost:
+    @patch("src.pipeline.brief_processor.BriefProcessor._call_llm")
+    def test_process_propagates_cost(self, mock_call_llm):
+        mock_call_llm.return_value = (MOCK_LLM_RESPONSE, 0.00123)
+        processor = BriefProcessor()
+        result = processor.process(_make_brief())
+        assert abs(result.processing_cost - 0.00123) < 1e-9
+
+    @patch("src.pipeline.brief_processor.BriefProcessor._call_llm")
+    def test_process_zero_cost(self, mock_call_llm):
+        mock_call_llm.return_value = (MOCK_LLM_RESPONSE, 0.0)
+        processor = BriefProcessor()
+        result = processor.process(_make_brief())
+        assert result.processing_cost == 0.0
