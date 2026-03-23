@@ -15,7 +15,7 @@ from pathlib import Path
 
 from src.assets.database import AssetDatabase
 from src.assets.embeddings import EmbeddingService
-from src.captions.ass_generator import CaptionStyle
+from src.captions.ass_generator import CAPTION_PRESETS
 from src.config import settings
 from src.ffmpeg.transitions import TransitionEffect, TransitionType
 from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult
@@ -28,13 +28,6 @@ from src.pipeline.brief_processor import (
     SegmentType,
 )
 from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
-
-CAPTION_PRESETS: dict[str, CaptionStyle] = {
-    "bold_white": CaptionStyle.BOLD_WHITE,
-    "yellow_highlight": CaptionStyle.YELLOW_HIGHLIGHT,
-    "minimal_clean": CaptionStyle.MINIMAL_CLEAN,
-    "word_highlight": CaptionStyle.WORD_HIGHLIGHT,
-}
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +132,9 @@ class Stage2Pipeline:
         all_clips: list[Path] = []
 
         for seg_idx, sa in enumerate(segment_assets_list):
+            if not sa.assets:
+                raise ValueError(f"Segment {seg_idx} has no assets")
+
             if not sa.needs_trimming:
                 for asset in sa.assets:
                     clip_path = Path(asset.file_path)
@@ -177,6 +173,11 @@ class Stage2Pipeline:
 
             if overshoot > 0:
                 trimmed_dur = (last.duration_seconds or 0.0) - overshoot
+                if trimmed_dur <= 0:
+                    raise ValueError(
+                        f"Cannot trim segment {seg_idx}: overshoot ({overshoot:.2f}s) "
+                        f"exceeds remaining clip duration ({last.duration_seconds}s)"
+                    )
                 trimmed_path = temp_dir / f"seg{seg_idx}_trimmed_{last.filename}"
                 result = subprocess.run(
                     [
@@ -247,8 +248,8 @@ class Stage2Pipeline:
         for sa in selection.segment_assets:
             for asset in sa.assets:
                 selected_assets.append(SelectedAssetInfo(
-                    asset_id=str(asset.id),
-                    source_video_id=str(asset.source_video_id),
+                    asset_id=str(asset.id) if asset.id else "",
+                    source_video_id=str(asset.source_video_id) if asset.source_video_id else "",
                     filename=asset.filename,
                 ))
             segment_breakdown.append(SegmentBreakdown(

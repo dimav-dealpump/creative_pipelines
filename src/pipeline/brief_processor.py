@@ -53,6 +53,11 @@ class CreativeBrief:
                 f"Unknown style_anchor_mode '{self.style_anchor_mode}'. "
                 f"Valid: {list(VALID_ANCHOR_MODES)}"
             )
+        if self.transition is not None and not (0.1 <= self.transition_duration <= 2.0):
+            raise ValueError(
+                f"transition_duration must be between 0.1 and 2.0, "
+                f"got {self.transition_duration}"
+            )
 
 
 @dataclass

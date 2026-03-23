@@ -233,6 +233,44 @@ class TestPrepareClips:
                 with pytest.raises(RuntimeError, match="ffmpeg trim failed"):
                     pipeline._prepare_clips([sa], Path(tmp))
 
+    def test_empty_assets_raises(self):
+        """ValueError raised when segment has no assets."""
+        pipeline = Stage2Pipeline(
+            database=MagicMock(), embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        sa = SegmentAssets(
+            segment=_make_segment(target_duration=5.0),
+            assets=[],
+            total_duration=0.0,
+            needs_trimming=False,
+            avg_content_score=0.0, avg_style_score=0.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with pytest.raises(ValueError, match="has no assets"):
+                pipeline._prepare_clips([sa], Path(tmp))
+
+    def test_negative_trimmed_duration_raises(self):
+        """ValueError when overshoot exceeds all remaining clip duration."""
+        pipeline = Stage2Pipeline(
+            database=MagicMock(), embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        # Single clip of 3s, but target is 1s → overshoot 2s, trimmed_dur = 3-2 = 1s (ok)
+        # Single clip of 3s, but total_duration claimed as 10s, target 1s → overshoot 9s > 3s
+        asset = _make_asset_record("a.mp4", 3.0, "/scenes/a.mp4")
+        sa = SegmentAssets(
+            segment=_make_segment(target_duration=1.0),
+            assets=[asset],
+            total_duration=10.0,
+            needs_trimming=True,
+            avg_content_score=0.8, avg_style_score=0.7,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("src.pipeline.stage2.Path.exists", return_value=True):
+                with pytest.raises(ValueError, match="Cannot trim segment"):
+                    pipeline._prepare_clips([sa], Path(tmp))
+
 
 class TestStage2PipelineInit:
     def test_injected_deps(self):
@@ -375,6 +413,34 @@ class TestBuildResult:
         assert len(result.segment_breakdown) == 2
         assert result.segment_breakdown[0].segment_type == "hook"
         assert result.segment_breakdown[1].segment_type == "body"
+
+    def test_none_source_video_id_produces_empty_string(self):
+        """Assets with None source_video_id should produce empty string, not 'None'."""
+        pipeline = Stage2Pipeline(
+            database=MagicMock(), embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        render_result = RenderResult(
+            output_path=Path("output/test.mp4"),
+            duration=10.0, voiceover_cost=0.01, render_time_seconds=5.0,
+        )
+        processed = _make_processed_brief(cost=0.0)
+
+        asset = _make_asset_record("orphan.mp4", 5.0)
+        asset.source_video_id = None  # orphaned asset
+        sa = SegmentAssets(
+            segment=_make_segment("hook", 5.0), assets=[asset],
+            total_duration=5.0, needs_trimming=False,
+            avg_content_score=0.8, avg_style_score=0.7,
+        )
+        selection = SelectionResult(
+            segment_assets=[sa], style_anchor_asset_id=None,
+            style_coherence_score=1.0, anchor_mode="first_clip",
+        )
+
+        result = pipeline._build_result(render_result, processed, selection, elapsed=5.0)
+        assert result.selected_assets[0].source_video_id == ""
+        assert result.selected_assets[0].source_video_id != "None"
 
 
 def _make_selection_result():

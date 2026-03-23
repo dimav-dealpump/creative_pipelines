@@ -86,6 +86,30 @@ class TestCreativeBriefValidation:
                 creative_direction="d", style_anchor_mode="banana",
             )
 
+    def test_transition_duration_too_low_raises(self):
+        with pytest.raises(ValueError, match="transition_duration"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                creative_direction="d", transition="dissolve",
+                transition_duration=0.05,
+            )
+
+    def test_transition_duration_too_high_raises(self):
+        with pytest.raises(ValueError, match="transition_duration"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                creative_direction="d", transition="dissolve",
+                transition_duration=3.0,
+            )
+
+    def test_transition_duration_not_validated_without_transition(self):
+        """When transition is None, transition_duration is not validated."""
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d", transition_duration=5.0,
+        )
+        assert brief.transition_duration == 5.0  # allowed when no transition set
+
 
 class TestStyleConfig:
     def test_style_config_from_brief(self):

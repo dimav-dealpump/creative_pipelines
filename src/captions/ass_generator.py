@@ -44,6 +44,13 @@ CaptionStyle.WORD_HIGHLIGHT = CaptionStyle(
     outline_width=4,
 )
 
+CAPTION_PRESETS: dict[str, CaptionStyle] = {
+    "bold_white": CaptionStyle.BOLD_WHITE,
+    "yellow_highlight": CaptionStyle.YELLOW_HIGHLIGHT,
+    "minimal_clean": CaptionStyle.MINIMAL_CLEAN,
+    "word_highlight": CaptionStyle.WORD_HIGHLIGHT,
+}
+
 
 def _group_words(
     word_timestamps: list[WordTimestamp],

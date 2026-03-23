@@ -44,7 +44,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from src.captions.ass_generator import CaptionStyle
+from src.captions.ass_generator import CAPTION_PRESETS, CaptionStyle
 from src.ffmpeg.transitions import TransitionEffect, TransitionType, get_available_transitions
 
 # ---------------------------------------------------------------------------
@@ -71,12 +71,7 @@ Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,Test subtitle
 # Style map
 # ---------------------------------------------------------------------------
 
-STYLE_MAP: dict[str, CaptionStyle] = {
-    "bold_white": CaptionStyle.BOLD_WHITE,
-    "yellow_highlight": CaptionStyle.YELLOW_HIGHLIGHT,
-    "minimal_clean": CaptionStyle.MINIMAL_CLEAN,
-    "word_highlight": CaptionStyle.WORD_HIGHLIGHT,
-}
+STYLE_MAP = CAPTION_PRESETS  # alias for backward compatibility
 
 
 # ---------------------------------------------------------------------------
@@ -453,7 +448,10 @@ def cmd_generate(args: argparse.Namespace) -> None:
 
     try:
         pipeline = Stage2Pipeline()
-        result = pipeline.render(brief)
+        try:
+            result = pipeline.render(brief)
+        finally:
+            pipeline.database.close()
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -495,13 +493,16 @@ def cmd_assets_stats() -> None:
     from src.config import settings
 
     database = AssetDatabase(settings.database_url)
-    embedding_service = EmbeddingService()
-    ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+    try:
+        embedding_service = EmbeddingService()
+        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
 
-    stats = ingestor.get_storage_stats()
-    source_count = database.count_source_videos()
-    scene_count = database.count()
-    tag_counts = database.list_tags_with_counts()
+        stats = ingestor.get_storage_stats()
+        source_count = database.count_source_videos()
+        scene_count = database.count()
+        tag_counts = database.list_tags_with_counts()
+    finally:
+        database.close()
 
     avg_scenes = scene_count / max(source_count, 1)
     total_gb = stats["total_size_gb"]
