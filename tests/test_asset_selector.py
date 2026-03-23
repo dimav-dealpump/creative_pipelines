@@ -122,3 +122,112 @@ class TestAssetSelectorInit:
         )
         assert selector.candidates_per_query == 20
         assert selector.content_style_budget == 0.9
+
+
+class TestScoreCandidate:
+    def _make_selector(self, **kwargs):
+        return AssetSelector(**kwargs)
+
+    def test_content_only_no_style_anchor(self):
+        """With no style anchor, score is purely content + duration."""
+        selector = self._make_selector()
+        content_emb = np.zeros(1152, dtype=np.float32)
+        content_emb[0] = 1.0
+        asset = _make_asset_record(content_embedding=content_emb, duration_seconds=10.0)
+
+        query_emb = np.zeros(1152, dtype=np.float32)
+        query_emb[0] = 1.0
+
+        score = selector._score_candidate(
+            asset=asset, query_embeddings=[query_emb], style_anchor=None,
+            style_consistency=0.4, segment_target_duration=10.0, selected_asset_ids=set(),
+        )
+        # content_weight = 0.6 * 0.8 = 0.48, content_score = 1.0
+        # style_weight = 0.4 * 0.8 = 0.32, style_score = 0.0 (no anchor)
+        # duration_fit = 1.0, duration_weight = 0.1
+        # variety = 0.0, variety_weight = 0.1
+        # total = 0.48 + 0.0 + 0.1 + 0.0 = 0.58
+        assert abs(score - 0.58) < 0.01
+
+    def test_style_consistency_shifts_ranking(self):
+        """Higher style_consistency should favor style-close candidates."""
+        selector = self._make_selector()
+        content_a = np.zeros(1152, dtype=np.float32)
+        content_a[0] = 1.0
+        style_a = np.zeros(149, dtype=np.float32)
+        style_a[1] = 1.0
+        asset_a = _make_asset_record(content_embedding=content_a, style_embedding=style_a, duration_seconds=5.0)
+
+        content_b = np.zeros(1152, dtype=np.float32)
+        content_b[1] = 1.0
+        style_b = np.zeros(149, dtype=np.float32)
+        style_b[0] = 1.0
+        asset_b = _make_asset_record(content_embedding=content_b, style_embedding=style_b, duration_seconds=5.0)
+
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        style_anchor = np.zeros(149, dtype=np.float32)
+        style_anchor[0] = 1.0
+
+        score_a_low = selector._score_candidate(asset_a, [query], style_anchor, 0.2, 5.0, set())
+        score_b_low = selector._score_candidate(asset_b, [query], style_anchor, 0.2, 5.0, set())
+        assert score_a_low > score_b_low  # content wins at low consistency
+
+        score_a_high = selector._score_candidate(asset_a, [query], style_anchor, 0.8, 5.0, set())
+        score_b_high = selector._score_candidate(asset_b, [query], style_anchor, 0.8, 5.0, set())
+        assert score_b_high > score_a_high  # style wins at high consistency
+
+    def test_duration_fit(self):
+        """Closer duration to target scores higher."""
+        selector = self._make_selector()
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        asset_close = _make_asset_record(duration_seconds=9.0)
+        asset_close.content_embedding = query.copy()
+        asset_far = _make_asset_record(duration_seconds=2.0)
+        asset_far.content_embedding = query.copy()
+        score_close = selector._score_candidate(asset_close, [query], None, 0.0, 10.0, set())
+        score_far = selector._score_candidate(asset_far, [query], None, 0.0, 10.0, set())
+        assert score_close > score_far
+
+    def test_variety_penalty(self):
+        """Already-selected assets get penalized."""
+        selector = self._make_selector()
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        asset_id = uuid.uuid4()
+        asset = _make_asset_record(id=asset_id, duration_seconds=5.0)
+        asset.content_embedding = query.copy()
+        score_fresh = selector._score_candidate(asset, [query], None, 0.0, 5.0, set())
+        score_reused = selector._score_candidate(asset, [query], None, 0.0, 5.0, {asset_id})
+        assert score_fresh > score_reused
+
+    def test_zero_style_consistency(self):
+        """style_consistency=0 means zero style weight."""
+        selector = self._make_selector()
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        style_anchor = np.zeros(149, dtype=np.float32)
+        style_anchor[0] = 1.0
+        asset = _make_asset_record(duration_seconds=5.0)
+        asset.content_embedding = np.zeros(1152, dtype=np.float32)
+        asset.content_embedding[1] = 1.0
+        asset.style_embedding = style_anchor.copy()
+        score = selector._score_candidate(asset, [query], style_anchor, 0.0, 5.0, set())
+        # content_weight=0.8, content_score=0, style_weight=0, duration_fit=1.0*0.1
+        assert abs(score - 0.1) < 0.01
+
+    def test_full_style_consistency(self):
+        """style_consistency=1.0 means zero content weight."""
+        selector = self._make_selector()
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        style_anchor = np.zeros(149, dtype=np.float32)
+        style_anchor[0] = 1.0
+        asset = _make_asset_record(duration_seconds=5.0)
+        asset.content_embedding = query.copy()
+        asset.style_embedding = np.zeros(149, dtype=np.float32)
+        asset.style_embedding[1] = 1.0
+        score = selector._score_candidate(asset, [query], style_anchor, 1.0, 5.0, set())
+        # content_weight=0, style_weight=0.8, style_score=0, duration_fit=1.0*0.1
+        assert abs(score - 0.1) < 0.01

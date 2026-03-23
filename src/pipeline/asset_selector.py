@@ -50,3 +50,42 @@ class AssetSelector:
         self.content_style_budget = content_style_budget
         self.duration_weight = duration_weight
         self.variety_weight = variety_weight
+
+    def _score_candidate(
+        self,
+        asset: AssetRecord,
+        query_embeddings: list[np.ndarray],
+        style_anchor: np.ndarray | None,
+        style_consistency: float,
+        segment_target_duration: float,
+        selected_asset_ids: set[UUID],
+    ) -> float:
+        """Score a candidate asset with composite formula."""
+        content_weight = (1 - style_consistency) * self.content_style_budget
+        style_weight = style_consistency * self.content_style_budget
+
+        content_score = max(
+            float(np.dot(q, asset.content_embedding)) for q in query_embeddings
+        )
+
+        if style_anchor is not None and asset.style_embedding is not None:
+            style_score = float(np.dot(style_anchor, asset.style_embedding))
+        else:
+            style_score = 0.0
+
+        dur = asset.duration_seconds or 0.0
+        if segment_target_duration > 0:
+            duration_fit = max(
+                0.0, 1.0 - abs(dur - segment_target_duration) / segment_target_duration
+            )
+        else:
+            duration_fit = 0.0
+
+        variety_score = -0.3 if asset.id in selected_asset_ids else 0.0
+
+        return (
+            content_weight * content_score
+            + style_weight * style_score
+            + self.duration_weight * duration_fit
+            + self.variety_weight * variety_score
+        )
