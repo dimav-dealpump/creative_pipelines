@@ -1,5 +1,6 @@
 """Tests for AssetSelector and related dataclasses."""
 import uuid
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -10,7 +11,7 @@ from src.pipeline.asset_selector import (
     SegmentAssets,
     SelectionResult,
 )
-from src.pipeline.brief_processor import ScriptSegment
+from src.pipeline.brief_processor import ScriptSegment, StyleConfig
 
 
 def _make_segment(**overrides) -> ScriptSegment:
@@ -363,3 +364,127 @@ class TestStyleCoherence:
     def test_empty_list_returns_one(self):
         selector = AssetSelector()
         assert selector._compute_coherence([]) == 1.0
+
+
+def _setup_select_mocks(assets_by_segment=None, num_assets=3):
+    """Set up DB and embedding service mocks for select() tests."""
+    if assets_by_segment is None:
+        content_emb = np.zeros(1152, dtype=np.float32)
+        content_emb[0] = 1.0
+        style_emb = np.zeros(149, dtype=np.float32)
+        style_emb[0] = 1.0
+        assets_by_segment = []
+        for i in range(num_assets):
+            a = _make_asset_record(id=uuid.uuid4(), filename=f"clip_{i}.mp4", duration_seconds=5.0)
+            a.content_embedding = content_emb.copy()
+            a.style_embedding = style_emb.copy()
+            assets_by_segment.append(a)
+
+    db = MagicMock()
+    db.search_by_content.return_value = assets_by_segment
+    svc = MagicMock()
+    text_emb = np.zeros(1152, dtype=np.float32)
+    text_emb[0] = 1.0
+    svc.embed_text.return_value = text_emb
+    return db, svc
+
+
+class TestSelectFirstClipMode:
+    def test_hook_asset_becomes_style_anchor(self):
+        db, svc = _setup_select_mocks()
+        selector = AssetSelector()
+        segments = [
+            _make_segment(segment_type="hook", target_duration=3.0),
+            _make_segment(segment_type="body", target_duration=20.0),
+            _make_segment(segment_type="cta", target_duration=5.0),
+        ]
+        style_config = StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None)
+        result = selector.select(segments, style_config, db, svc)
+        assert result.style_anchor_asset_id is not None
+        assert len(result.segment_assets) == 3
+        hook_assets = result.segment_assets[0].assets
+        assert result.style_anchor_asset_id == hook_assets[0].id
+
+
+class TestSelectReferenceClipMode:
+    def test_reference_clip_uses_provided_path(self):
+        db, svc = _setup_select_mocks()
+        ref_style = np.zeros(149, dtype=np.float32)
+        ref_style[0] = 1.0
+        svc.compute_style_vector.return_value = ref_style
+        selector = AssetSelector()
+        segments = [_make_segment(segment_type="hook", target_duration=3.0)]
+        ref_path = Path("/ref/style.mp4")
+        style_config = StyleConfig(consistency=0.5, anchor_mode="reference_clip", reference_path=ref_path)
+        with patch("src.pipeline.asset_selector.Path.exists", return_value=True):
+            result = selector.select(segments, style_config, db, svc)
+        svc.compute_style_vector.assert_called_once_with(ref_path)
+        assert result.style_anchor_asset_id is None
+        assert result.anchor_mode == "reference_clip"
+
+    def test_reference_clip_none_path_raises(self):
+        selector = AssetSelector()
+        segments = [_make_segment()]
+        style_config = StyleConfig(consistency=0.5, anchor_mode="reference_clip", reference_path=None)
+        db, svc = _setup_select_mocks()
+        with pytest.raises(ValueError, match="reference_path"):
+            selector.select(segments, style_config, db, svc)
+
+    def test_reference_clip_missing_file_raises(self):
+        selector = AssetSelector()
+        segments = [_make_segment()]
+        style_config = StyleConfig(consistency=0.5, anchor_mode="reference_clip", reference_path=Path("/nonexistent/file.mp4"))
+        db, svc = _setup_select_mocks()
+        with pytest.raises(FileNotFoundError):
+            selector.select(segments, style_config, db, svc)
+
+
+class TestSelectAverageMode:
+    def test_average_mode_reranks(self):
+        db, svc = _setup_select_mocks()
+        selector = AssetSelector()
+        segments = [
+            _make_segment(segment_type="hook", target_duration=3.0),
+            _make_segment(segment_type="body", target_duration=5.0),
+        ]
+        style_config = StyleConfig(consistency=0.4, anchor_mode="average", reference_path=None)
+        result = selector.select(segments, style_config, db, svc)
+        assert result.style_anchor_asset_id is None
+        assert result.anchor_mode == "average"
+        assert len(result.segment_assets) == 2
+        assert result.style_coherence_score >= 0.0
+
+
+class TestSelectIntegration:
+    def test_happy_path_three_segments(self):
+        db, svc = _setup_select_mocks(num_assets=5)
+        selector = AssetSelector()
+        segments = [
+            _make_segment(segment_type="hook", target_duration=3.0),
+            _make_segment(segment_type="body", target_duration=20.0),
+            _make_segment(segment_type="cta", target_duration=5.0),
+        ]
+        style_config = StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None)
+        result = selector.select(segments, style_config, db, svc)
+        assert len(result.segment_assets) == 3
+        assert result.style_coherence_score >= 0.0
+        for sa in result.segment_assets:
+            assert len(sa.assets) >= 1
+            assert sa.total_duration > 0
+
+    def test_empty_segments_raises(self):
+        selector = AssetSelector()
+        db, svc = _setup_select_mocks()
+        style_config = StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None)
+        with pytest.raises(ValueError, match="segments"):
+            selector.select([], style_config, db, svc)
+
+    def test_candidates_per_query_override(self):
+        db, svc = _setup_select_mocks()
+        selector = AssetSelector(candidates_per_query=5)
+        segments = [_make_segment(segment_type="hook", target_duration=3.0)]
+        style_config = StyleConfig(consistency=0.0, anchor_mode="first_clip", reference_path=None)
+        selector.select(segments, style_config, db, svc, candidates_per_query=20)
+        # Check that the DB was called with the overridden limit
+        for call in db.search_by_content.call_args_list:
+            assert call.kwargs.get("limit", call[1].get("limit") if len(call[1]) > 1 else None) == 60

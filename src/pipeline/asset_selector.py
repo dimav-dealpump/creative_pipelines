@@ -183,3 +183,185 @@ class AssetSelector:
             avg_content_score=sum(content_scores) / len(content_scores) if content_scores else 0.0,
             avg_style_score=sum(style_scores) / len(style_scores) if style_scores else 0.0,
         )
+
+    def select(
+        self,
+        segments: list[ScriptSegment],
+        style_config: StyleConfig,
+        database: AssetDatabase,
+        embedding_service: EmbeddingService,
+        candidates_per_query: int | None = None,
+    ) -> SelectionResult:
+        """Select assets for all segments based on style config and anchor mode."""
+        if not segments:
+            raise ValueError("segments list must not be empty")
+
+        k = candidates_per_query if candidates_per_query is not None else self.candidates_per_query
+
+        if style_config.anchor_mode == "reference_clip":
+            return self._select_reference_clip(segments, style_config, database, embedding_service, k)
+        elif style_config.anchor_mode == "first_clip":
+            return self._select_first_clip(segments, style_config, database, embedding_service, k)
+        elif style_config.anchor_mode == "average":
+            return self._select_average(segments, style_config, database, embedding_service, k)
+        else:
+            raise ValueError(f"Unknown anchor_mode: {style_config.anchor_mode}")
+
+    def _select_first_clip(self, segments, style_config, database, embedding_service, k):
+        """first_clip mode: hook's top asset sets the style anchor."""
+        hook_idx = 0
+        for i, seg in enumerate(segments):
+            if seg.segment_type == "hook":
+                hook_idx = i
+                break
+
+        selected_asset_ids: set[UUID] = set()
+        segment_assets_list: list[SegmentAssets] = [None] * len(segments)
+
+        hook_sa = self._select_for_segment(
+            segment=segments[hook_idx], database=database, embedding_service=embedding_service,
+            style_anchor=None, style_consistency=style_config.consistency,
+            selected_asset_ids=selected_asset_ids, candidates_per_query=k,
+        )
+        segment_assets_list[hook_idx] = hook_sa
+        style_anchor = hook_sa.assets[0].style_embedding
+        style_anchor_asset_id = hook_sa.assets[0].id
+        for a in hook_sa.assets:
+            if a.id:
+                selected_asset_ids.add(a.id)
+
+        for i, seg in enumerate(segments):
+            if i == hook_idx:
+                continue
+            sa = self._select_for_segment(
+                segment=seg, database=database, embedding_service=embedding_service,
+                style_anchor=style_anchor, style_consistency=style_config.consistency,
+                selected_asset_ids=selected_asset_ids, candidates_per_query=k,
+            )
+            segment_assets_list[i] = sa
+            for a in sa.assets:
+                if a.id:
+                    selected_asset_ids.add(a.id)
+
+        all_assets = [a for sa in segment_assets_list for a in sa.assets]
+        coherence = self._compute_coherence(all_assets)
+
+        return SelectionResult(
+            segment_assets=segment_assets_list,
+            style_anchor_asset_id=style_anchor_asset_id,
+            style_coherence_score=coherence,
+            anchor_mode="first_clip",
+        )
+
+    def _select_reference_clip(self, segments, style_config, database, embedding_service, k):
+        """reference_clip mode: style anchor from external reference file."""
+        if style_config.reference_path is None:
+            raise ValueError("reference_clip mode requires reference_path, got None")
+        if not Path(style_config.reference_path).exists():
+            raise FileNotFoundError(f"Reference clip not found: {style_config.reference_path}")
+
+        style_anchor = embedding_service.compute_style_vector(style_config.reference_path)
+
+        selected_asset_ids: set[UUID] = set()
+        segment_assets_list: list[SegmentAssets] = []
+        for seg in segments:
+            sa = self._select_for_segment(
+                segment=seg, database=database, embedding_service=embedding_service,
+                style_anchor=style_anchor, style_consistency=style_config.consistency,
+                selected_asset_ids=selected_asset_ids, candidates_per_query=k,
+            )
+            segment_assets_list.append(sa)
+            for a in sa.assets:
+                if a.id:
+                    selected_asset_ids.add(a.id)
+
+        all_assets = [a for sa in segment_assets_list for a in sa.assets]
+        return SelectionResult(
+            segment_assets=segment_assets_list,
+            style_anchor_asset_id=None,
+            style_coherence_score=self._compute_coherence(all_assets),
+            anchor_mode="reference_clip",
+            reference_path=style_config.reference_path,
+        )
+
+    def _select_average(self, segments, style_config, database, embedding_service, k):
+        """average mode: content-only first pass, compute mean style, re-rank cached candidates."""
+        # First pass: fetch candidates and select content-only
+        per_segment_candidates: list[tuple[ScriptSegment, list[np.ndarray], list]] = []
+        first_pass_picks: list[AssetRecord] = []
+
+        for seg in segments:
+            query_embeddings = [
+                embedding_service.embed_text(q) for q in seg.visual_search_queries
+            ]
+            candidates: dict[UUID, AssetRecord] = {}
+            for q_emb in query_embeddings:
+                results = database.search_by_content(embedding=q_emb, limit=k * 5 * 3)
+                for asset in results:
+                    if asset.id is not None and asset.id not in candidates:
+                        if asset.content_embedding is not None:
+                            candidates[asset.id] = asset
+                        else:
+                            logger.warning("Skipping asset %s: missing content_embedding", asset.id)
+            valid = list(candidates.values())
+            if not valid:
+                raise ValueError(f"No assets found for segment '{seg.segment_text[:50]}'")
+
+            per_segment_candidates.append((seg, query_embeddings, valid))
+
+            scored = [(self._score_candidate(a, query_embeddings, None, style_config.consistency,
+                                            seg.target_duration, set()), a) for a in valid]
+            scored.sort(key=lambda x: x[0], reverse=True)
+            first_pass_picks.append(scored[0][1])
+
+        # Compute mean style anchor
+        style_vecs = [a.style_embedding for a in first_pass_picks if a.style_embedding is not None]
+        if style_vecs:
+            mean_style = np.mean(style_vecs, axis=0).astype(np.float32)
+            norm = np.linalg.norm(mean_style)
+            if norm > 0:
+                mean_style = mean_style / norm
+        else:
+            mean_style = None
+
+        # Second pass: re-rank cached candidates
+        selected_asset_ids: set[UUID] = set()
+        segment_assets_list: list[SegmentAssets] = []
+        for seg, query_embeddings, valid in per_segment_candidates:
+            scored = [(self._score_candidate(a, query_embeddings, mean_style,
+                                            style_config.consistency, seg.target_duration,
+                                            selected_asset_ids), a) for a in valid]
+            scored.sort(key=lambda x: x[0], reverse=True)
+            picked = []
+            total_dur = 0.0
+            used_in_segment: set[UUID] = set()
+            for score, asset in scored:
+                if asset.id in used_in_segment:
+                    continue
+                picked.append((score, asset))
+                used_in_segment.add(asset.id)
+                total_dur += asset.duration_seconds or 0.0
+                if total_dur >= seg.target_duration:
+                    break
+
+            assets = [a for _, a in picked]
+            content_scores = [max(float(np.dot(q, a.content_embedding)) for q in query_embeddings) for a in assets]
+            style_scores = [float(np.dot(mean_style, a.style_embedding)) if mean_style is not None and a.style_embedding is not None else 0.0 for a in assets]
+
+            segment_assets_list.append(SegmentAssets(
+                segment=seg, assets=assets, total_duration=total_dur,
+                needs_trimming=total_dur > seg.target_duration,
+                avg_content_score=sum(content_scores) / len(content_scores) if content_scores else 0.0,
+                avg_style_score=sum(style_scores) / len(style_scores) if style_scores else 0.0,
+            ))
+            for a in assets:
+                if a.id:
+                    selected_asset_ids.add(a.id)
+
+        all_assets = [a for sa in segment_assets_list for a in sa.assets]
+        return SelectionResult(
+            segment_assets=segment_assets_list,
+            style_anchor_asset_id=None,
+            style_coherence_score=self._compute_coherence(all_assets),
+            anchor_mode="average",
+        )
