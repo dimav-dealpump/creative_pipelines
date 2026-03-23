@@ -24,6 +24,8 @@ class SegmentAssets:
     needs_trimming: bool
     avg_content_score: float
     avg_style_score: float
+    per_asset_content_scores: list[float] = field(default_factory=list)
+    per_asset_style_scores: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -46,6 +48,13 @@ class AssetSelector:
         duration_weight: float = 0.1,
         variety_weight: float = 0.1,
     ) -> None:
+        total = content_style_budget + duration_weight + variety_weight
+        if abs(total - 1.0) > 0.01:
+            raise ValueError(
+                f"Weights must sum to 1.0, got {total:.2f} "
+                f"(content_style_budget={content_style_budget}, "
+                f"duration_weight={duration_weight}, variety_weight={variety_weight})"
+            )
         self.candidates_per_query = candidates_per_query
         self.content_style_budget = content_style_budget
         self.duration_weight = duration_weight
@@ -65,7 +74,8 @@ class AssetSelector:
             for j in range(i + 1, len(style_vecs)):
                 similarities.append(float(np.dot(style_vecs[i], style_vecs[j])))
 
-        return sum(similarities) / len(similarities) if similarities else 1.0
+        mean = sum(similarities) / len(similarities) if similarities else 1.0
+        return max(0.0, min(1.0, mean))
 
     def _score_candidate(
         self,
@@ -77,6 +87,11 @@ class AssetSelector:
         selected_asset_ids: set[UUID],
     ) -> float:
         """Score a candidate asset with composite formula."""
+        if asset.content_embedding is None:
+            return 0.0
+        if not query_embeddings:
+            return 0.0
+
         content_weight = (1 - style_consistency) * self.content_style_budget
         style_weight = style_consistency * self.content_style_budget
 
@@ -117,6 +132,10 @@ class AssetSelector:
         candidates_per_query: int,
     ) -> SegmentAssets:
         """Select assets for a single segment, filling target duration."""
+        if not segment.visual_search_queries:
+            raise ValueError(
+                f"Segment '{segment.segment_text[:50]}' has no visual_search_queries"
+            )
         query_embeddings = [
             embedding_service.embed_text(q) for q in segment.visual_search_queries
         ]
@@ -175,10 +194,13 @@ class AssetSelector:
                 break
 
         assets = [a for _, a in picked]
-        content_scores = []
-        style_scores = []
+        content_scores: list[float] = []
+        style_scores: list[float] = []
         for _, asset in picked:
-            cs = max(float(np.dot(q, asset.content_embedding)) for q in query_embeddings)
+            if asset.content_embedding is not None and query_embeddings:
+                cs = max(float(np.dot(q, asset.content_embedding)) for q in query_embeddings)
+            else:
+                cs = 0.0
             content_scores.append(cs)
             if style_anchor is not None and asset.style_embedding is not None:
                 style_scores.append(float(np.dot(style_anchor, asset.style_embedding)))
@@ -192,6 +214,8 @@ class AssetSelector:
             needs_trimming=total_dur > segment.target_duration,
             avg_content_score=sum(content_scores) / len(content_scores) if content_scores else 0.0,
             avg_style_score=sum(style_scores) / len(style_scores) if style_scores else 0.0,
+            per_asset_content_scores=content_scores,
+            per_asset_style_scores=style_scores,
         )
 
     def select(
@@ -241,8 +265,16 @@ class AssetSelector:
             selected_asset_ids=selected_asset_ids, candidates_per_query=k,
         )
         segment_assets_map[hook_idx] = hook_sa
-        style_anchor = hook_sa.assets[0].style_embedding
-        style_anchor_asset_id = hook_sa.assets[0].id
+        # Find first hook asset with a style embedding for the anchor
+        style_anchor = None
+        style_anchor_asset_id = None
+        for a in hook_sa.assets:
+            if a.style_embedding is not None:
+                style_anchor = a.style_embedding
+                style_anchor_asset_id = a.id
+                break
+        if style_anchor is None:
+            logger.warning("No style_embedding found on hook assets, proceeding without style anchor")
         for a in hook_sa.assets:
             if a.id:
                 selected_asset_ids.add(a.id)
@@ -322,9 +354,16 @@ class AssetSelector:
             lines.append(f"Segment {i} [{seg.segment_type}] — {status}")
             for j, asset in enumerate(sa.assets, 1):
                 dur = asset.duration_seconds or 0.0
+                # Use per-asset scores if available, otherwise fall back to segment averages
+                if sa.per_asset_content_scores and j - 1 < len(sa.per_asset_content_scores):
+                    cs = sa.per_asset_content_scores[j - 1]
+                    ss = sa.per_asset_style_scores[j - 1] if sa.per_asset_style_scores else 0.0
+                else:
+                    cs = sa.avg_content_score
+                    ss = sa.avg_style_score
                 lines.append(
                     f"  {j}. {asset.filename} ({dur:.1f}s) "
-                    f"content={sa.avg_content_score:.2f} style={sa.avg_style_score:.2f}"
+                    f"content={cs:.2f} style={ss:.2f}"
                 )
                 if asset.id:
                     all_asset_ids.append(asset.id)
@@ -387,7 +426,8 @@ class AssetSelector:
             ]
             candidates: dict[UUID, AssetRecord] = {}
             for q_emb in query_embeddings:
-                results = database.search_by_content(embedding=q_emb, limit=k * 5 * 3)
+                # k*5 for larger pool in average mode (spec: candidates_per_query * 5)
+                results = database.search_by_content(embedding=q_emb, limit=k * 5)
                 for asset in results:
                     if asset.id is not None and asset.id not in candidates:
                         if asset.content_embedding is not None:

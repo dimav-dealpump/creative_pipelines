@@ -572,6 +572,122 @@ class TestPreview:
         assert "computed mean" in text.lower()
 
 
+class TestEdgeCases:
+    def test_weights_must_sum_to_one(self):
+        """I5: Invalid weight sum raises ValueError."""
+        with pytest.raises(ValueError, match="Weights must sum to 1.0"):
+            AssetSelector(content_style_budget=0.9, duration_weight=0.5, variety_weight=0.5)
+
+    def test_score_candidate_none_content_embedding(self):
+        """I2: _score_candidate returns 0.0 for None content_embedding."""
+        selector = AssetSelector()
+        asset = _make_asset_record(content_embedding=None)
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        score = selector._score_candidate(asset, [query], None, 0.0, 5.0, set())
+        assert score == 0.0
+
+    def test_score_candidate_empty_queries(self):
+        """I4: _score_candidate returns 0.0 for empty query list."""
+        selector = AssetSelector()
+        asset = _make_asset_record()
+        score = selector._score_candidate(asset, [], None, 0.0, 5.0, set())
+        assert score == 0.0
+
+    def test_select_for_segment_empty_queries_raises(self):
+        """I4: Empty visual_search_queries raises ValueError."""
+        selector = AssetSelector()
+        segment = _make_segment(visual_search_queries=[])
+        db = _mock_db_returning([])
+        svc = _mock_embedding_service()
+        with pytest.raises(ValueError, match="no visual_search_queries"):
+            selector._select_for_segment(
+                segment=segment, database=db, embedding_service=svc,
+                style_anchor=None, style_consistency=0.0,
+                selected_asset_ids=set(), candidates_per_query=10,
+            )
+
+    def test_first_clip_hook_missing_style_embedding(self, caplog):
+        """I1: Hook asset without style_embedding logs warning, proceeds without anchor."""
+        import logging
+        content_emb = np.zeros(1152, dtype=np.float32)
+        content_emb[0] = 1.0
+        asset = _make_asset_record(
+            id=uuid.uuid4(), filename="no_style.mp4",
+            duration_seconds=5.0, style_embedding=None,
+        )
+        asset.content_embedding = content_emb.copy()
+
+        db = _mock_db_returning([asset])
+        svc = _mock_embedding_service()
+
+        selector = AssetSelector()
+        segments = [_make_segment(segment_type="hook", target_duration=3.0)]
+        style_config = StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None)
+
+        with caplog.at_level(logging.WARNING):
+            result = selector.select(segments, style_config, db, svc)
+
+        assert result.style_anchor_asset_id is None
+        assert "style_embedding" in caplog.text.lower() or "style anchor" in caplog.text.lower()
+
+    def test_coherence_clamped(self):
+        """I6: Coherence score is clamped to [0, 1]."""
+        selector = AssetSelector()
+        # Create assets with non-normalized embeddings that would produce > 1.0 dot product
+        a1 = _make_asset_record()
+        a2 = _make_asset_record()
+        # Force non-normalized vectors (bypass the helper)
+        a1.style_embedding = np.ones(149, dtype=np.float32) * 10.0
+        a2.style_embedding = np.ones(149, dtype=np.float32) * 10.0
+        score = selector._compute_coherence([a1, a2])
+        assert 0.0 <= score <= 1.0
+
+    def test_underfilled_duration(self):
+        """M7: When candidates can't fill target, total_duration < target and needs_trimming=False."""
+        selector = AssetSelector()
+        segment = _make_segment(target_duration=100.0)
+        content_emb = np.zeros(1152, dtype=np.float32)
+        content_emb[0] = 1.0
+        asset = _make_asset_record(id=uuid.uuid4(), duration_seconds=3.0, filename="short.mp4")
+        asset.content_embedding = content_emb.copy()
+
+        db = _mock_db_returning([asset])
+        svc = _mock_embedding_service()
+
+        sa = selector._select_for_segment(
+            segment=segment, database=db, embedding_service=svc,
+            style_anchor=None, style_consistency=0.0,
+            selected_asset_ids=set(), candidates_per_query=10,
+        )
+        assert sa.total_duration < 100.0
+        assert sa.needs_trimming is False
+
+    def test_per_asset_scores_stored(self):
+        """C2: SegmentAssets stores per-asset content and style scores."""
+        selector = AssetSelector()
+        segment = _make_segment(target_duration=10.0)
+
+        content_emb = np.zeros(1152, dtype=np.float32)
+        content_emb[0] = 1.0
+        assets = []
+        for i in range(3):
+            a = _make_asset_record(id=uuid.uuid4(), duration_seconds=4.0, filename=f"clip_{i}.mp4")
+            a.content_embedding = content_emb.copy()
+            assets.append(a)
+
+        db = _mock_db_returning(assets)
+        svc = _mock_embedding_service()
+
+        sa = selector._select_for_segment(
+            segment=segment, database=db, embedding_service=svc,
+            style_anchor=None, style_consistency=0.0,
+            selected_asset_ids=set(), candidates_per_query=10,
+        )
+        assert len(sa.per_asset_content_scores) == len(sa.assets)
+        assert len(sa.per_asset_style_scores) == len(sa.assets)
+
+
 class TestPipelineExports:
     def test_importable_from_pipeline(self):
         from src.pipeline import AssetSelector, SegmentAssets, SelectionResult
