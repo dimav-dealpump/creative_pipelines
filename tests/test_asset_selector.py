@@ -331,3 +331,35 @@ class TestSelectForSegment:
         assert len(sa.assets) == 1
         assert sa.assets[0].filename == "good.mp4"
         assert "missing" in caplog.text.lower() or "skipping" in caplog.text.lower()
+
+
+class TestStyleCoherence:
+    def test_single_asset_returns_one(self):
+        selector = AssetSelector()
+        style = np.zeros(149, dtype=np.float32)
+        style[0] = 1.0
+        asset = _make_asset_record(style_embedding=style)
+        assert selector._compute_coherence([asset]) == 1.0
+
+    def test_identical_embeddings_return_one(self):
+        selector = AssetSelector()
+        style = np.zeros(149, dtype=np.float32)
+        style[0] = 1.0
+        assets = [_make_asset_record(style_embedding=style.copy()) for _ in range(3)]
+        score = selector._compute_coherence(assets)
+        assert abs(score - 1.0) < 0.01
+
+    def test_mixed_embeddings(self):
+        selector = AssetSelector()
+        s1 = np.zeros(149, dtype=np.float32)
+        s1[0] = 1.0
+        s2 = np.zeros(149, dtype=np.float32)
+        s2[1] = 1.0
+        a1 = _make_asset_record(style_embedding=s1)
+        a2 = _make_asset_record(style_embedding=s2)
+        score = selector._compute_coherence([a1, a2])
+        assert abs(score - 0.0) < 0.01
+
+    def test_empty_list_returns_one(self):
+        selector = AssetSelector()
+        assert selector._compute_coherence([]) == 1.0

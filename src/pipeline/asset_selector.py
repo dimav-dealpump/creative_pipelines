@@ -51,6 +51,22 @@ class AssetSelector:
         self.duration_weight = duration_weight
         self.variety_weight = variety_weight
 
+    def _compute_coherence(self, assets: list[AssetRecord]) -> float:
+        """Compute mean pairwise style similarity across all assets."""
+        style_vecs = [
+            a.style_embedding for a in assets
+            if a.style_embedding is not None
+        ]
+        if len(style_vecs) <= 1:
+            return 1.0
+
+        similarities = []
+        for i in range(len(style_vecs)):
+            for j in range(i + 1, len(style_vecs)):
+                similarities.append(float(np.dot(style_vecs[i], style_vecs[j])))
+
+        return sum(similarities) / len(similarities) if similarities else 1.0
+
     def _score_candidate(
         self,
         asset: AssetRecord,
