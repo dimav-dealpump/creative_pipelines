@@ -234,10 +234,15 @@ LLM_MODEL=
 
 Both providers:
 - Wrap SDK-specific errors in `RuntimeError` with a descriptive message
-- Wrap JSON parse failures in `ValueError`
+- Wrap JSON parse failures in `ValueError` with raw content for debugging
 - Return `cost = 0.0` when usage metadata is unavailable
+- Validate API key is non-empty in `_get_client()` (fail fast with `ValueError`)
 
-`BriefProcessor` doesn't change its error handling — it already catches these.
+Provider-specific guards:
+- **OpenAI:** Empty choices → `ValueError`. `None` content (refusal/filtering) → `ValueError`.
+- **Gemini:** Empty candidates (content filtering) → `ValueError`. `TypeError`/`AttributeError` re-raised to avoid masking programming errors. Token count fields accessed via `getattr` with fallback for `None` values.
+
+`BriefProcessor` doesn't change its error handling — it delegates to the provider.
 
 ---
 

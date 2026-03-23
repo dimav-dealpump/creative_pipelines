@@ -37,7 +37,7 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Centralized application settings loaded from environment variables and `.env` files.
 - **Key classes:**
-  - `Settings(BaseSettings)` -- Pydantic settings model with fields for `elevenlabs_api_key`, `elevenlabs_voice_id`, `openai_api_key`, `llm_model` (default: `gpt-4o-mini`), `database_url` (default: `postgresql://localhost:5432/creative_pipeline`), and `assets_dir`.
+  - `Settings(BaseSettings)` -- Pydantic settings model with fields for `elevenlabs_api_key`, `elevenlabs_voice_id`, `openai_api_key`, `gemini_api_key`, `llm_provider` (default: `"gemini"`), `llm_model` (default: `""` — empty uses provider default), `database_url` (default: `postgresql://localhost:5432/creative_pipeline`), and `assets_dir`.
   - `settings` -- Module-level singleton instance.
 
 ### ffmpeg
@@ -163,7 +163,7 @@ graph TD
 - **Purpose:** Full creative pipeline orchestrator — takes a `CreativeBrief`, runs it through BriefProcessor → AssetSelector → Stage1Pipeline, and returns a `Stage2RenderResult` with cost tracking and asset traceability.
 - **Key classes:**
   - `Stage2Pipeline` — Main class. Uses composition (owns BriefProcessor, AssetSelector, Stage1Pipeline). Constructor accepts optional dependencies (hybrid DI — None creates from `settings`, injected deps used as-is). `render(brief: CreativeBrief) -> Stage2RenderResult` orchestrates the full pipeline. `close()` cleans up self-created database connections (respects `_owns_database` flag — injected DBs are not closed).
-  - `Stage2RenderResult` — Dataclass: `output_path`, `duration`, `render_time_seconds`, `brief_processing_cost` (OpenAI), `voiceover_cost` (ElevenLabs), `total_cost`, `selected_assets` (list[SelectedAssetInfo]), `style_coherence_score`, `segment_breakdown` (list[SegmentBreakdown]).
+  - `Stage2RenderResult` — Dataclass: `output_path`, `duration`, `render_time_seconds`, `brief_processing_cost` (LLM provider — Gemini or OpenAI), `voiceover_cost` (ElevenLabs), `total_cost`, `selected_assets` (list[SelectedAssetInfo]), `style_coherence_score`, `segment_breakdown` (list[SegmentBreakdown]).
   - `SelectedAssetInfo` — Dataclass: `asset_id`, `source_video_id`, `filename` — traceability for each selected clip.
   - `SegmentBreakdown` — Dataclass: `segment_type`, `duration`, `asset_count`, `avg_content_score`, `avg_style_score` — per-segment summary.
 - **Pipeline flow:**
@@ -177,8 +177,22 @@ graph TD
   8. `_build_result(...)` → `Stage2RenderResult` with costs, traceability, breakdown
 - **Clip trimming (`_prepare_clips`):** For overfilled segments (`needs_trimming=True`), drops trailing clips while overshoot exceeds their duration, then trims the last remaining clip via `ffmpeg -t <duration> -c copy`. Validates: no empty asset lists, no None `duration_seconds` during trimming, no negative trimmed duration. Trimmed clips saved to temp directory; originals referenced directly from `scenes/`.
 - **Temp files:** Trimmed clips in `tempfile.mkdtemp(prefix="stage2_")`. Cleaned up on success (`shutil.rmtree`), retained on failure for debugging.
-- **Cost tracking:** `ProcessedBrief.processing_cost` (OpenAI: `(prompt_tokens * 0.15 + completion_tokens * 0.60) / 1M` for gpt-4o-mini) + `RenderResult.voiceover_cost` (ElevenLabs: 0.0003/char).
+- **Cost tracking:** `ProcessedBrief.processing_cost` (from LLM provider — each provider calculates cost from its own token pricing) + `RenderResult.voiceover_cost` (ElevenLabs: 0.0003/char).
 - **Dependencies:** All pipeline modules (brief_processor, asset_selector, stage1), assets modules (database, embeddings), captions (CAPTION_PRESETS).
+
+### pipeline/llm_provider
+
+- **Path:** `src/pipeline/llm_provider.py`
+- **Status:** Implemented
+- **Purpose:** LLM provider abstraction — protocol + implementations for Gemini (default) and OpenAI, with a factory function for config-driven creation.
+- **Key classes:**
+  - `LLMProvider` — Protocol: `call(system_prompt, user_prompt) -> tuple[dict, float]`. Returns parsed JSON dict and cost in USD.
+  - `GeminiProvider` — Google Gemini via `google-genai` SDK. Default model: `gemini-2.5-flash`. Uses `response_mime_type: "application/json"` for structured output, `system_instruction` for system prompts. Pricing: $0.30/$2.50 per 1M tokens (input/output). Validates empty candidates (content filtering) and empty API key. Token count fields accessed defensively via `getattr` with fallback.
+  - `OpenAIProvider` — OpenAI via `openai` SDK. Default model: `gpt-4o-mini`. Uses `response_format: {"type": "json_object"}`. Pricing: $0.15/$0.60 per 1M tokens. Validates empty choices, None content (refusal), and empty API key.
+  - `create_llm_provider(provider, model)` — Factory. Reads `settings.llm_provider` (default `"gemini"`) and `settings.llm_model` (empty → provider default). Returns the appropriate provider instance.
+- **Lazy imports:** Both providers defer SDK imports (`openai`, `google.genai`) to first use. Gemini uses a module-level `genai = None` + `_ensure_genai()` pattern for testability.
+- **Error handling:** SDK errors → `RuntimeError`. JSON parse errors → `ValueError` with raw content. Programming errors (`TypeError`, `AttributeError`) are re-raised in GeminiProvider to avoid masking bugs.
+- **Dependencies:** openai (lazy), google-genai (lazy).
 
 ### pipeline/brief_processor
 
@@ -186,17 +200,17 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Translate a high-level `CreativeBrief` into a structured `ProcessedBrief` using an LLM, producing a segmented voiceover script with per-segment visual search queries for downstream clip selection.
 - **Key classes:**
-  - `BriefProcessor` — Main class. `process(brief)` sends the brief to the LLM and returns a `ProcessedBrief` with `processing_cost`. Constructor accepts optional `model` override (default: `settings.llm_model` = `gpt-4o-mini`). OpenAI client is lazy-initialized on first use. `_call_llm()` returns `tuple[dict, float]` (parsed JSON + cost in USD from token usage). Wraps SDK errors (`APIError` → `RuntimeError`).
+  - `BriefProcessor` — Main class. `process(brief)` sends the brief to the LLM and returns a `ProcessedBrief` with `processing_cost`. Constructor accepts optional `LLMProvider` (default: created via `create_llm_provider()` factory, which reads `settings.llm_provider`). `_call_llm()` extracts system/user from a messages list and delegates to `provider.call()`, returning `tuple[dict, float]` (parsed JSON + cost in USD).
   - `CreativeBrief` — Input dataclass: `hook_text`, `body_text`, `cta_text`, `creative_direction`, `platform` (meta/tiktok/youtube_shorts), `duration_target` (seconds), `style_consistency` (0.0–1.0), `style_anchor_mode` (first_clip/reference_clip/average), `style_reference_path`, `transition` (str|None), `transition_duration` (0.1–2.0, validated when transition set), `voice_id` (default "default"), `caption_style` (default "bold_white"), `output_path`. Validated in `__post_init__`.
   - `ScriptSegment` — Dataclass: `segment_text` (voiceover text), `segment_type` (Literal["hook", "body", "cta"]), `target_duration` (seconds), `visual_search_queries` (2-3 concrete visual descriptions for SigLIP text-to-image matching), `visual_style_hint`.
   - `PlatformSpecs` — Dataclass: `width`, `height`, `max_duration`, `safe_zone_pct`. Factory `for_platform()` with presets for meta/tiktok/youtube_shorts.
   - `StyleConfig` — Dataclass: `consistency` (0.0–1.0 weight), `anchor_mode`, `reference_path`. Carries style parameters from the brief for downstream asset selection without coupling to `CreativeBrief`.
-  - `ProcessedBrief` — Output dataclass: `full_script`, `segments` (list[ScriptSegment]), `platform_specs`, `style_config`, `processing_cost` (float, USD from OpenAI token usage). `estimated_duration` is a computed `@property` (sum of segment durations).
+  - `ProcessedBrief` — Output dataclass: `full_script`, `segments` (list[ScriptSegment]), `platform_specs`, `style_config`, `processing_cost` (float, USD from LLM token usage). `estimated_duration` is a computed `@property` (sum of segment durations).
 - **Validation:** `_parse_response()` validates LLM output: segment_type must be hook/body/cta, visual_search_queries must be non-empty (warns outside 2-3 range), warns on missing visual_style_hint, warns if segment durations drift >10% from target.
 - **Notes:**
   - `visual_search_queries` are concrete visual descriptions (e.g. "close-up of hands typing on laptop") designed for SigLIP text-to-image matching — `AssetSelector` encodes them via `EmbeddingService.embed_text()` and searches `AssetDatabase` via `search_by_content`.
   - `PlatformSpecs` will become the authoritative source for resolution in a future orchestrator refactor; `RenderBrief.resolution` exists independently for now.
-- **Dependencies:** openai (LLM API client).
+- **Dependencies:** LLMProvider (from `src/pipeline/llm_provider`).
 
 ### pipeline/asset_selector
 
@@ -267,7 +281,8 @@ flowchart LR
 | python | ^3.11 | Runtime |
 | ffmpeg-python | ^0.2.0 | Declared but not used at runtime (see ADR-001); may serve future convenience utilities |
 | elevenlabs | ^1.0.0 | Voiceover generation API client |
-| openai | >=1.0.0 | LLM API client for script generation |
+| openai | ^1.0 | LLM API client for script generation (OpenAI provider) |
+| google-genai | ^1.0 | LLM API client for script generation (Gemini provider, default) |
 | pydantic | ^2.0.0 | Data validation and settings schema |
 | pydantic-settings | ^2.0.0 | `.env` file and environment variable loading for `Settings` |
 | python-dotenv | ^1.0.0 | `.env` file parsing (used by pydantic-settings) |
@@ -305,6 +320,7 @@ External system dependencies:
 | `src/cli.py` | CLI — render and test-ffmpeg commands |
 | `src/__main__.py` | Enables `python -m src` entry point |
 | `src/pipeline/asset_selector.py` | AssetSelector, SegmentAssets, SelectionResult — clip selection via embedding similarity |
+| `src/pipeline/llm_provider.py` | LLMProvider protocol, GeminiProvider, OpenAIProvider, create_llm_provider factory |
 | `src/pipeline/brief_processor.py` | BriefProcessor, CreativeBrief, ProcessedBrief, ScriptSegment, PlatformSpecs, StyleConfig |
 | `src/pipeline/stage1.py` | Stage1Pipeline, RenderBrief, RenderResult |
 | `src/pipeline/stage2.py` | Stage2Pipeline, Stage2RenderResult, SegmentBreakdown, SelectedAssetInfo |
@@ -319,7 +335,8 @@ External system dependencies:
 | `tests/test_database.py` | Tests for asset database (unit + integration, requires PostgreSQL) |
 | `tests/test_ingest.py` | Tests for asset ingestor (unit + integration, mocked DB/embeddings) |
 | `tests/test_asset_selector.py` | Tests for AssetSelector (unit, mocked DB + EmbeddingService) |
-| `tests/test_brief_processor.py` | Tests for BriefProcessor (unit, mocked OpenAI) |
+| `tests/test_llm_provider.py` | Tests for LLM providers (OpenAI, Gemini, factory) |
+| `tests/test_brief_processor.py` | Tests for BriefProcessor (unit, mock LLMProvider) |
 | `tests/test_stage2.py` | Tests for Stage2Pipeline (unit, mocked deps) |
 | `tests/test_cli.py` | Tests for CLI parsing, validation, commands |
 | `docs/ARCHITECTURE.md` | This file |
@@ -374,10 +391,14 @@ make lint          # or: poetry run ruff check src tests
   - Integration: 3-segment happy path, empty segments error, candidates_per_query override, unknown anchor_mode error.
   - Preview: segment/score display, coherence labels, reuse warning, trimming status, reference_clip mode, average mode.
   - Pipeline exports: importable from src.pipeline.
+- `src/pipeline/llm_provider.py` — covered by `tests/test_llm_provider.py`:
+  - OpenAIProvider: default/custom model, lazy client init, call returns JSON+cost, correct message format, empty choices error, API error wrapping, invalid JSON error, None content error, no usage → zero cost, empty API key validation.
+  - GeminiProvider: default/custom model, lazy client init, call returns JSON+cost, correct config (system_instruction, response_mime_type), API error wrapping, invalid JSON error, no candidates (content filtered) error, None token counts handling, no usage_metadata → zero cost, empty API key validation.
+  - Factory: gemini default, openai provider, explicit provider override, model override, settings model used, unknown provider error.
 - `src/pipeline/brief_processor.py` — covered by `tests/test_brief_processor.py`:
   - Unit: CreativeBrief validation (duration_target, style_consistency range, platform, anchor_mode). PlatformSpecs presets and unknown platform. StyleConfig propagation from brief defaults and custom values. ProcessedBrief estimated_duration as computed property.
-  - Unit (mocked OpenAI): _call_llm JSON parsing, model override, invalid JSON error, empty choices guard, APIError wrapping, lazy client initialization.
-  - Integration (mocked OpenAI): process() happy path (full_script, segments, duration), segment type coverage, visual_search_queries validation, style_config propagation, platform_specs resolution, invalid segment_type, empty queries, missing fields, duration drift warning, missing visual_style_hint warning.
+  - Unit (mock LLMProvider): _call_llm returns provider response, extracts system/user prompts correctly, propagates cost.
+  - Integration (mock LLMProvider): process() happy path (full_script, segments, duration), segment type coverage, visual_search_queries validation, style_config propagation, platform_specs resolution, invalid segment_type, empty queries, missing fields, duration drift warning, missing visual_style_hint warning.
 - `src/pipeline/stage1.py` — covered by `tests/test_stage1.py`:
   - Unit: RenderBrief defaults and custom values (including sfx_paths, keep_clip_audio), RenderResult fields, constructor DI (including AudioMixer).
   - Validation: empty clips, empty script, missing clip files.
@@ -427,8 +448,8 @@ python -m src.cli generate \
   --style-consistency 0.4 \
   --transition dissolve \
   --output output/generated_ad.mp4
-# Requires: OpenAI + ElevenLabs API keys in .env, ffmpeg with libass,
-#           PostgreSQL with pgvector, ingested assets in database
+# Requires: GEMINI_API_KEY (default) or OPENAI_API_KEY (with LLM_PROVIDER=openai) + ElevenLabs API key in .env,
+#           ffmpeg with libass, PostgreSQL with pgvector, ingested assets in database
 
 # View asset library stats:
 python -m src.cli assets stats
