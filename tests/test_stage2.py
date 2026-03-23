@@ -497,3 +497,60 @@ class TestRender:
         with pytest.raises(RuntimeError, match="render failed"):
             pipeline.render(brief)
         mock_rmtree.assert_not_called()
+
+
+from src.cli import build_parser
+
+
+class TestCLIGenerate:
+    def test_parser_accepts_generate(self):
+        parser = build_parser()
+        args = parser.parse_args([
+            "generate",
+            "--hook", "Stop scrolling!",
+            "--body", "Our app saves you 2 hours",
+            "--cta", "Download now",
+            "--direction", "energetic",
+        ])
+        assert args.command == "generate"
+        assert args.hook == "Stop scrolling!"
+        assert args.body == "Our app saves you 2 hours"
+        assert args.cta == "Download now"
+        assert args.direction == "energetic"
+        assert args.platform == "meta"  # default
+        assert args.style_consistency == 0.4  # default
+        assert args.duration == 30  # default
+
+    def test_parser_accepts_all_options(self):
+        parser = build_parser()
+        args = parser.parse_args([
+            "generate",
+            "--hook", "h", "--body", "b", "--cta", "c",
+            "--direction", "d",
+            "--platform", "tiktok",
+            "--style-consistency", "0.7",
+            "--anchor-mode", "average",
+            "--transition", "dissolve",
+            "--transition-duration", "0.8",
+            "--duration", "15",
+            "--caption-style", "minimal_clean",
+            "--voice-id", "test_voice",
+            "--output", "out/ad.mp4",
+        ])
+        assert args.platform == "tiktok"
+        assert args.style_consistency == 0.7
+        assert args.anchor_mode == "average"
+        assert args.transition == "dissolve"
+        assert args.transition_duration == 0.8
+        assert args.duration == 15
+        assert args.caption_style == "minimal_clean"
+        assert args.voice_id == "test_voice"
+        assert args.output == "out/ad.mp4"
+
+
+class TestCLIAssetsStats:
+    def test_parser_accepts_assets_stats(self):
+        parser = build_parser()
+        args = parser.parse_args(["assets", "stats"])
+        assert args.command == "assets"
+        assert args.assets_command == "stats"

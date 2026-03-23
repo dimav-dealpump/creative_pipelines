@@ -226,6 +226,31 @@ def build_parser() -> argparse.ArgumentParser:
         help="Smoke-test that ffmpeg is available and xfade is supported.",
     )
 
+    # -- generate subcommand -------------------------------------------------
+    gen_parser = subparsers.add_parser(
+        "generate",
+        help="Generate a video ad from a creative brief.",
+    )
+    gen_parser.add_argument("--hook", required=True, help="Hook text.")
+    gen_parser.add_argument("--body", required=True, help="Body text.")
+    gen_parser.add_argument("--cta", required=True, help="Call-to-action text.")
+    gen_parser.add_argument("--direction", required=True, help="Creative direction.")
+    gen_parser.add_argument("--platform", default="meta", help="Target platform (default: %(default)s).")
+    gen_parser.add_argument("--style-consistency", type=float, default=0.4, help="Style consistency 0.0-1.0 (default: %(default)s).")
+    gen_parser.add_argument("--anchor-mode", default="first_clip", help="Style anchor mode (default: %(default)s).")
+    gen_parser.add_argument("--transition", default=None, help="Transition effect name.")
+    gen_parser.add_argument("--transition-duration", type=float, default=0.5, help="Transition duration (default: %(default)s).")
+    gen_parser.add_argument("--duration", type=int, default=30, help="Target duration in seconds (default: %(default)s).")
+    gen_parser.add_argument("--caption-style", default="bold_white", help="Caption style preset (default: %(default)s).")
+    gen_parser.add_argument("--voice-id", default="default", help="ElevenLabs voice ID (default: %(default)s).")
+    gen_parser.add_argument("--output", default="output/generated_ad.mp4", help="Output path (default: %(default)s).")
+
+    # -- assets subcommand ---------------------------------------------------
+    assets_parser = subparsers.add_parser("assets", help="Asset library management.")
+    assets_sub = assets_parser.add_subparsers(dest="assets_command", metavar="SUBCOMMAND")
+    assets_sub.required = True
+    assets_sub.add_parser("stats", help="Show asset library statistics.")
+
     return parser
 
 
@@ -405,6 +430,102 @@ def cmd_test_ffmpeg() -> None:
         sys.exit(1)
 
 
+def cmd_generate(args: argparse.Namespace) -> None:
+    """Build CreativeBrief, run Stage2Pipeline, print summary."""
+    from src.pipeline.brief_processor import CreativeBrief
+    from src.pipeline.stage2 import Stage2Pipeline
+
+    brief = CreativeBrief(
+        hook_text=args.hook,
+        body_text=args.body,
+        cta_text=args.cta,
+        creative_direction=args.direction,
+        platform=args.platform,
+        duration_target=args.duration,
+        style_consistency=args.style_consistency,
+        style_anchor_mode=args.anchor_mode,
+        transition=args.transition,
+        transition_duration=args.transition_duration,
+        voice_id=args.voice_id,
+        caption_style=args.caption_style,
+        output_path=Path(args.output),
+    )
+
+    try:
+        pipeline = Stage2Pipeline()
+        result = pipeline.render(brief)
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    # Count unique source videos
+    source_ids = {a.source_video_id for a in result.selected_assets}
+
+    # Coherence label
+    score = result.style_coherence_score
+    if score >= 0.8:
+        label = "excellent"
+    elif score >= 0.7:
+        label = "good"
+    elif score >= 0.5:
+        label = "mixed"
+    else:
+        label = "inconsistent"
+
+    print(f"\n=== Generated Ad ===")
+    print(f"Output: {result.output_path}")
+    print(f"Duration: {result.duration:.1f}s")
+    print(f"Assets used: {len(result.selected_assets)} (from {len(source_ids)} source videos)")
+    print(f"Style coherence: {score:.2f} ({label})")
+    print(f"\nSegment breakdown:")
+    for bd in result.segment_breakdown:
+        print(f"  {bd.segment_type:<5} — {bd.duration:.1f}s, {bd.asset_count} clip{'s' if bd.asset_count != 1 else ''}, content={bd.avg_content_score:.2f}, style={bd.avg_style_score:.2f}")
+    print(f"\nCosts:")
+    print(f"  Brief processing: ${result.brief_processing_cost:.3f}")
+    print(f"  Voiceover: ${result.voiceover_cost:.3f}")
+    print(f"  Total: ${result.total_cost:.3f}")
+    print(f"\nRender time: {result.render_time_seconds:.1f}s")
+
+
+def cmd_assets_stats() -> None:
+    """Show asset library statistics."""
+    from src.assets.database import AssetDatabase
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    database = AssetDatabase(settings.database_url)
+    embedding_service = EmbeddingService()
+    ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+
+    stats = ingestor.get_storage_stats()
+    source_count = database.count_source_videos()
+    scene_count = database.count()
+    tag_counts = database.list_tags_with_counts()
+
+    avg_scenes = scene_count / max(source_count, 1)
+    total_gb = stats["total_size_gb"]
+    orig_gb = stats["originals_size_gb"]
+    scenes_gb = stats["scenes_size_gb"]
+
+    def _fmt_size(gb: float) -> str:
+        if gb >= 1.0:
+            return f"{gb:.1f} GB"
+        return f"{gb * 1024:.0f} MB"
+
+    print(f"\n=== Asset Library Stats ===")
+    print(f"Source videos: {source_count}")
+    print(f"Scene clips: {scene_count}")
+    print(f"Avg scenes per source: {avg_scenes:.1f}")
+    print(f"Storage: {_fmt_size(total_gb)} (originals: {_fmt_size(orig_gb)}, scenes: {_fmt_size(scenes_gb)})")
+    if tag_counts:
+        top_5 = tag_counts[:5]
+        tags_str = ", ".join(f"{tag} ({count})" for tag, count in top_5)
+        print(f"Top tags: {tags_str}")
+    else:
+        print("Top tags: (none)")
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -419,6 +540,11 @@ def main() -> None:
         cmd_render(args)
     elif args.command == "test-ffmpeg":
         cmd_test_ffmpeg()
+    elif args.command == "generate":
+        cmd_generate(args)
+    elif args.command == "assets":
+        if args.assets_command == "stats":
+            cmd_assets_stats()
 
 
 if __name__ == "__main__":
