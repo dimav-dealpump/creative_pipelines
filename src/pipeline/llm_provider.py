@@ -115,6 +115,8 @@ class GeminiProvider:
                     "response_mime_type": "application/json",
                 },
             )
+        except (TypeError, AttributeError, ValueError):
+            raise  # Don't mask programming errors
         except Exception as e:
             raise RuntimeError(f"Gemini API error: {e}") from e
 

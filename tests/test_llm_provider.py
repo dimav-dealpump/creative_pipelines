@@ -167,7 +167,7 @@ class TestGeminiProvider:
     def test_call_api_error_wrapped(self, mock_genai):
         mock_client = MagicMock()
         mock_genai.Client.return_value = mock_client
-        mock_client.models.generate_content.side_effect = Exception("quota exceeded")
+        mock_client.models.generate_content.side_effect = ConnectionError("quota exceeded")
 
         provider = GeminiProvider(api_key="test-key")
         with pytest.raises(RuntimeError, match="Gemini API error"):
