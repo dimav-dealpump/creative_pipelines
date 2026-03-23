@@ -12,10 +12,26 @@ from pathlib import Path
 
 from src.assets.database import AssetDatabase
 from src.assets.embeddings import EmbeddingService
+from src.captions.ass_generator import CaptionStyle
 from src.config import settings
-from src.pipeline.asset_selector import AssetSelector, SegmentAssets
-from src.pipeline.brief_processor import BriefProcessor, SegmentType
-from src.pipeline.stage1 import Stage1Pipeline
+from src.ffmpeg.transitions import TransitionEffect, TransitionType
+from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult
+from src.pipeline.brief_processor import (
+    BriefProcessor,
+    CreativeBrief,
+    ProcessedBrief,
+    PlatformSpecs,
+    StyleConfig,
+    SegmentType,
+)
+from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
+
+CAPTION_PRESETS: dict[str, CaptionStyle] = {
+    "bold_white": CaptionStyle.BOLD_WHITE,
+    "yellow_highlight": CaptionStyle.YELLOW_HIGHLIGHT,
+    "minimal_clean": CaptionStyle.MINIMAL_CLEAN,
+    "word_highlight": CaptionStyle.WORD_HIGHLIGHT,
+}
 
 logger = logging.getLogger(__name__)
 
@@ -138,3 +154,76 @@ class Stage2Pipeline:
                 all_clips.append(last_path)
 
         return all_clips
+
+    def _build_render_brief(
+        self,
+        processed: ProcessedBrief,
+        clip_paths: list[Path],
+        brief: CreativeBrief,
+    ) -> RenderBrief:
+        """Convert Stage2 types into a Stage1 RenderBrief."""
+        transition = None
+        if brief.transition:
+            try:
+                tt = TransitionType(brief.transition.lower())
+            except ValueError:
+                raise ValueError(
+                    f"Unknown transition '{brief.transition}'. "
+                    f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
+                )
+            transition = TransitionEffect(name=tt, duration=brief.transition_duration)
+
+        caption_style = CAPTION_PRESETS.get(brief.caption_style)
+        if caption_style is None:
+            raise ValueError(
+                f"Unknown caption_style '{brief.caption_style}'. "
+                f"Available: {', '.join(sorted(CAPTION_PRESETS))}"
+            )
+
+        return RenderBrief(
+            script_text=processed.full_script,
+            clip_paths=clip_paths,
+            voice_id=brief.voice_id,
+            caption_style=caption_style,
+            resolution=(processed.platform_specs.width, processed.platform_specs.height),
+            transition=transition,
+            output_path=brief.output_path,
+        )
+
+    def _build_result(
+        self,
+        render_result: RenderResult,
+        processed: ProcessedBrief,
+        selection: SelectionResult,
+        elapsed: float,
+    ) -> Stage2RenderResult:
+        """Assemble Stage2RenderResult from component outputs."""
+        selected_assets: list[SelectedAssetInfo] = []
+        segment_breakdown: list[SegmentBreakdown] = []
+
+        for sa in selection.segment_assets:
+            for asset in sa.assets:
+                selected_assets.append(SelectedAssetInfo(
+                    asset_id=str(asset.id),
+                    source_video_id=str(asset.source_video_id),
+                    filename=asset.filename,
+                ))
+            segment_breakdown.append(SegmentBreakdown(
+                segment_type=sa.segment.segment_type,
+                duration=sa.total_duration,
+                asset_count=len(sa.assets),
+                avg_content_score=sa.avg_content_score,
+                avg_style_score=sa.avg_style_score,
+            ))
+
+        return Stage2RenderResult(
+            output_path=render_result.output_path,
+            duration=render_result.duration,
+            render_time_seconds=elapsed,
+            brief_processing_cost=processed.processing_cost,
+            voiceover_cost=render_result.voiceover_cost,
+            total_cost=processed.processing_cost + render_result.voiceover_cost,
+            selected_assets=selected_assets,
+            style_coherence_score=selection.style_coherence_score,
+            segment_breakdown=segment_breakdown,
+        )

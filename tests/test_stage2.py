@@ -6,8 +6,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.pipeline.asset_selector import SegmentAssets
-from src.pipeline.brief_processor import ScriptSegment
+from src.pipeline.asset_selector import SegmentAssets, SelectionResult
+from src.pipeline.brief_processor import (
+    CreativeBrief,
+    PlatformSpecs,
+    ProcessedBrief,
+    ScriptSegment,
+    StyleConfig,
+)
+from src.pipeline.stage1 import RenderResult
 from src.pipeline.stage2 import (
     SegmentBreakdown,
     SelectedAssetInfo,
@@ -256,3 +263,115 @@ class TestStage2PipelineInit:
         mock_emb_cls.assert_called_once()
         mock_bp_cls.assert_called_once()
         mock_as_cls.assert_called_once()
+
+
+def _make_processed_brief(cost=0.001):
+    return ProcessedBrief(
+        full_script="Test voiceover script.",
+        segments=[_make_segment("hook", 3.0), _make_segment("body", 7.0)],
+        platform_specs=PlatformSpecs.for_platform("meta"),
+        style_config=StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None),
+        processing_cost=cost,
+    )
+
+
+class TestBuildRenderBrief:
+    def test_basic_construction(self):
+        pipeline = Stage2Pipeline(
+            database=MagicMock(), embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        processed = _make_processed_brief()
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d",
+        )
+        clips = [Path("/scenes/a.mp4"), Path("/scenes/b.mp4")]
+
+        rb = pipeline._build_render_brief(processed, clips, brief)
+        assert rb.script_text == "Test voiceover script."
+        assert rb.clip_paths == clips
+        assert rb.voice_id == "default"
+        assert rb.resolution == (1080, 1920)
+        assert rb.transition is None
+        assert rb.output_path == Path("output/final.mp4")
+
+    def test_with_transition(self):
+        pipeline = Stage2Pipeline(
+            database=MagicMock(), embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        processed = _make_processed_brief()
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d", transition="dissolve",
+            transition_duration=0.8,
+        )
+        clips = [Path("/scenes/a.mp4")]
+
+        rb = pipeline._build_render_brief(processed, clips, brief)
+        assert rb.transition is not None
+        assert rb.transition.name.value == "dissolve"
+        assert rb.transition.duration == 0.8
+
+    def test_invalid_transition_raises(self):
+        pipeline = Stage2Pipeline(
+            database=MagicMock(), embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        processed = _make_processed_brief()
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d", transition="nonexistent_transition",
+        )
+        with pytest.raises(ValueError, match="Unknown transition"):
+            pipeline._build_render_brief(processed, [Path("a.mp4")], brief)
+
+
+class TestBuildResult:
+    def test_assembles_correctly(self):
+        pipeline = Stage2Pipeline(
+            database=MagicMock(), embedding_service=MagicMock(),
+            brief_processor=MagicMock(), asset_selector=MagicMock(),
+        )
+        render_result = RenderResult(
+            output_path=Path("output/test.mp4"),
+            duration=29.8,
+            voiceover_cost=0.018,
+            render_time_seconds=40.0,
+        )
+        processed = _make_processed_brief(cost=0.002)
+
+        a1 = _make_asset_record("hook.mp4", 3.0)
+        a2 = _make_asset_record("body.mp4", 7.0)
+        sa1 = SegmentAssets(
+            segment=_make_segment("hook", 3.0), assets=[a1],
+            total_duration=3.0, needs_trimming=False,
+            avg_content_score=0.82, avg_style_score=0.75,
+        )
+        sa2 = SegmentAssets(
+            segment=_make_segment("body", 7.0), assets=[a2],
+            total_duration=7.0, needs_trimming=False,
+            avg_content_score=0.78, avg_style_score=0.71,
+        )
+        selection = SelectionResult(
+            segment_assets=[sa1, sa2],
+            style_anchor_asset_id=a1.id,
+            style_coherence_score=0.74,
+            anchor_mode="first_clip",
+        )
+
+        result = pipeline._build_result(render_result, processed, selection, elapsed=45.0)
+
+        assert result.output_path == Path("output/test.mp4")
+        assert result.duration == 29.8
+        assert result.render_time_seconds == 45.0
+        assert result.brief_processing_cost == 0.002
+        assert result.voiceover_cost == 0.018
+        assert abs(result.total_cost - 0.020) < 1e-9
+        assert result.style_coherence_score == 0.74
+        assert len(result.selected_assets) == 2
+        assert result.selected_assets[0].filename == "hook.mp4"
+        assert len(result.segment_breakdown) == 2
+        assert result.segment_breakdown[0].segment_type == "hook"
+        assert result.segment_breakdown[1].segment_type == "body"
