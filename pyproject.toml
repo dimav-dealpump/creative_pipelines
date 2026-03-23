@@ -23,6 +23,7 @@ pgvector = ">=0.2.0"
 scenedetect = {version = ">=0.6.0", extras = ["opencv-headless"]}
 tqdm = ">=4.60.0"
 openai = "^1.0"
+google-genai = "^1.0"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.0.0"
