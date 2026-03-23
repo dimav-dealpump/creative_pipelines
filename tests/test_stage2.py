@@ -678,8 +678,8 @@ class TestCmdGenerate:
         assert "$0.002" in output
         assert "$0.018" in output
         assert "$0.020" in output
-        # Verify DB connection closed (I2/I3 regression guard)
-        mock_pipeline.database.close.assert_called_once()
+        # Verify pipeline closed (I2/I3 regression guard)
+        mock_pipeline.close.assert_called_once()
 
 
 class TestCmdAssetsStats:

@@ -451,10 +451,7 @@ def cmd_generate(args: argparse.Namespace) -> None:
         try:
             result = pipeline.render(brief)
         finally:
-            try:
-                pipeline.database.close()
-            except Exception:
-                pass
+            pipeline.close()
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
