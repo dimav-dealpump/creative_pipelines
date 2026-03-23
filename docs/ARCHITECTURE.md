@@ -2,7 +2,7 @@
 
 ## Overview
 
-Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), asset management, and exposes these capabilities through a CLI and (future) UI layer. The project is in active development: the ffmpeg, voiceover, captions, pipeline (Stage 1), CLI, asset embeddings, and asset database modules are implemented, while the UI layer exists as empty scaffolding.
+Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates LLM-driven brief processing, embedding-based asset selection, video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), and asset management. The full pipeline is exposed through a CLI (`generate` command) and (future) UI layer. The project is in active development: all core modules are implemented (Stage 1 rendering, Stage 2 orchestration, BriefProcessor, AssetSelector, asset ingestion), while the UI layer exists as empty scaffolding.
 
 ## Module Map
 
@@ -85,6 +85,7 @@ graph TD
 - **Key classes:**
   - `CaptionGenerator` — Main class. `generate(word_timestamps, style)` builds a complete ASS subtitle string with karaoke `\k` tags. `save(ass_content, output_path)` writes to file.
   - `CaptionStyle` — Dataclass for styling: font, colors, outline, position, animation mode. Optional `highlight_color` for per-word karaoke color change. Includes presets: `BOLD_WHITE`, `YELLOW_HIGHLIGHT`, `MINIMAL_CLEAN`, `WORD_HIGHLIGHT`. Default `margin_v=350` targets the TikTok/Meta ads safe zone.
+  - `CAPTION_PRESETS` — Module-level dict mapping string names to `CaptionStyle` presets. Shared by CLI and Stage2Pipeline (single source of truth).
 - **Config:** No config needed — pure string building, no external dependencies.
 
 ### assets
@@ -113,7 +114,7 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** PostgreSQL + pgvector storage for video assets and embeddings. Stores source videos and scene clips with dual vector embeddings, supports content/style/two-stage search.
 - **Key classes:**
-  - `AssetDatabase` — Main class. Connection pooling via `psycopg2.pool.SimpleConnectionPool`. `migrate()` creates pgvector extension, tables, and IVFFlat indexes. CRUD: `insert_source_video`, `insert_asset`, `get_by_id`, `get_source_video`, `find_source_by_hash` (dedup lookup via JSONB metadata), `get_scenes_for_source`, `count`, `list_tags`, `update_scene_count`, `delete_asset` (with file cleanup), `delete_source_video` (with optional cascade). Search: `search_by_content` (cosine + filters), `search_by_style` (cosine + min_similarity), `search_two_stage` (content retrieval → style re-ranking), `search_by_text` (embed text → two-stage).
+  - `AssetDatabase` — Main class. Connection pooling via `psycopg2.pool.SimpleConnectionPool`. `migrate()` creates pgvector extension, tables, and IVFFlat indexes. CRUD: `insert_source_video`, `insert_asset`, `get_by_id`, `get_source_video`, `find_source_by_hash` (dedup lookup via JSONB metadata), `get_scenes_for_source`, `count`, `count_source_videos`, `list_tags`, `list_tags_with_counts` (tag + count, sorted desc), `update_scene_count`, `delete_asset` (with file cleanup), `delete_source_video` (with optional cascade). Search: `search_by_content` (cosine + filters), `search_by_style` (cosine + min_similarity), `search_two_stage` (content retrieval → style re-ranking), `search_by_text` (embed text → two-stage).
   - `SourceVideoRecord` — Dataclass mirroring `source_videos` table (original files before scene splitting).
   - `AssetRecord` — Dataclass mirroring `assets` table (scene clips with embeddings and metadata).
 - **Schema:**
@@ -146,7 +147,7 @@ graph TD
 ### pipeline
 
 - **Path:** `src/pipeline/`
-- **Status:** Implemented (Stage 1 + BriefProcessor + AssetSelector)
+- **Status:** Implemented (Stage 1 + BriefProcessor + AssetSelector + Stage 2)
 - **Purpose:** Top-level orchestrator that wires together ffmpeg, voiceover, captions, and assets into an end-to-end content generation workflow.
 - **Key classes:**
   - `Stage1Pipeline` — Orchestrates a full render: compose clips → (optional) mix transition audio → generate voiceover → generate captions → mix audio → burn subtitles. Constructor accepts optional `VideoComposer`, `VoiceoverGenerator`, `CaptionGenerator`, `AudioMixer` for dependency injection.
@@ -155,18 +156,42 @@ graph TD
 - **Error handling:** Each pipeline step is wrapped with `_run_step()` which logs timing and raises `RuntimeError(f"Stage1 failed at step '{name}'")` with chained exception on failure.
 - **Temp files:** Intermediate files (`_tmp_*`) in the output directory are cleaned up on success, retained on failure for debugging.
 
+### pipeline/stage2
+
+- **Path:** `src/pipeline/stage2.py`
+- **Status:** Implemented
+- **Purpose:** Full creative pipeline orchestrator — takes a `CreativeBrief`, runs it through BriefProcessor → AssetSelector → Stage1Pipeline, and returns a `Stage2RenderResult` with cost tracking and asset traceability.
+- **Key classes:**
+  - `Stage2Pipeline` — Main class. Uses composition (owns BriefProcessor, AssetSelector, Stage1Pipeline). Constructor accepts optional dependencies (hybrid DI — None creates from `settings`, injected deps used as-is). `render(brief: CreativeBrief) -> Stage2RenderResult` orchestrates the full pipeline. `close()` cleans up self-created database connections (respects `_owns_database` flag — injected DBs are not closed).
+  - `Stage2RenderResult` — Dataclass: `output_path`, `duration`, `render_time_seconds`, `brief_processing_cost` (OpenAI), `voiceover_cost` (ElevenLabs), `total_cost`, `selected_assets` (list[SelectedAssetInfo]), `style_coherence_score`, `segment_breakdown` (list[SegmentBreakdown]).
+  - `SelectedAssetInfo` — Dataclass: `asset_id`, `source_video_id`, `filename` — traceability for each selected clip.
+  - `SegmentBreakdown` — Dataclass: `segment_type`, `duration`, `asset_count`, `avg_content_score`, `avg_style_score` — per-segment summary.
+- **Pipeline flow:**
+  1. Early validation (caption_style, transition name — before any API calls)
+  2. Empty database check (`database.count() == 0` → fail fast)
+  3. `BriefProcessor.process(brief)` → `ProcessedBrief` (LLM call, returns processing_cost)
+  4. `AssetSelector.select(segments, style_config, database, embedding_service)` → `SelectionResult`
+  5. `_prepare_clips(segment_assets, temp_dir)` → trimmed clip paths
+  6. `_build_render_brief(processed, clip_paths, brief)` → `RenderBrief` for Stage1
+  7. `Stage1Pipeline.render(render_brief)` → `RenderResult`
+  8. `_build_result(...)` → `Stage2RenderResult` with costs, traceability, breakdown
+- **Clip trimming (`_prepare_clips`):** For overfilled segments (`needs_trimming=True`), drops trailing clips while overshoot exceeds their duration, then trims the last remaining clip via `ffmpeg -t <duration> -c copy`. Validates: no empty asset lists, no None `duration_seconds` during trimming, no negative trimmed duration. Trimmed clips saved to temp directory; originals referenced directly from `scenes/`.
+- **Temp files:** Trimmed clips in `tempfile.mkdtemp(prefix="stage2_")`. Cleaned up on success (`shutil.rmtree`), retained on failure for debugging.
+- **Cost tracking:** `ProcessedBrief.processing_cost` (OpenAI: `(prompt_tokens * 0.15 + completion_tokens * 0.60) / 1M` for gpt-4o-mini) + `RenderResult.voiceover_cost` (ElevenLabs: 0.0003/char).
+- **Dependencies:** All pipeline modules (brief_processor, asset_selector, stage1), assets modules (database, embeddings), captions (CAPTION_PRESETS).
+
 ### pipeline/brief_processor
 
 - **Path:** `src/pipeline/brief_processor.py`
 - **Status:** Implemented
 - **Purpose:** Translate a high-level `CreativeBrief` into a structured `ProcessedBrief` using an LLM, producing a segmented voiceover script with per-segment visual search queries for downstream clip selection.
 - **Key classes:**
-  - `BriefProcessor` — Main class. `process(brief)` sends the brief to the LLM and returns a `ProcessedBrief`. Constructor accepts optional `model` override (default: `settings.llm_model` = `gpt-4o-mini`). OpenAI client is lazy-initialized on first use. Wraps SDK errors (`APIError` → `RuntimeError`).
-  - `CreativeBrief` — Input dataclass: `hook_text`, `body_text`, `cta_text`, `creative_direction`, `platform` (meta/tiktok/youtube_shorts), `duration_target` (seconds), `style_consistency` (0.0–1.0), `style_anchor_mode` (first_clip/reference_clip/average), `style_reference_path`. Validated in `__post_init__`.
+  - `BriefProcessor` — Main class. `process(brief)` sends the brief to the LLM and returns a `ProcessedBrief` with `processing_cost`. Constructor accepts optional `model` override (default: `settings.llm_model` = `gpt-4o-mini`). OpenAI client is lazy-initialized on first use. `_call_llm()` returns `tuple[dict, float]` (parsed JSON + cost in USD from token usage). Wraps SDK errors (`APIError` → `RuntimeError`).
+  - `CreativeBrief` — Input dataclass: `hook_text`, `body_text`, `cta_text`, `creative_direction`, `platform` (meta/tiktok/youtube_shorts), `duration_target` (seconds), `style_consistency` (0.0–1.0), `style_anchor_mode` (first_clip/reference_clip/average), `style_reference_path`, `transition` (str|None), `transition_duration` (0.1–2.0, validated when transition set), `voice_id` (default "default"), `caption_style` (default "bold_white"), `output_path`. Validated in `__post_init__`.
   - `ScriptSegment` — Dataclass: `segment_text` (voiceover text), `segment_type` (Literal["hook", "body", "cta"]), `target_duration` (seconds), `visual_search_queries` (2-3 concrete visual descriptions for SigLIP text-to-image matching), `visual_style_hint`.
   - `PlatformSpecs` — Dataclass: `width`, `height`, `max_duration`, `safe_zone_pct`. Factory `for_platform()` with presets for meta/tiktok/youtube_shorts.
   - `StyleConfig` — Dataclass: `consistency` (0.0–1.0 weight), `anchor_mode`, `reference_path`. Carries style parameters from the brief for downstream asset selection without coupling to `CreativeBrief`.
-  - `ProcessedBrief` — Output dataclass: `full_script`, `segments` (list[ScriptSegment]), `platform_specs`, `style_config`. `estimated_duration` is a computed `@property` (sum of segment durations).
+  - `ProcessedBrief` — Output dataclass: `full_script`, `segments` (list[ScriptSegment]), `platform_specs`, `style_config`, `processing_cost` (float, USD from OpenAI token usage). `estimated_duration` is a computed `@property` (sum of segment durations).
 - **Validation:** `_parse_response()` validates LLM output: segment_type must be hook/body/cta, visual_search_queries must be non-empty (warns outside 2-3 range), warns on missing visual_style_hint, warns if segment durations drift >10% from target.
 - **Notes:**
   - `visual_search_queries` are concrete visual descriptions (e.g. "close-up of hands typing on laptop") designed for SigLIP text-to-image matching — `AssetSelector` encodes them via `EmbeddingService.embed_text()` and searches `AssetDatabase` via `search_by_content`.
@@ -199,6 +224,8 @@ graph TD
 - **Purpose:** Command-line interface for running the pipeline and verifying the ffmpeg setup.
 - **Commands:**
   - `render` — Validates inputs (clips, style, transition, resolution, transition audio), builds a `RenderBrief`, runs `Stage1Pipeline.render()`, prints summary (duration, cost, render time). Supports `--transition-audio` (one or more SFX files) and `--keep-clip-audio` (preserve and crossfade original clip audio).
+  - `generate` — Builds a `CreativeBrief` from CLI args (`--hook`, `--body`, `--cta`, `--direction` required; `--platform`, `--style-consistency`, `--anchor-mode`, `--transition`, `--duration`, `--caption-style`, `--voice-id`, `--output` optional), runs `Stage2Pipeline.render()`, prints summary with segment breakdown, style coherence, costs, and asset traceability.
+  - `assets stats` — Shows asset library statistics: source video count, scene clip count, avg scenes per source, storage usage, top tags with counts. Uses `AssetIngestor.get_storage_stats()` and new `AssetDatabase.count_source_videos()` / `list_tags_with_counts()` methods. Handles fresh installs (no assets directory) gracefully.
   - `test-ffmpeg` — Checks ffmpeg, ffprobe, and libass availability with platform-specific install hints (macOS and Linux).
 - **Entry points:** `python -m src.cli <command>` or `python -m src <command>`.
 - **Helpers:** `parse_resolution()`, `resolve_style()`, `resolve_transition()` — validate and map CLI args to domain types.
@@ -211,15 +238,26 @@ graph TD
 
 ## Data Flow
 
+### Stage 2 (full pipeline — `generate` command)
 ```mermaid
 flowchart LR
-    Input["Source clips\n& text script"] --> Assets
-    Assets -->|clips| FFmpeg
-    Assets -->|script text| Voiceover
-    Voiceover -->|audio file| FFmpeg
-    FFmpeg -->|composed video| Captions
-    Captions -->|captioned video| Pipeline
-    Pipeline -->|final output| UI
+    Brief["CreativeBrief"] --> BP["BriefProcessor\n(LLM)"]
+    BP --> PB["ProcessedBrief\n(segments + queries)"]
+    PB --> AS["AssetSelector\n(embeddings)"]
+    AS --> SR["SelectionResult\n(clips per segment)"]
+    SR --> Trim["_prepare_clips\n(trim to fit)"]
+    Trim --> S1["Stage1Pipeline"]
+    S1 --> Result["Stage2RenderResult\n(video + costs + traceability)"]
+```
+
+### Stage 1 (render engine — `render` command)
+```mermaid
+flowchart LR
+    Input["RenderBrief\n(clips + script)"] --> Compose["VideoComposer"]
+    Compose --> VO["VoiceoverGenerator"]
+    VO --> Cap["CaptionGenerator"]
+    Cap --> Mix["Audio Mix\n+ Burn Subtitles"]
+    Mix --> Output["RenderResult\n(final video)"]
 ```
 
 ## Dependencies
@@ -269,6 +307,7 @@ External system dependencies:
 | `src/pipeline/asset_selector.py` | AssetSelector, SegmentAssets, SelectionResult — clip selection via embedding similarity |
 | `src/pipeline/brief_processor.py` | BriefProcessor, CreativeBrief, ProcessedBrief, ScriptSegment, PlatformSpecs, StyleConfig |
 | `src/pipeline/stage1.py` | Stage1Pipeline, RenderBrief, RenderResult |
+| `src/pipeline/stage2.py` | Stage2Pipeline, Stage2RenderResult, SegmentBreakdown, SelectedAssetInfo |
 | `tests/test_composer.py` | Tests for VideoComposer (unit + integration) |
 | `tests/test_composer_audio.py` | Tests for mix_audio and burn_subtitles |
 | `tests/test_transitions.py` | Tests for transition effects (unit + integration) |
@@ -281,6 +320,7 @@ External system dependencies:
 | `tests/test_ingest.py` | Tests for asset ingestor (unit + integration, mocked DB/embeddings) |
 | `tests/test_asset_selector.py` | Tests for AssetSelector (unit, mocked DB + EmbeddingService) |
 | `tests/test_brief_processor.py` | Tests for BriefProcessor (unit, mocked OpenAI) |
+| `tests/test_stage2.py` | Tests for Stage2Pipeline (unit, mocked deps) |
 | `tests/test_cli.py` | Tests for CLI parsing, validation, commands |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
@@ -345,6 +385,16 @@ make lint          # or: poetry run ruff check src tests
 - `src/ffmpeg/audio_mixer.py` — covered by `tests/test_audio_mixer.py`:
   - Unit: offset calculation (with real transitions and NONE), SFX expansion (single/multi/mismatch), atempo ratio validation.
   - Integration: silence trimming, time-stretching, SFX overlay (with None entries), clip audio crossfade (with/without audio clips), full transition audio mix (SFX + clip audio, SFX only).
+- `src/pipeline/stage2.py` — covered by `tests/test_stage2.py`:
+  - Unit: SelectedAssetInfo, SegmentBreakdown, Stage2RenderResult field construction.
+  - Constructor: injected deps used as-is, default deps created from settings.
+  - `_prepare_clips`: no-trim passthrough, trim last clip (correct `-t` value), drop-then-trim cascade, multi-segment ordering, empty assets error, negative trimmed duration error, None duration_seconds error, missing clip FileNotFoundError, ffmpeg trim failure RuntimeError.
+  - `_build_render_brief`: basic construction (script, clips, resolution, voice_id), transition mapping (dissolve), invalid transition/caption_style errors.
+  - `_build_result`: full assembly (costs, assets, breakdown), None source_video_id → empty string.
+  - `render()`: happy path (all fields correct), empty database check (fails before LLM), step ordering verification, early validation (caption_style/transition fail before LLM), temp cleanup on success, temp retained on failure.
+  - `close()`: self-created DB closed, injected DB not closed.
+  - CLI: `generate` parser (defaults + all options), `assets stats` parser, `cmd_generate` summary output with DB close verification, `cmd_assets_stats` formatted output.
+  - Pipeline exports: Stage2Pipeline, Stage2RenderResult, SegmentBreakdown, SelectedAssetInfo importable from src.pipeline.
 - `src/cli.py` — covered by `tests/test_cli.py`:
   - Unit: resolution parsing, style mapping, transition mapping, `--keep-clip-audio` flag parsing.
   - Integration: render validation (missing clips, invalid style, invalid transition, SFX count mismatch), test-ffmpeg mocked checks.
@@ -367,7 +417,23 @@ make lint          # or: poetry run ruff check src tests
 # Verify ffmpeg setup:
 python -m src.cli test-ffmpeg
 
-# Render via CLI:
+# Generate a video ad from a creative brief (full Stage 2 pipeline):
+python -m src.cli generate \
+  --hook "Stop scrolling!" \
+  --body "Our app saves you 2 hours a day" \
+  --cta "Download now — link in bio" \
+  --direction "energetic, bright colors, fast cuts" \
+  --platform meta \
+  --style-consistency 0.4 \
+  --transition dissolve \
+  --output output/generated_ad.mp4
+# Requires: OpenAI + ElevenLabs API keys in .env, ffmpeg with libass,
+#           PostgreSQL with pgvector, ingested assets in database
+
+# View asset library stats:
+python -m src.cli assets stats
+
+# Render from explicit clips (Stage 1 only):
 python -m src.cli render \
   --script "Black Friday deals are here" \
   --clips assets/clip1.mp4 assets/clip2.mp4 \

@@ -140,6 +140,19 @@ If any dependency is None, it is created from `settings`:
 Also creates `self.stage1 = Stage1Pipeline()` internally (not injectable — Stage2 always
 owns its own Stage1 instance).
 
+Tracks `_owns_database: bool` — `True` when database was self-created, `False` when injected.
+
+### Method: close()
+
+```python
+def close(self) -> None:
+```
+
+Closes internally-created resources. No-op if database was injected. Swallows close
+errors (logged at debug level). CLI commands call this; callers using Stage2Pipeline
+outside the CLI should call `close()` when done or use the class as a context manager
+(future enhancement).
+
 ### Method: render()
 
 ```python
@@ -148,7 +161,8 @@ def render(self, brief: CreativeBrief) -> Stage2RenderResult:
 
 Steps:
 1. Start wall-clock timer
-2. `processed = self.brief_processor.process(brief)` → ProcessedBrief
+2. Early validation: `caption_style` and `transition` checked against known values before any API calls
+3. `processed = self.brief_processor.process(brief)` → ProcessedBrief
 3. `selection = self.asset_selector.select(processed.segments, processed.style_config, self.database, self.embedding_service)` → SelectionResult
 4. `clip_paths = self._prepare_clips(selection.segment_assets)` → list[Path]
 5. `render_brief = self._build_render_brief(processed, clip_paths, brief)` → RenderBrief
@@ -165,13 +179,16 @@ def _prepare_clips(
 ```
 
 For each `SegmentAssets`:
-1. Collect clip paths from `segment.assets` in order
-2. If `needs_trimming` is True:
+1. Validate: empty `assets` list → `ValueError`
+2. Collect clip paths from `segment.assets` in order
+3. If `needs_trimming` is True:
+   - Validate: any asset with `duration_seconds is None` → `ValueError`
    - `overshoot = total_duration - segment.target_duration`
-   - Trim the last clip by `overshoot` from the end using ffmpeg
-   - If `overshoot >= last_clip.duration_seconds`, drop the last clip entirely, recalculate overshoot, trim the new last clip
+   - Drop trailing clips while `overshoot >= last_clip.duration_seconds`
+   - Trim the last clip by remaining `overshoot` from the end using ffmpeg
+   - Guard: `trimmed_dur <= 0` → `ValueError` (overshoot exceeds remaining clip)
    - Trimmed clips are saved to a temp directory
-3. Untrimmed clips are referenced directly from `scenes/` (no copy)
+4. Untrimmed clips are referenced directly from `scenes/` (no copy)
 
 Returns a flat list of clip paths in segment order (hook → body → cta).
 
@@ -313,15 +330,20 @@ is lazy-loaded (SigLIP model not loaded until first embed call), so this is chea
 
 ## Error Handling
 
-- Empty database (no assets) → checked at start of `render()` via `self.database.count() == 0`, raises `ValueError("No assets in database. Run 'ingest' first.")` before any LLM calls (fail fast)
+- Invalid `caption_style` or `transition` → `ValueError` at start of `render()`, before any LLM/embedding calls (fail fast, don't waste API budget)
+- Invalid `transition_duration` (outside 0.1–2.0) with transition set → `ValueError` from `CreativeBrief.__post_init__`
+- Empty database (no assets) → `ValueError("No assets in database. Run 'ingest' first.")` before LLM calls
 - BriefProcessor LLM failure → propagate OpenAI error with context message
 - AssetSelector finds no matches → propagate its `ValueError`
+- Empty `assets` list on a segment → `ValueError`
+- Asset with `None` `duration_seconds` during trimming → `ValueError`
+- Overshoot exceeds remaining clip duration (negative trimmed_dur) → `ValueError`
 - Clip file missing from disk → `FileNotFoundError` with asset ID and expected path
 - ffmpeg trim failure → `RuntimeError` with clip path and ffmpeg stderr
-- Invalid transition name → `ValueError` (KeyError from TransitionType lookup, caught and re-raised)
 - `content_style_budget + duration_weight + variety_weight != 1.0` → propagated from AssetSelector
+- `assets stats` on fresh install (no assets directory) → friendly message, not crash
 
-No retries or fallbacks — fail clearly.
+No retries or fallbacks — fail clearly. CLI commands close DB connections via `pipeline.close()` / `database.close()` in `finally` blocks.
 
 ## Temp File Cleanup
 
