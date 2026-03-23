@@ -488,3 +488,85 @@ class TestSelectIntegration:
         # Check that the DB was called with the overridden limit
         for call in db.search_by_content.call_args_list:
             assert call.kwargs.get("limit", call[1].get("limit") if len(call[1]) > 1 else None) == 60
+
+
+class TestPreview:
+    def _make_result(self, coherence=0.75, anchor_mode="first_clip",
+                     anchor_id=None, reuse=False, reference_path=None):
+        """Build a SelectionResult for preview testing."""
+        style = np.zeros(149, dtype=np.float32)
+        style[0] = 1.0
+        shared_id = uuid.uuid4()
+
+        seg1 = _make_segment(segment_type="hook", target_duration=3.0)
+        a1 = _make_asset_record(
+            id=shared_id if reuse else uuid.uuid4(),
+            filename="hook_clip.mp4", duration_seconds=3.2,
+            style_embedding=style,
+        )
+        sa1 = SegmentAssets(
+            segment=seg1, assets=[a1], total_duration=3.2,
+            needs_trimming=True, avg_content_score=0.82, avg_style_score=0.75,
+        )
+
+        seg2 = _make_segment(segment_type="body", target_duration=20.0)
+        a2 = _make_asset_record(
+            id=shared_id if reuse else uuid.uuid4(),
+            filename="body_clip.mp4", duration_seconds=20.0,
+            style_embedding=style,
+        )
+        sa2 = SegmentAssets(
+            segment=seg2, assets=[a2], total_duration=20.0,
+            needs_trimming=False, avg_content_score=0.79, avg_style_score=0.71,
+        )
+
+        return SelectionResult(
+            segment_assets=[sa1, sa2],
+            style_anchor_asset_id=anchor_id if anchor_id is not None else (a1.id if anchor_mode == "first_clip" else None),
+            style_coherence_score=coherence,
+            anchor_mode=anchor_mode,
+            reference_path=reference_path,
+        )
+
+    def test_preview_includes_segments(self):
+        selector = AssetSelector()
+        result = self._make_result()
+        text = selector.preview(result)
+        assert "hook" in text.lower()
+        assert "body" in text.lower()
+        assert "hook_clip.mp4" in text
+        assert "body_clip.mp4" in text
+
+    def test_preview_coherence_labels(self):
+        selector = AssetSelector()
+        for score, label in [(0.85, "excellent"), (0.75, "good"), (0.6, "mixed"), (0.3, "inconsistent")]:
+            result = self._make_result(coherence=score)
+            text = selector.preview(result)
+            assert label in text.lower()
+
+    def test_preview_reuse_warning(self):
+        selector = AssetSelector()
+        result = self._make_result(reuse=True)
+        text = selector.preview(result)
+        assert "reuse" in text.lower() or "reused" in text.lower()
+
+    def test_preview_needs_trimming(self):
+        selector = AssetSelector()
+        result = self._make_result()
+        text = selector.preview(result)
+        assert "trimming" in text.lower() or "trim" in text.lower()
+
+    def test_preview_reference_clip_mode(self):
+        selector = AssetSelector()
+        ref = Path("/ref/style.mp4")
+        result = self._make_result(anchor_mode="reference_clip", reference_path=ref)
+        text = selector.preview(result)
+        assert "reference_clip" in text
+        assert str(ref) in text
+
+    def test_preview_average_mode(self):
+        selector = AssetSelector()
+        result = self._make_result(anchor_mode="average")
+        text = selector.preview(result)
+        assert "average" in text
+        assert "computed mean" in text.lower()

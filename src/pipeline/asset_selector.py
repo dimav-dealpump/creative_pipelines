@@ -284,6 +284,65 @@ class AssetSelector:
             reference_path=style_config.reference_path,
         )
 
+    def preview(self, result: SelectionResult) -> str:
+        """Human-readable summary of selection results."""
+        lines = ["=== Asset Selection Preview ===", ""]
+
+        all_asset_ids: list[UUID] = []
+        for i, sa in enumerate(result.segment_assets, 1):
+            seg = sa.segment
+            status = f"target: {seg.target_duration:.1f}s, filled: {sa.total_duration:.1f}s"
+            if sa.needs_trimming:
+                status += " (needs trimming)"
+            lines.append(f"Segment {i} [{seg.segment_type}] — {status}")
+            for j, asset in enumerate(sa.assets, 1):
+                dur = asset.duration_seconds or 0.0
+                lines.append(
+                    f"  {j}. {asset.filename} ({dur:.1f}s) "
+                    f"content={sa.avg_content_score:.2f} style={sa.avg_style_score:.2f}"
+                )
+                if asset.id:
+                    all_asset_ids.append(asset.id)
+            lines.append("")
+
+        # Style anchor — differentiate by mode
+        if result.anchor_mode == "first_clip":
+            anchor_name = None
+            for sa in result.segment_assets:
+                for a in sa.assets:
+                    if a.id == result.style_anchor_asset_id:
+                        anchor_name = a.filename
+                        break
+                if anchor_name:
+                    break
+            lines.append(f"Style anchor: {anchor_name or str(result.style_anchor_asset_id)} (first_clip mode)")
+        elif result.anchor_mode == "reference_clip":
+            lines.append(f"Style anchor: {result.reference_path} (reference_clip mode)")
+        elif result.anchor_mode == "average":
+            n = sum(len(sa.assets) for sa in result.segment_assets)
+            lines.append(f"Style anchor: computed mean of {n} assets (average mode)")
+
+        # Coherence
+        score = result.style_coherence_score
+        if score >= 0.8:
+            label = "excellent"
+        elif score >= 0.7:
+            label = "good"
+        elif score >= 0.5:
+            label = "mixed"
+        else:
+            label = "inconsistent"
+        lines.append(f"Style coherence: {score:.2f} — {label}")
+
+        # Reuse
+        unique_ids = set(all_asset_ids)
+        total = len(all_asset_ids)
+        reused = total - len(unique_ids)
+        reuse_note = f" ({reused} reused across segments)" if reused > 0 else ""
+        lines.append(f"Total assets: {total}{reuse_note}")
+
+        return "\n".join(lines)
+
     def _select_average(self, segments, style_config, database, embedding_service, k):
         """average mode: content-only first pass, compute mean style, re-rank cached candidates."""
         # First pass: fetch candidates and select content-only
