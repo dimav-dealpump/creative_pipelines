@@ -37,6 +37,8 @@ class SegmentAssets:
     needs_trimming: bool            # True if total_duration > segment.target_duration
     avg_content_score: float
     avg_style_score: float
+    per_asset_content_scores: list[float]  # individual content score per asset
+    per_asset_style_scores: list[float]    # individual style score per asset
 ```
 
 ### SelectionResult
@@ -68,7 +70,8 @@ class AssetSelector:
 ```
 
 All four constructor parameters are tunable hyperparameters. No config.py changes — these are
-algorithm-level params, not environment config.
+algorithm-level params, not environment config. Constructor validates that
+`content_style_budget + duration_weight + variety_weight == 1.0` (within 0.01 tolerance).
 
 ### Scoring Formula
 
@@ -99,6 +102,8 @@ def _score_candidate(
 ) -> float:
 ```
 
+Returns 0.0 early if `asset.content_embedding` is None or `query_embeddings` is empty.
+
 Per candidate:
 - **content_score**: `max(np.dot(q, asset.content_embedding) for q in query_embeddings)` — best match across queries
 - **style_score**: `np.dot(style_anchor, asset.style_embedding)` if anchor exists, else 0.0
@@ -128,8 +133,9 @@ def select(
 **`first_clip` mode:**
 1. Find the hook segment (first `segment_type == "hook"`, or first segment if no hook)
 2. Select assets for it using content-only scoring (style_anchor=None)
-3. Top-ranked asset's `style_embedding` becomes the style anchor
-4. `style_anchor_asset_id` = that asset's `id`
+3. Find the first selected asset with a non-None `style_embedding` — that becomes the style anchor.
+   If no asset has a style embedding, log a warning and proceed without style anchor (`style_anchor_asset_id = None`).
+4. `style_anchor_asset_id` = that asset's `id` (or None if no style embedding found)
 5. Select remaining segments with that style anchor
 
 **`reference_clip` mode:**
@@ -138,10 +144,11 @@ def select(
 3. Select all segments using that style anchor
 
 **`average` mode:**
-1. Select all segments content-only with a larger candidate pool (`candidates_per_query * 5`)
-2. Collect `style_embedding` from all top-picked assets
+1. Fetch candidates with a larger pool (`candidates_per_query * 5` per query).
+   Score with `style_consistency=0.0` so content gets full budget (pure content ranking).
+2. Collect `style_embedding` from each segment's top-picked asset
 3. Compute mean: `np.mean(style_vectors, axis=0)`, L2-normalize
-4. Re-rank existing candidates with full composite score using mean as anchor
+4. Re-rank the cached candidates (no re-fetch from DB) with full composite score using mean as anchor
 5. `style_anchor_asset_id` = None (computed mean)
 
 #### Per-Segment Selection
@@ -161,7 +168,7 @@ Assets missing `content_embedding` or `style_embedding` are skipped with `logger
 
 1. Collect `style_embedding` from all selected assets across all segments
 2. Compute all pairwise `np.dot(a, b)` cosine similarities
-3. Return the mean. If only 1 asset, return 1.0.
+3. Return the mean, clamped to [0.0, 1.0]. If only 1 asset (or 0), return 1.0.
 
 ### Method: preview()
 
@@ -195,11 +202,15 @@ For `average` mode: `Style anchor: computed mean of N assets (average mode)`.
 ## Error Handling
 
 - Empty `segments` list → `ValueError`
+- Empty `visual_search_queries` on a segment → `ValueError`
 - `reference_clip` mode with `reference_path is None` → `ValueError`
 - `reference_path` doesn't exist → check `Path.exists()` explicitly, raise `FileNotFoundError` before calling `compute_style_vector`
+- `content_style_budget + duration_weight + variety_weight != 1.0` → `ValueError`
 - No candidates found for a segment → `ValueError("No assets found for segment N")`
-- Asset missing embeddings → skip with `logger.warning`
+- Asset missing `content_embedding` → skip with `logger.warning`
+- `_score_candidate` with None `content_embedding` or empty queries → returns 0.0
 - All candidates skipped for a segment → `ValueError`
+- Hook asset missing `style_embedding` in first_clip mode → logs warning, proceeds without style anchor
 
 No retries or fallbacks — fail clearly.
 
@@ -224,41 +235,69 @@ ProcessedBrief.segments + ProcessedBrief.style_config
 
 ## Testing
 
-All tests in `tests/test_asset_selector.py`. Mock `AssetDatabase` and `EmbeddingService`.
+All tests in `tests/test_asset_selector.py`. Mock `AssetDatabase` and `EmbeddingService`. 45 tests total.
 
 **SegmentAssets / SelectionResult:**
 1. SegmentAssets fields populated correctly
-2. SelectionResult coherence score computed
+2. SelectionResult fields with first_clip anchor
+3. SelectionResult with None anchor (reference_clip mode)
+4. SelectionResult with None anchor (average mode)
+
+**Constructor:**
+5. Default hyperparameters
+6. Custom hyperparameters
+7. Invalid weight sum raises ValueError
 
 **Scoring:**
-3. Content-only scoring (no style anchor) ranks by content similarity
-4. Higher style_consistency shifts rankings toward style-close candidates
-5. Duration fit prefers clips closer to segment target duration
-6. Variety penalty prevents same asset in multiple segments
-7. Scoring with style_consistency=0 gives zero style weight
-8. Scoring with style_consistency=1 gives zero content weight
+8. Content-only scoring (no style anchor) ranks by content similarity
+9. Higher style_consistency shifts rankings toward style-close candidates
+10. Duration fit prefers clips closer to segment target duration
+11. Variety penalty prevents same asset in multiple segments
+12. Scoring with style_consistency=0 gives zero style weight
+13. Scoring with style_consistency=1 gives zero content weight
+14. None content_embedding returns 0.0
+15. Empty query_embeddings returns 0.0
 
-**Anchor modes:**
-9. first_clip mode uses hook's top asset as style anchor
-10. reference_clip mode computes style from reference path
-11. reference_clip with None path raises ValueError
-12. average mode computes mean style, re-ranks candidates
-
-**Duration filling:**
-13. Single asset covers segment → no additional picks, needs_trimming if longer
-14. Multiple short assets fill segment duration
-15. No candidates raises ValueError
-
-**select() integration (mocked):**
-16. Happy path: 3 segments (hook/body/cta), returns correct structure
-17. Empty segments raises ValueError
-18. Assets missing embeddings skipped with warning
-
-**preview():**
-19. Output includes all segments, scores, coherence label
-20. Reuse warning shown when asset appears in multiple segments
+**Per-segment selection:**
+16. Single asset covers segment → needs_trimming=True
+17. Multiple short assets fill segment duration
+18. No candidates raises ValueError
+19. Assets missing content_embedding skipped with warning
+20. Empty visual_search_queries raises ValueError
 
 **Style coherence:**
 21. Single asset returns 1.0
 22. Identical style embeddings return 1.0
-23. Mixed embeddings return expected mean similarity
+23. Mixed (orthogonal) embeddings return ~0.0
+24. Empty list returns 1.0
+25. Non-normalized embeddings clamped to [0, 1]
+
+**Anchor modes:**
+26. first_clip: hook's top asset becomes style anchor
+27. first_clip: hook asset missing style_embedding logs warning, anchor_id=None
+28. first_clip: no hook segment falls back to first segment
+29. reference_clip: computes style from reference path
+30. reference_clip: None path raises ValueError
+31. reference_clip: missing file raises FileNotFoundError
+32. average: re-ranks candidates, anchor_id=None
+
+**select() integration (mocked):**
+33. Happy path: 3 segments (hook/body/cta), correct structure
+34. Empty segments raises ValueError
+35. candidates_per_query override
+36. Unknown anchor_mode raises ValueError
+
+**preview():**
+37. Output includes all segments, filenames, scores
+38. Coherence labels (excellent/good/mixed/inconsistent)
+39. Reuse warning when asset appears in multiple segments
+40. Needs trimming shown
+41. reference_clip mode shows path
+42. average mode shows "computed mean"
+
+**Data integrity:**
+43. Per-asset scores stored in SegmentAssets
+44. Underfilled duration (total < target, needs_trimming=False)
+
+**Exports:**
+45. AssetSelector, SegmentAssets, SelectionResult importable from src.pipeline

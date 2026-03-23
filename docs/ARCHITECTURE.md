@@ -146,7 +146,7 @@ graph TD
 ### pipeline
 
 - **Path:** `src/pipeline/`
-- **Status:** Implemented (Stage 1 + BriefProcessor)
+- **Status:** Implemented (Stage 1 + BriefProcessor + AssetSelector)
 - **Purpose:** Top-level orchestrator that wires together ffmpeg, voiceover, captions, and assets into an end-to-end content generation workflow.
 - **Key classes:**
   - `Stage1Pipeline` — Orchestrates a full render: compose clips → (optional) mix transition audio → generate voiceover → generate captions → mix audio → burn subtitles. Constructor accepts optional `VideoComposer`, `VoiceoverGenerator`, `CaptionGenerator`, `AudioMixer` for dependency injection.
@@ -169,9 +169,28 @@ graph TD
   - `ProcessedBrief` — Output dataclass: `full_script`, `segments` (list[ScriptSegment]), `platform_specs`, `style_config`. `estimated_duration` is a computed `@property` (sum of segment durations).
 - **Validation:** `_parse_response()` validates LLM output: segment_type must be hook/body/cta, visual_search_queries must be non-empty (warns outside 2-3 range), warns on missing visual_style_hint, warns if segment durations drift >10% from target.
 - **Notes:**
-  - `visual_search_queries` are concrete visual descriptions (e.g. "close-up of hands typing on laptop") designed for SigLIP text-to-image matching — the future `AssetSelector` will encode them via `EmbeddingService.embed_text()` and search `AssetDatabase` via `search_by_text`.
+  - `visual_search_queries` are concrete visual descriptions (e.g. "close-up of hands typing on laptop") designed for SigLIP text-to-image matching — `AssetSelector` encodes them via `EmbeddingService.embed_text()` and searches `AssetDatabase` via `search_by_content`.
   - `PlatformSpecs` will become the authoritative source for resolution in a future orchestrator refactor; `RenderBrief.resolution` exists independently for now.
 - **Dependencies:** openai (LLM API client).
+
+### pipeline/asset_selector
+
+- **Path:** `src/pipeline/asset_selector.py`
+- **Status:** Implemented
+- **Purpose:** Select video clips from the asset database to match script segments, using content similarity, style consistency, duration fitting, and variety penalties.
+- **Key classes:**
+  - `AssetSelector` — Main class. `select(segments, style_config, database, embedding_service)` returns a `SelectionResult` with matched clips per segment. Constructor accepts tunable hyperparameters: `candidates_per_query` (default 10), `content_style_budget` (default 0.8), `duration_weight` (default 0.1), `variety_weight` (default 0.1). Weights must sum to 1.0.
+  - `SegmentAssets` — Dataclass: `segment`, `assets` (ordered list), `total_duration`, `needs_trimming`, `avg_content_score`, `avg_style_score`, `per_asset_content_scores`, `per_asset_style_scores`.
+  - `SelectionResult` — Dataclass: `segment_assets`, `style_anchor_asset_id`, `style_coherence_score`, `anchor_mode`, `reference_path`.
+- **Scoring formula:** Content and style share a budget (default 0.8), split by `style_config.consistency`. Duration fit (0.1) and variety penalty (0.1, -0.03 net for reused assets). Composite = weighted sum, always sums to 1.0.
+- **Anchor modes:**
+  - `first_clip` — Hook segment selected first (content-only). Top asset's style embedding becomes the anchor for all remaining segments. Falls back to first segment if no hook type. Logs warning if hook asset lacks style embedding.
+  - `reference_clip` — Style anchor computed from an external reference video via `EmbeddingService.compute_style_vector()`. Validates path exists.
+  - `average` — Two-pass: content-only first pass (with `style_consistency=0.0`) to pick top candidates, compute mean style vector, then re-rank cached candidates (no DB re-fetch) with full composite score.
+- **Duration filling:** Greedy — picks top-scored candidate, adds to segment until `total_duration >= target_duration`. Sets `needs_trimming=True` if overfilled.
+- **Style coherence:** Mean pairwise cosine similarity of all selected assets' style embeddings, clamped to [0.0, 1.0].
+- **`preview(result)`:** Human-readable summary with per-asset scores, coherence label (excellent/good/mixed/inconsistent), reuse warnings, mode-specific anchor display.
+- **Dependencies:** numpy (vector math). Uses existing `AssetDatabase`, `EmbeddingService`, `ScriptSegment`, `StyleConfig`.
 
 ### cli
 
@@ -247,6 +266,7 @@ External system dependencies:
 | `src/assets/ingest.py` | AssetIngestor — scene detection, splitting, embedding, auto-tagging, storage |
 | `src/cli.py` | CLI — render and test-ffmpeg commands |
 | `src/__main__.py` | Enables `python -m src` entry point |
+| `src/pipeline/asset_selector.py` | AssetSelector, SegmentAssets, SelectionResult — clip selection via embedding similarity |
 | `src/pipeline/brief_processor.py` | BriefProcessor, CreativeBrief, ProcessedBrief, ScriptSegment, PlatformSpecs, StyleConfig |
 | `src/pipeline/stage1.py` | Stage1Pipeline, RenderBrief, RenderResult |
 | `tests/test_composer.py` | Tests for VideoComposer (unit + integration) |
@@ -259,6 +279,7 @@ External system dependencies:
 | `tests/test_embeddings.py` | Tests for embedding service (unit + integration) |
 | `tests/test_database.py` | Tests for asset database (unit + integration, requires PostgreSQL) |
 | `tests/test_ingest.py` | Tests for asset ingestor (unit + integration, mocked DB/embeddings) |
+| `tests/test_asset_selector.py` | Tests for AssetSelector (unit, mocked DB + EmbeddingService) |
 | `tests/test_brief_processor.py` | Tests for BriefProcessor (unit, mocked OpenAI) |
 | `tests/test_cli.py` | Tests for CLI parsing, validation, commands |
 | `docs/ARCHITECTURE.md` | This file |
@@ -303,6 +324,16 @@ make lint          # or: poetry run ruff check src tests
   - Integration: ASS output validation, karaoke tags, custom styles, position alignment, save to file.
 - `src/ffmpeg/composer.py` (mix_audio, burn_subtitles) — covered by `tests/test_composer_audio.py`:
   - Integration: audio mixing output validation, parent dir creation, subtitle burning output.
+- `src/pipeline/asset_selector.py` — covered by `tests/test_asset_selector.py`:
+  - Unit: SegmentAssets and SelectionResult fields, per-asset score storage.
+  - Constructor: default and custom hyperparameters, weight sum validation.
+  - Scoring: content-only (no anchor), style consistency ranking shift, duration fit ordering, variety penalty, zero/full style consistency, None content_embedding guard, empty queries guard.
+  - Per-segment selection: single asset (trimming), multiple short assets (filling), no candidates error, missing embedding skip with warning, empty queries error, underfilled duration.
+  - Style coherence: single asset (1.0), identical embeddings (1.0), orthogonal embeddings (0.0), empty list (1.0), non-normalized clamping.
+  - Anchor modes: first_clip (hook anchor, missing style_embedding fallback, no-hook fallback), reference_clip (path validation, compute_style_vector call, None/missing path errors), average (re-rank, anchor=None).
+  - Integration: 3-segment happy path, empty segments error, candidates_per_query override, unknown anchor_mode error.
+  - Preview: segment/score display, coherence labels, reuse warning, trimming status, reference_clip mode, average mode.
+  - Pipeline exports: importable from src.pipeline.
 - `src/pipeline/brief_processor.py` — covered by `tests/test_brief_processor.py`:
   - Unit: CreativeBrief validation (duration_target, style_consistency range, platform, anchor_mode). PlatformSpecs presets and unknown platform. StyleConfig propagation from brief defaults and custom values. ProcessedBrief estimated_duration as computed property.
   - Unit (mocked OpenAI): _call_llm JSON parsing, model override, invalid JSON error, empty choices guard, APIError wrapping, lazy client initialization.
