@@ -134,3 +134,19 @@ class GeminiProvider:
             ) / 1_000_000
 
         return data, cost
+
+
+def create_llm_provider(
+    provider: str | None = None,
+    model: str | None = None,
+) -> LLMProvider:
+    """Create an LLM provider based on config or explicit overrides."""
+    provider_name = provider or settings.llm_provider
+    if provider_name == "gemini":
+        return GeminiProvider(model=model or settings.llm_model or None)
+    elif provider_name == "openai":
+        return OpenAIProvider(model=model or settings.llm_model or None)
+    else:
+        raise ValueError(
+            f"Unknown LLM provider '{provider_name}'. Valid: gemini, openai"
+        )

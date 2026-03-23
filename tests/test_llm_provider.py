@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.pipeline.llm_provider import GeminiProvider, OpenAIProvider
+from src.pipeline.llm_provider import GeminiProvider, OpenAIProvider, create_llm_provider
 
 
 class TestOpenAIProvider:
@@ -197,3 +197,52 @@ class TestGeminiProvider:
         provider = GeminiProvider(api_key="test-key")
         _, cost = provider.call("sys", "user")
         assert cost == 0.0
+
+
+class TestCreateLlmProvider:
+    @patch("src.pipeline.llm_provider.settings")
+    def test_gemini_default(self, mock_settings):
+        mock_settings.llm_provider = "gemini"
+        mock_settings.llm_model = ""
+        mock_settings.gemini_api_key = "test-key"
+        provider = create_llm_provider()
+        assert isinstance(provider, GeminiProvider)
+        assert provider.model == "gemini-2.5-flash"
+
+    @patch("src.pipeline.llm_provider.settings")
+    def test_openai_provider(self, mock_settings):
+        mock_settings.llm_provider = "openai"
+        mock_settings.llm_model = ""
+        mock_settings.openai_api_key = "test-key"
+        provider = create_llm_provider()
+        assert isinstance(provider, OpenAIProvider)
+        assert provider.model == "gpt-4o-mini"
+
+    @patch("src.pipeline.llm_provider.settings")
+    def test_explicit_provider_override(self, mock_settings):
+        mock_settings.llm_provider = "gemini"
+        mock_settings.openai_api_key = "test-key"
+        provider = create_llm_provider(provider="openai")
+        assert isinstance(provider, OpenAIProvider)
+
+    @patch("src.pipeline.llm_provider.settings")
+    def test_model_override(self, mock_settings):
+        mock_settings.llm_provider = "gemini"
+        mock_settings.llm_model = ""
+        mock_settings.gemini_api_key = "test-key"
+        provider = create_llm_provider(model="gemini-2.5-pro")
+        assert isinstance(provider, GeminiProvider)
+        assert provider.model == "gemini-2.5-pro"
+
+    @patch("src.pipeline.llm_provider.settings")
+    def test_settings_model_used(self, mock_settings):
+        mock_settings.llm_provider = "openai"
+        mock_settings.llm_model = "gpt-4o"
+        mock_settings.openai_api_key = "test-key"
+        provider = create_llm_provider()
+        assert isinstance(provider, OpenAIProvider)
+        assert provider.model == "gpt-4o"
+
+    def test_unknown_provider_raises(self):
+        with pytest.raises(ValueError, match="Unknown LLM provider"):
+            create_llm_provider(provider="anthropic")
