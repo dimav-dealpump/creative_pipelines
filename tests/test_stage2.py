@@ -554,3 +554,17 @@ class TestCLIAssetsStats:
         args = parser.parse_args(["assets", "stats"])
         assert args.command == "assets"
         assert args.assets_command == "stats"
+
+
+class TestPipelineExports:
+    def test_stage2_exports(self):
+        from src.pipeline import (
+            SegmentBreakdown,
+            SelectedAssetInfo,
+            Stage2Pipeline,
+            Stage2RenderResult,
+        )
+        assert Stage2Pipeline is not None
+        assert Stage2RenderResult is not None
+        assert SegmentBreakdown is not None
+        assert SelectedAssetInfo is not None

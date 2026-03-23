@@ -12,6 +12,12 @@ from src.pipeline.brief_processor import (
     StyleConfig,
 )
 from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
+from src.pipeline.stage2 import (
+    SegmentBreakdown,
+    SelectedAssetInfo,
+    Stage2Pipeline,
+    Stage2RenderResult,
+)
 
 __all__ = [
     "AssetSelector",
@@ -23,7 +29,11 @@ __all__ = [
     "RenderResult",
     "ScriptSegment",
     "SegmentAssets",
+    "SegmentBreakdown",
+    "SelectedAssetInfo",
     "SelectionResult",
     "Stage1Pipeline",
+    "Stage2Pipeline",
+    "Stage2RenderResult",
     "StyleConfig",
 ]
