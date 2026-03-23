@@ -570,3 +570,11 @@ class TestPreview:
         text = selector.preview(result)
         assert "average" in text
         assert "computed mean" in text.lower()
+
+
+class TestPipelineExports:
+    def test_importable_from_pipeline(self):
+        from src.pipeline import AssetSelector, SegmentAssets, SelectionResult
+        assert AssetSelector is not None
+        assert SegmentAssets is not None
+        assert SelectionResult is not None
