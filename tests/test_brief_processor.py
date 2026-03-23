@@ -1,5 +1,4 @@
 """Tests for BriefProcessor and related dataclasses."""
-import json
 import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -182,83 +181,41 @@ class TestProcessedBrief:
         assert processed.estimated_duration == 30.0
 
 
-def _mock_openai(mock_openai_cls, response_dict, prompt_tokens=0, completion_tokens=0):
-    """Set up mock OpenAI client returning the given response dict."""
-    mock_client = MagicMock()
-    mock_openai_cls.return_value = mock_client
-    mock_response = MagicMock()
-    mock_response.choices = [MagicMock()]
-    mock_response.choices[0].message.content = json.dumps(response_dict)
-    mock_response.usage.prompt_tokens = prompt_tokens
-    mock_response.usage.completion_tokens = completion_tokens
-    mock_client.chat.completions.create.return_value = mock_response
-    return mock_client
+def _make_mock_provider(response_dict, cost=0.0):
+    """Create a mock LLMProvider returning the given response."""
+    provider = MagicMock()
+    provider.call.return_value = (response_dict, cost)
+    return provider
 
 
 class TestCallLlm:
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_call_llm_returns_parsed_json(self, mock_openai_cls):
-        _mock_openai(mock_openai_cls, {"key": "value"})
-        processor = BriefProcessor()
-        data, cost = processor._call_llm([{"role": "user", "content": "test"}])
+    def test_call_llm_returns_parsed_json(self):
+        provider = _make_mock_provider({"key": "value"})
+        processor = BriefProcessor(provider=provider)
+        data, cost = processor._call_llm([
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "test"},
+        ])
         assert data == {"key": "value"}
         assert isinstance(cost, float)
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_call_llm_uses_configured_model(self, mock_openai_cls):
-        mock_client = _mock_openai(mock_openai_cls, {"ok": True})
-        processor = BriefProcessor(model="gpt-4o")
-        processor._call_llm([{"role": "user", "content": "test"}])
-        call_kwargs = mock_client.chat.completions.create.call_args
-        assert call_kwargs.kwargs["model"] == "gpt-4o"
+    def test_call_llm_extracts_system_and_user(self):
+        provider = _make_mock_provider({"ok": True})
+        processor = BriefProcessor(provider=provider)
+        processor._call_llm([
+            {"role": "system", "content": "Be helpful"},
+            {"role": "user", "content": "Hello"},
+        ])
+        provider.call.assert_called_once_with("Be helpful", "Hello")
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_call_llm_invalid_json_raises(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = "not json at all"
-        mock_client.chat.completions.create.return_value = mock_response
-
-        processor = BriefProcessor()
-        with pytest.raises(ValueError, match="Failed to parse LLM response as JSON"):
-            processor._call_llm([{"role": "user", "content": "test"}])
-
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_call_llm_empty_choices_raises(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-        mock_response = MagicMock()
-        mock_response.choices = []
-        mock_client.chat.completions.create.return_value = mock_response
-
-        processor = BriefProcessor()
-        with pytest.raises(ValueError, match="empty choices"):
-            processor._call_llm([{"role": "user", "content": "test"}])
-
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_call_llm_api_error_wrapped(self, mock_openai_cls):
-        from openai import APIError
-
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-        mock_client.chat.completions.create.side_effect = APIError(
-            message="rate limit", request=MagicMock(), body=None,
-        )
-
-        processor = BriefProcessor()
-        with pytest.raises(RuntimeError, match="OpenAI API error"):
-            processor._call_llm([{"role": "user", "content": "test"}])
-
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_lazy_client_init(self, mock_openai_cls):
-        """Client is not created until first _call_llm / _get_client call."""
-        processor = BriefProcessor()
-        mock_openai_cls.assert_not_called()
-        _mock_openai(mock_openai_cls, {"ok": True})
-        processor._call_llm([{"role": "user", "content": "test"}])
-        mock_openai_cls.assert_called_once()
+    def test_call_llm_propagates_cost(self):
+        provider = _make_mock_provider({"ok": True}, cost=0.00123)
+        processor = BriefProcessor(provider=provider)
+        _, cost = processor._call_llm([
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "test"},
+        ])
+        assert abs(cost - 0.00123) < 1e-9
 
 
 MOCK_LLM_RESPONSE = {
@@ -311,61 +268,51 @@ def _make_brief(**overrides) -> CreativeBrief:
 
 
 class TestProcess:
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_happy_path(self, mock_openai_cls):
-        _mock_openai(mock_openai_cls, MOCK_LLM_RESPONSE)
-        processor = BriefProcessor()
+    def test_happy_path(self):
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
         result = processor.process(_make_brief())
-
         assert result.full_script == MOCK_LLM_RESPONSE["full_script"]
         assert len(result.segments) == 3
         assert result.estimated_duration == 30.0
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_segment_types_present(self, mock_openai_cls):
-        _mock_openai(mock_openai_cls, MOCK_LLM_RESPONSE)
-        processor = BriefProcessor()
+    def test_segment_types_present(self):
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
         result = processor.process(_make_brief())
-
         types = [s.segment_type for s in result.segments]
         assert "hook" in types
         assert "body" in types
         assert "cta" in types
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_visual_search_queries_nonempty(self, mock_openai_cls):
-        _mock_openai(mock_openai_cls, MOCK_LLM_RESPONSE)
-        processor = BriefProcessor()
+    def test_visual_search_queries_nonempty(self):
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
         result = processor.process(_make_brief())
-
         for segment in result.segments:
             assert len(segment.visual_search_queries) >= 1
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_style_config_propagation(self, mock_openai_cls):
-        _mock_openai(mock_openai_cls, MOCK_LLM_RESPONSE)
+    def test_style_config_propagation(self):
         ref = Path("/ref/style.mp4")
         brief = _make_brief(
             style_consistency=0.8,
             style_anchor_mode="reference_clip",
             style_reference_path=ref,
         )
-        processor = BriefProcessor()
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
         result = processor.process(brief)
-
         assert result.style_config.consistency == 0.8
         assert result.style_config.anchor_mode == "reference_clip"
         assert result.style_config.reference_path == ref
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_platform_specs_tiktok(self, mock_openai_cls):
-        _mock_openai(mock_openai_cls, MOCK_LLM_RESPONSE)
-        processor = BriefProcessor()
+    def test_platform_specs_tiktok(self):
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
         result = processor.process(_make_brief(platform="tiktok"))
         assert result.platform_specs.safe_zone_pct == 0.85
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_invalid_segment_type_raises(self, mock_openai_cls):
+    def test_invalid_segment_type_raises(self):
         bad_response = {
             "full_script": "test",
             "segments": [{
@@ -376,13 +323,12 @@ class TestProcess:
                 "visual_style_hint": "test",
             }],
         }
-        _mock_openai(mock_openai_cls, bad_response)
-        processor = BriefProcessor()
+        provider = _make_mock_provider(bad_response)
+        processor = BriefProcessor(provider=provider)
         with pytest.raises(ValueError, match="Invalid segment_type"):
             processor.process(_make_brief())
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_empty_queries_raises(self, mock_openai_cls):
+    def test_empty_queries_raises(self):
         bad_response = {
             "full_script": "test",
             "segments": [{
@@ -393,20 +339,18 @@ class TestProcess:
                 "visual_style_hint": "test",
             }],
         }
-        _mock_openai(mock_openai_cls, bad_response)
-        processor = BriefProcessor()
+        provider = _make_mock_provider(bad_response)
+        processor = BriefProcessor(provider=provider)
         with pytest.raises(ValueError, match="visual_search_queries"):
             processor.process(_make_brief())
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_missing_fields_raises(self, mock_openai_cls):
-        _mock_openai(mock_openai_cls, {"full_script": "test"})
-        processor = BriefProcessor()
+    def test_missing_fields_raises(self):
+        provider = _make_mock_provider({"full_script": "test"})
+        processor = BriefProcessor(provider=provider)
         with pytest.raises(ValueError, match="Missing required field"):
             processor.process(_make_brief())
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_duration_drift_warns(self, mock_openai_cls, caplog):
+    def test_duration_drift_warns(self, caplog):
         drifted = {
             "full_script": "test",
             "segments": [
@@ -426,16 +370,14 @@ class TestProcess:
                 },
             ],
         }
-        _mock_openai(mock_openai_cls, drifted)
-        processor = BriefProcessor()
+        provider = _make_mock_provider(drifted)
+        processor = BriefProcessor(provider=provider)
         with caplog.at_level(logging.WARNING):
             result = processor.process(_make_brief(duration_target=30))
-
         assert "duration" in caplog.text.lower()
         assert result.estimated_duration == 40.0
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_missing_style_hint_warns(self, mock_openai_cls, caplog):
+    def test_missing_style_hint_warns(self, caplog):
         response = {
             "full_script": "test",
             "segments": [{
@@ -445,11 +387,10 @@ class TestProcess:
                 "visual_search_queries": ["close-up shot", "wide angle"],
             }],
         }
-        _mock_openai(mock_openai_cls, response)
-        processor = BriefProcessor()
+        provider = _make_mock_provider(response)
+        processor = BriefProcessor(provider=provider)
         with caplog.at_level(logging.WARNING):
             result = processor.process(_make_brief())
-
         assert "visual_style_hint" in caplog.text
         assert result.segments[0].visual_style_hint == ""
 
@@ -521,53 +462,34 @@ class TestProcessedBriefProcessingCost:
 
 
 class TestCallLlmReturnsTuple:
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_call_llm_returns_tuple(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps({"key": "value"})
-        mock_response.usage.prompt_tokens = 100
-        mock_response.usage.completion_tokens = 50
-        mock_client.chat.completions.create.return_value = mock_response
-
-        processor = BriefProcessor()
-        result = processor._call_llm([{"role": "user", "content": "test"}])
+    def test_call_llm_returns_tuple(self):
+        provider = _make_mock_provider({"key": "value"}, cost=0.001)
+        processor = BriefProcessor(provider=provider)
+        result = processor._call_llm([
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "test"},
+        ])
         assert isinstance(result, tuple)
         assert len(result) == 2
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_call_llm_cost_calculation(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps({"key": "value"})
-        mock_response.usage.prompt_tokens = 1_000_000
-        mock_response.usage.completion_tokens = 1_000_000
-        mock_client.chat.completions.create.return_value = mock_response
-
-        processor = BriefProcessor()
-        data, cost = processor._call_llm([{"role": "user", "content": "test"}])
-        # cost = (1_000_000 * 0.15 + 1_000_000 * 0.60) / 1_000_000 = 0.75
+    def test_call_llm_cost_from_provider(self):
+        provider = _make_mock_provider({"key": "value"}, cost=0.75)
+        processor = BriefProcessor(provider=provider)
+        data, cost = processor._call_llm([
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "test"},
+        ])
         assert abs(cost - 0.75) < 1e-9
         assert data == {"key": "value"}
 
-    @patch("src.pipeline.brief_processor.OpenAI")
-    def test_call_llm_no_usage_returns_zero_cost(self, mock_openai_cls):
-        mock_client = MagicMock()
-        mock_openai_cls.return_value = mock_client
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = json.dumps({"key": "value"})
-        mock_response.usage = None
-        mock_client.chat.completions.create.return_value = mock_response
-
-        processor = BriefProcessor()
-        data, cost = processor._call_llm([{"role": "user", "content": "test"}])
+    def test_call_llm_zero_cost(self):
+        provider = _make_mock_provider({"key": "value"}, cost=0.0)
+        processor = BriefProcessor(provider=provider)
+        _, cost = processor._call_llm([
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "test"},
+        ])
         assert cost == 0.0
-        assert data == {"key": "value"}
 
 
 class TestProcessPopulatesProcessingCost:

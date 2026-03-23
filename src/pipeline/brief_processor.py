@@ -1,15 +1,12 @@
 """BriefProcessor: transforms a CreativeBrief into a ProcessedBrief via LLM."""
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from openai import APIError, OpenAI
-
-from src.config import settings
+from src.pipeline.llm_provider import LLMProvider, create_llm_provider
 
 SegmentType = Literal["hook", "body", "cta"]
 VALID_SEGMENT_TYPES = ("hook", "body", "cta")
@@ -138,45 +135,20 @@ Rules:
 - visual_search_queries: 2-3 per segment. These must be CONCRETE visual descriptions suitable for image search (e.g. "close-up of hands typing on laptop keyboard", "wide aerial shot of city at sunset"). NOT abstract concepts.
 - visual_style_hint: derive from the creative direction for each segment"""
 
-    def __init__(self, model: str | None = None) -> None:
-        self.model = model or settings.llm_model
-        self._client: OpenAI | None = None
-
-    def _get_client(self) -> OpenAI:
-        """Lazy-initialize the OpenAI client on first use."""
-        if self._client is None:
-            self._client = OpenAI(api_key=settings.openai_api_key)
-        return self._client
+    def __init__(self, provider: LLMProvider | None = None) -> None:
+        self.provider = provider or create_llm_provider()
 
     def _call_llm(self, messages: list[dict]) -> tuple[dict, float]:
-        """Call LLM and return parsed JSON response with cost."""
-        try:
-            response = self._get_client().chat.completions.create(
-                model=self.model,
-                messages=messages,
-                response_format={"type": "json_object"},
-            )
-        except APIError as e:
-            raise RuntimeError(f"OpenAI API error: {e}") from e
-
-        if not response.choices:
-            raise ValueError("LLM returned empty choices list (possibly content filtered)")
-
-        content = response.choices[0].message.content
-        try:
-            data = json.loads(content)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Failed to parse LLM response as JSON: {e}\nRaw: {content}")
-
-        if response.usage is not None:
-            cost = (
-                response.usage.prompt_tokens * 0.15
-                + response.usage.completion_tokens * 0.60
-            ) / 1_000_000
-        else:
-            cost = 0.0
-
-        return data, cost
+        """Call LLM via provider and return parsed JSON response with cost."""
+        # Extract system/user from messages list (single system + single user expected)
+        system_prompt = ""
+        user_prompt = ""
+        for msg in messages:
+            if msg["role"] == "system":
+                system_prompt = msg["content"]
+            elif msg["role"] == "user":
+                user_prompt = msg["content"]
+        return self.provider.call(system_prompt, user_prompt)
 
     def process(self, brief: CreativeBrief) -> ProcessedBrief:
         """Transform a creative brief into a processed brief with timed segments."""
