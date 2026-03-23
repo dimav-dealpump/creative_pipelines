@@ -375,3 +375,125 @@ class TestBuildResult:
         assert len(result.segment_breakdown) == 2
         assert result.segment_breakdown[0].segment_type == "hook"
         assert result.segment_breakdown[1].segment_type == "body"
+
+
+def _make_selection_result():
+    """Create a minimal mocked SelectionResult."""
+    a1 = _make_asset_record("hook.mp4", 3.0, "/scenes/hook.mp4")
+    a2 = _make_asset_record("body.mp4", 7.0, "/scenes/body.mp4")
+    sa1 = SegmentAssets(
+        segment=_make_segment("hook", 3.0), assets=[a1],
+        total_duration=3.0, needs_trimming=False,
+        avg_content_score=0.82, avg_style_score=0.75,
+    )
+    sa2 = SegmentAssets(
+        segment=_make_segment("body", 7.0), assets=[a2],
+        total_duration=7.0, needs_trimming=False,
+        avg_content_score=0.78, avg_style_score=0.71,
+    )
+    return SelectionResult(
+        segment_assets=[sa1, sa2],
+        style_anchor_asset_id=a1.id,
+        style_coherence_score=0.74,
+        anchor_mode="first_clip",
+    )
+
+
+class TestRender:
+    def _make_pipeline(self):
+        mock_db = MagicMock()
+        mock_db.count.return_value = 10  # non-empty
+
+        mock_bp = MagicMock()
+        mock_bp.process.return_value = _make_processed_brief()
+
+        mock_as = MagicMock()
+        mock_as.select.return_value = _make_selection_result()
+
+        pipeline = Stage2Pipeline(
+            database=mock_db,
+            embedding_service=MagicMock(),
+            brief_processor=mock_bp,
+            asset_selector=mock_as,
+        )
+        # Mock stage1.render
+        pipeline.stage1 = MagicMock()
+        pipeline.stage1.render.return_value = RenderResult(
+            output_path=Path("output/test.mp4"),
+            duration=29.8,
+            voiceover_cost=0.018,
+            render_time_seconds=40.0,
+        )
+        # Mock _prepare_clips to avoid ffmpeg/filesystem
+        pipeline._prepare_clips = MagicMock(
+            return_value=[Path("/scenes/hook.mp4"), Path("/scenes/body.mp4")]
+        )
+        return pipeline
+
+    def test_happy_path(self):
+        pipeline = self._make_pipeline()
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d",
+        )
+        result = pipeline.render(brief)
+
+        assert isinstance(result, Stage2RenderResult)
+        assert result.output_path == Path("output/test.mp4")
+        assert result.duration == 29.8
+        assert result.brief_processing_cost == 0.001
+        assert result.voiceover_cost == 0.018
+        assert abs(result.total_cost - 0.019) < 1e-9
+        assert result.style_coherence_score == 0.74
+        assert len(result.selected_assets) == 2
+        assert len(result.segment_breakdown) == 2
+
+    def test_empty_database_raises(self):
+        pipeline = self._make_pipeline()
+        pipeline.database.count.return_value = 0
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d",
+        )
+        with pytest.raises(ValueError, match="No assets in database"):
+            pipeline.render(brief)
+        # BriefProcessor should NOT have been called
+        pipeline.brief_processor.process.assert_not_called()
+
+    def test_calls_pipeline_steps_in_order(self):
+        pipeline = self._make_pipeline()
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d",
+        )
+        pipeline.render(brief)
+
+        pipeline.database.count.assert_called_once()
+        pipeline.brief_processor.process.assert_called_once_with(brief)
+        pipeline.asset_selector.select.assert_called_once()
+        pipeline._prepare_clips.assert_called_once()
+        pipeline.stage1.render.assert_called_once()
+
+    @patch("src.pipeline.stage2.shutil.rmtree")
+    @patch("src.pipeline.stage2.tempfile.mkdtemp", return_value="/tmp/stage2_test")
+    def test_temp_cleanup_on_success(self, mock_mkdtemp, mock_rmtree):
+        pipeline = self._make_pipeline()
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d",
+        )
+        pipeline.render(brief)
+        mock_rmtree.assert_called_once_with(Path("/tmp/stage2_test"), ignore_errors=True)
+
+    @patch("src.pipeline.stage2.shutil.rmtree")
+    @patch("src.pipeline.stage2.tempfile.mkdtemp", return_value="/tmp/stage2_test")
+    def test_temp_retained_on_failure(self, mock_mkdtemp, mock_rmtree):
+        pipeline = self._make_pipeline()
+        pipeline.stage1.render.side_effect = RuntimeError("render failed")
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d",
+        )
+        with pytest.raises(RuntimeError, match="render failed"):
+            pipeline.render(brief)
+        mock_rmtree.assert_not_called()

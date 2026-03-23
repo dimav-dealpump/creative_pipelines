@@ -6,7 +6,10 @@ and returns a Stage2RenderResult with cost tracking and asset traceability.
 from __future__ import annotations
 
 import logging
+import shutil
 import subprocess
+import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -86,6 +89,46 @@ class Stage2Pipeline:
         self.brief_processor = brief_processor or BriefProcessor()
         self.asset_selector = asset_selector or AssetSelector()
         self.stage1 = Stage1Pipeline()
+
+    def render(self, brief: CreativeBrief) -> Stage2RenderResult:
+        """Execute the full Stage 2 pipeline: brief → assets → render."""
+        start = time.monotonic()
+
+        if self.database.count() == 0:
+            raise ValueError("No assets in database. Run 'ingest' first.")
+
+        logger.info("Processing brief...")
+        processed = self.brief_processor.process(brief)
+
+        logger.info("Selecting assets...")
+        selection = self.asset_selector.select(
+            processed.segments,
+            processed.style_config,
+            self.database,
+            self.embedding_service,
+        )
+
+        temp_dir = Path(tempfile.mkdtemp(prefix="stage2_"))
+        try:
+            logger.info("Preparing clips...")
+            clip_paths = self._prepare_clips(selection.segment_assets, temp_dir)
+
+            logger.info("Building render brief...")
+            render_brief = self._build_render_brief(processed, clip_paths, brief)
+
+            logger.info("Rendering via Stage1...")
+            render_result = self.stage1.render(render_brief)
+
+            elapsed = time.monotonic() - start
+            result = self._build_result(render_result, processed, selection, elapsed)
+
+            # Cleanup temp on success
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+            return result
+        except Exception:
+            logger.warning("Stage2 failed — temp files retained at %s", temp_dir)
+            raise
 
     def _prepare_clips(
         self,
