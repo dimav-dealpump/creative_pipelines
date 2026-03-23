@@ -32,6 +32,10 @@ class OpenAIProvider:
 
     def _get_client(self):
         if self._client is None:
+            if not self._api_key:
+                raise ValueError(
+                    "OpenAI API key not configured. Set OPENAI_API_KEY in .env"
+                )
             from openai import OpenAI
 
             self._client = OpenAI(api_key=self._api_key)
@@ -56,6 +60,8 @@ class OpenAIProvider:
             raise ValueError("LLM returned empty choices list (possibly content filtered)")
 
         content = response.choices[0].message.content
+        if content is None:
+            raise ValueError("LLM returned empty content (possibly refused or content filtered)")
         try:
             data = json.loads(content)
         except json.JSONDecodeError as e:
@@ -100,6 +106,10 @@ class GeminiProvider:
 
     def _get_client(self):
         if self._client is None:
+            if not self._api_key:
+                raise ValueError(
+                    "Gemini API key not configured. Set GEMINI_API_KEY in .env"
+                )
             _ensure_genai()
             self._client = genai.Client(api_key=self._api_key)
         return self._client
@@ -115,10 +125,15 @@ class GeminiProvider:
                     "response_mime_type": "application/json",
                 },
             )
-        except (TypeError, AttributeError, ValueError):
+        except (TypeError, AttributeError):
             raise  # Don't mask programming errors
         except Exception as e:
             raise RuntimeError(f"Gemini API error: {e}") from e
+
+        if not response.candidates:
+            raise ValueError(
+                "Gemini returned no candidates (possibly content filtered)"
+            )
 
         content = response.text
         try:
@@ -130,9 +145,15 @@ class GeminiProvider:
 
         cost = 0.0
         if response.usage_metadata is not None:
+            prompt_tokens = getattr(
+                response.usage_metadata, "prompt_token_count", 0
+            ) or 0
+            output_tokens = getattr(
+                response.usage_metadata, "candidates_token_count", 0
+            ) or 0
             cost = (
-                response.usage_metadata.prompt_token_count * self.INPUT_COST_PER_M
-                + response.usage_metadata.candidates_token_count * self.OUTPUT_COST_PER_M
+                prompt_tokens * self.INPUT_COST_PER_M
+                + output_tokens * self.OUTPUT_COST_PER_M
             ) / 1_000_000
 
         return data, cost

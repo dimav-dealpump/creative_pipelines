@@ -100,6 +100,26 @@ class TestOpenAIProvider:
             provider.call("sys", "user")
 
     @patch("openai.OpenAI")
+    def test_call_none_content_raises(self, mock_openai_cls):
+        mock_client = MagicMock()
+        mock_openai_cls.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = None
+        mock_client.chat.completions.create.return_value = mock_response
+
+        provider = OpenAIProvider(api_key="test-key")
+        with pytest.raises(ValueError, match="empty content"):
+            provider.call("sys", "user")
+
+    @patch("src.pipeline.llm_provider.settings")
+    def test_empty_api_key_raises(self, mock_settings):
+        mock_settings.openai_api_key = ""
+        provider = OpenAIProvider()
+        with pytest.raises(ValueError, match="OpenAI API key not configured"):
+            provider.call("sys", "user")
+
+    @patch("openai.OpenAI")
     def test_call_no_usage_returns_zero_cost(self, mock_openai_cls):
         mock_client = MagicMock()
         mock_openai_cls.return_value = mock_client
@@ -184,6 +204,39 @@ class TestGeminiProvider:
         provider = GeminiProvider(api_key="test-key")
         with pytest.raises(ValueError, match="Failed to parse Gemini response"):
             provider.call("sys", "user")
+
+    @patch("src.pipeline.llm_provider.genai")
+    def test_call_no_candidates_raises(self, mock_genai):
+        mock_client = MagicMock()
+        mock_genai.Client.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.candidates = []
+        mock_client.models.generate_content.return_value = mock_response
+
+        provider = GeminiProvider(api_key="test-key")
+        with pytest.raises(ValueError, match="no candidates"):
+            provider.call("sys", "user")
+
+    @patch("src.pipeline.llm_provider.settings")
+    def test_empty_api_key_raises(self, mock_settings):
+        mock_settings.gemini_api_key = ""
+        provider = GeminiProvider()
+        with pytest.raises(ValueError, match="Gemini API key not configured"):
+            provider.call("sys", "user")
+
+    @patch("src.pipeline.llm_provider.genai")
+    def test_call_none_token_counts(self, mock_genai):
+        mock_client = MagicMock()
+        mock_genai.Client.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.text = json.dumps({"ok": True})
+        mock_response.usage_metadata.prompt_token_count = None
+        mock_response.usage_metadata.candidates_token_count = None
+        mock_client.models.generate_content.return_value = mock_response
+
+        provider = GeminiProvider(api_key="test-key")
+        _, cost = provider.call("sys", "user")
+        assert cost == 0.0
 
     @patch("src.pipeline.llm_provider.genai")
     def test_call_no_usage_metadata_returns_zero_cost(self, mock_genai):
