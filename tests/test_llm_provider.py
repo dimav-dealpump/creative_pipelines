@@ -21,7 +21,7 @@ class TestOpenAIProvider:
         provider = OpenAIProvider(api_key="test-key")
         assert provider._client is None
 
-    @patch("src.pipeline.llm_provider.OpenAI")
+    @patch("openai.OpenAI")
     def test_call_returns_parsed_json_and_cost(self, mock_openai_cls):
         mock_client = MagicMock()
         mock_openai_cls.return_value = mock_client
@@ -39,7 +39,7 @@ class TestOpenAIProvider:
         expected_cost = (100 * 0.15 + 50 * 0.60) / 1_000_000
         assert abs(cost - expected_cost) < 1e-9
 
-    @patch("src.pipeline.llm_provider.OpenAI")
+    @patch("openai.OpenAI")
     def test_call_passes_correct_messages(self, mock_openai_cls):
         mock_client = MagicMock()
         mock_openai_cls.return_value = mock_client
@@ -60,7 +60,7 @@ class TestOpenAIProvider:
         ]
         assert call_kwargs["response_format"] == {"type": "json_object"}
 
-    @patch("src.pipeline.llm_provider.OpenAI")
+    @patch("openai.OpenAI")
     def test_call_empty_choices_raises(self, mock_openai_cls):
         mock_client = MagicMock()
         mock_openai_cls.return_value = mock_client
@@ -72,7 +72,7 @@ class TestOpenAIProvider:
         with pytest.raises(ValueError, match="empty choices"):
             provider.call("sys", "user")
 
-    @patch("src.pipeline.llm_provider.OpenAI")
+    @patch("openai.OpenAI")
     def test_call_api_error_wrapped(self, mock_openai_cls):
         from openai import APIError
 
@@ -86,7 +86,20 @@ class TestOpenAIProvider:
         with pytest.raises(RuntimeError, match="OpenAI API error"):
             provider.call("sys", "user")
 
-    @patch("src.pipeline.llm_provider.OpenAI")
+    @patch("openai.OpenAI")
+    def test_call_invalid_json_raises(self, mock_openai_cls):
+        mock_client = MagicMock()
+        mock_openai_cls.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = "not valid json"
+        mock_client.chat.completions.create.return_value = mock_response
+
+        provider = OpenAIProvider(api_key="test-key")
+        with pytest.raises(ValueError, match="Failed to parse OpenAI response"):
+            provider.call("sys", "user")
+
+    @patch("openai.OpenAI")
     def test_call_no_usage_returns_zero_cost(self, mock_openai_cls):
         mock_client = MagicMock()
         mock_openai_cls.return_value = mock_client

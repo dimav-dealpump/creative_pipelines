@@ -5,8 +5,6 @@ import json
 import logging
 from typing import Protocol
 
-from openai import APIError, OpenAI
-
 from src.config import settings
 
 logger = logging.getLogger(__name__)
@@ -34,10 +32,14 @@ class OpenAIProvider:
 
     def _get_client(self):
         if self._client is None:
+            from openai import OpenAI
+
             self._client = OpenAI(api_key=self._api_key)
         return self._client
 
     def call(self, system_prompt: str, user_prompt: str) -> tuple[dict, float]:
+        from openai import APIError
+
         try:
             response = self._get_client().chat.completions.create(
                 model=self.model,
