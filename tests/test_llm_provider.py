@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.pipeline.llm_provider import OpenAIProvider
+from src.pipeline.llm_provider import GeminiProvider, OpenAIProvider
 
 
 class TestOpenAIProvider:
@@ -110,5 +110,90 @@ class TestOpenAIProvider:
         mock_client.chat.completions.create.return_value = mock_response
 
         provider = OpenAIProvider(api_key="test-key")
+        _, cost = provider.call("sys", "user")
+        assert cost == 0.0
+
+
+class TestGeminiProvider:
+    def test_default_model(self):
+        provider = GeminiProvider(api_key="test-key")
+        assert provider.model == "gemini-2.5-flash"
+
+    def test_custom_model(self):
+        provider = GeminiProvider(model="gemini-2.5-pro", api_key="test-key")
+        assert provider.model == "gemini-2.5-pro"
+
+    def test_lazy_client_init(self):
+        provider = GeminiProvider(api_key="test-key")
+        assert provider._client is None
+
+    @patch("src.pipeline.llm_provider.genai")
+    def test_call_returns_parsed_json_and_cost(self, mock_genai):
+        mock_client = MagicMock()
+        mock_genai.Client.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.text = json.dumps({"key": "value"})
+        mock_response.usage_metadata.prompt_token_count = 100
+        mock_response.usage_metadata.candidates_token_count = 50
+        mock_client.models.generate_content.return_value = mock_response
+
+        provider = GeminiProvider(api_key="test-key")
+        data, cost = provider.call("system prompt", "user prompt")
+
+        assert data == {"key": "value"}
+        expected_cost = (100 * 0.30 + 50 * 2.50) / 1_000_000
+        assert abs(cost - expected_cost) < 1e-9
+
+    @patch("src.pipeline.llm_provider.genai")
+    def test_call_passes_correct_config(self, mock_genai):
+        mock_client = MagicMock()
+        mock_genai.Client.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.text = json.dumps({"ok": True})
+        mock_response.usage_metadata.prompt_token_count = 0
+        mock_response.usage_metadata.candidates_token_count = 0
+        mock_client.models.generate_content.return_value = mock_response
+
+        provider = GeminiProvider(api_key="test-key")
+        provider.call("Be helpful", "Hello")
+
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        assert call_kwargs["model"] == "gemini-2.5-flash"
+        assert call_kwargs["contents"] == "Hello"
+        assert call_kwargs["config"]["system_instruction"] == "Be helpful"
+        assert call_kwargs["config"]["response_mime_type"] == "application/json"
+
+    @patch("src.pipeline.llm_provider.genai")
+    def test_call_api_error_wrapped(self, mock_genai):
+        mock_client = MagicMock()
+        mock_genai.Client.return_value = mock_client
+        mock_client.models.generate_content.side_effect = Exception("quota exceeded")
+
+        provider = GeminiProvider(api_key="test-key")
+        with pytest.raises(RuntimeError, match="Gemini API error"):
+            provider.call("sys", "user")
+
+    @patch("src.pipeline.llm_provider.genai")
+    def test_call_invalid_json_raises(self, mock_genai):
+        mock_client = MagicMock()
+        mock_genai.Client.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.text = "not json"
+        mock_client.models.generate_content.return_value = mock_response
+
+        provider = GeminiProvider(api_key="test-key")
+        with pytest.raises(ValueError, match="Failed to parse Gemini response"):
+            provider.call("sys", "user")
+
+    @patch("src.pipeline.llm_provider.genai")
+    def test_call_no_usage_metadata_returns_zero_cost(self, mock_genai):
+        mock_client = MagicMock()
+        mock_genai.Client.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.text = json.dumps({"ok": True})
+        mock_response.usage_metadata = None
+        mock_client.models.generate_content.return_value = mock_response
+
+        provider = GeminiProvider(api_key="test-key")
         _, cost = provider.call("sys", "user")
         assert cost == 0.0

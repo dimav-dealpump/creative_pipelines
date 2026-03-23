@@ -71,3 +71,66 @@ class OpenAIProvider:
             ) / 1_000_000
 
         return data, cost
+
+
+# Module-level lazy import placeholder (must exist for @patch to work)
+genai = None
+
+
+def _ensure_genai():
+    global genai
+    if genai is None:
+        from google import genai as _genai
+        genai = _genai
+    return genai
+
+
+class GeminiProvider:
+    """Google Gemini LLM provider."""
+
+    DEFAULT_MODEL = "gemini-2.5-flash"
+    # Pricing per 1M tokens (under 200k context)
+    INPUT_COST_PER_M = 0.30
+    OUTPUT_COST_PER_M = 2.50
+
+    def __init__(self, model: str | None = None, api_key: str | None = None) -> None:
+        self.model = model or self.DEFAULT_MODEL
+        self._api_key = api_key or settings.gemini_api_key
+        self._client = None
+
+    def _get_client(self):
+        if self._client is None:
+            _ensure_genai()
+            self._client = genai.Client(api_key=self._api_key)
+        return self._client
+
+    def call(self, system_prompt: str, user_prompt: str) -> tuple[dict, float]:
+        client = self._get_client()
+        try:
+            response = client.models.generate_content(
+                model=self.model,
+                contents=user_prompt,
+                config={
+                    "system_instruction": system_prompt,
+                    "response_mime_type": "application/json",
+                },
+            )
+        except Exception as e:
+            raise RuntimeError(f"Gemini API error: {e}") from e
+
+        content = response.text
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError as e:
+            raise ValueError(
+                f"Failed to parse Gemini response as JSON: {e}\nRaw: {content}"
+            )
+
+        cost = 0.0
+        if response.usage_metadata is not None:
+            cost = (
+                response.usage_metadata.prompt_token_count * self.INPUT_COST_PER_M
+                + response.usage_metadata.candidates_token_count * self.OUTPUT_COST_PER_M
+            ) / 1_000_000
+
+        return data, cost
