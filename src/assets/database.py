@@ -387,6 +387,24 @@ class AssetDatabase:
             cur.execute("SELECT DISTINCT unnest(tags) FROM assets ORDER BY 1;")
             return [row[0] for row in cur.fetchall()]
 
+    def count_source_videos(self) -> int:
+        """Return total number of source videos."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*) FROM source_videos;")
+            return cur.fetchone()[0]
+
+    def list_tags_with_counts(self) -> list[tuple[str, int]]:
+        """Return all tags with their usage counts, sorted by count descending."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT tag, COUNT(*) as cnt "
+                "FROM (SELECT unnest(tags) AS tag FROM assets) t "
+                "GROUP BY tag ORDER BY cnt DESC;"
+            )
+            return [(row[0], row[1]) for row in cur.fetchall()]
+
     def delete_asset(self, asset_id: uuid.UUID) -> None:
         """Delete an asset row and its scene clip file from disk."""
         with self._conn() as conn:

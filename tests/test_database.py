@@ -337,6 +337,53 @@ def test_list_tags(db):
     assert set(tags) == {"action", "outdoor", "night"}
 
 
+@requires_db
+def test_count_source_videos(db):
+    """count_source_videos() reflects inserted source videos."""
+    assert db.count_source_videos() == 0
+
+    db.insert_source_video(SourceVideoRecord(
+        file_path="/videos/sv_count_a.mp4",
+        filename="sv_count_a.mp4",
+    ))
+    assert db.count_source_videos() == 1
+
+    db.insert_source_video(SourceVideoRecord(
+        file_path="/videos/sv_count_b.mp4",
+        filename="sv_count_b.mp4",
+    ))
+    assert db.count_source_videos() == 2
+
+
+@requires_db
+def test_list_tags_with_counts(db):
+    """list_tags_with_counts returns (tag, count) tuples sorted by count desc."""
+    a1 = _make_asset_with_embeddings("/clips/twc_a.mp4")
+    a1.tags = ["action", "outdoor"]
+    db.insert_asset(a1)
+
+    a2 = _make_asset_with_embeddings("/clips/twc_b.mp4")
+    a2.tags = ["outdoor", "night"]
+    db.insert_asset(a2)
+
+    a3 = _make_asset_with_embeddings("/clips/twc_c.mp4")
+    a3.tags = ["outdoor"]
+    db.insert_asset(a3)
+
+    result = db.list_tags_with_counts()
+
+    # Result is a list of (str, int) tuples
+    assert all(isinstance(tag, str) and isinstance(cnt, int) for tag, cnt in result)
+
+    counts = dict(result)
+    assert counts["outdoor"] == 3
+    assert counts["action"] == 1
+    assert counts["night"] == 1
+
+    # Sorted by count descending: outdoor (3) must come first
+    assert result[0] == ("outdoor", 3)
+
+
 # ---------------------------------------------------------------------------
 # Content search
 # ---------------------------------------------------------------------------
