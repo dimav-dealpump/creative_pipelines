@@ -74,15 +74,24 @@ class GeminiProvider:
 
     def call(self, system_prompt: str, user_prompt: str) -> tuple[dict, float]:
         client = self._get_client()
-        response = client.models.generate_content(
-            model=self.model,
-            contents=user_prompt,
-            config={
-                "system_instruction": system_prompt,
-                "response_mime_type": "application/json",
-            },
-        )
-        data = json.loads(response.text)
+        try:
+            response = client.models.generate_content(
+                model=self.model,
+                contents=user_prompt,
+                config={
+                    "system_instruction": system_prompt,
+                    "response_mime_type": "application/json",
+                },
+            )
+        except Exception as e:
+            raise RuntimeError(f"Gemini API error: {e}") from e
+
+        content = response.text
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Failed to parse Gemini response as JSON: {e}\nRaw: {content}")
+
         cost = 0.0
         if response.usage_metadata:
             cost = (
@@ -173,9 +182,11 @@ When `settings.llm_model` is empty (the new default), each provider falls back t
 
 ### 5. BriefProcessor Changes
 
+**Breaking change:** The constructor signature changes from `__init__(self, model: str | None = None)` to `__init__(self, provider: LLMProvider | None = None)`. The old `model` parameter is removed. Callers that passed `BriefProcessor(model="gpt-4o")` must now use `BriefProcessor(provider=OpenAIProvider(model="gpt-4o"))`. This is intentional — model selection now lives in the provider layer.
+
 ```python
 # Remove: from openai import APIError, OpenAI
-# Remove: from src.config import settings (if no other usage)
+# Remove: from src.config import settings
 # Add:
 from src.pipeline.llm_provider import LLMProvider, create_llm_provider
 
@@ -184,6 +195,7 @@ class BriefProcessor:
         self.provider = provider or create_llm_provider()
 
     def _call_llm(self, messages: list[dict]) -> tuple[dict, float]:
+        # Extract system/user from messages list (single system + single user expected)
         system_prompt = ""
         user_prompt = ""
         for msg in messages:
