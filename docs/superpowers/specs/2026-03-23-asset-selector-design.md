@@ -47,6 +47,8 @@ class SelectionResult:
     segment_assets: list[SegmentAssets]
     style_anchor_asset_id: UUID | None   # None for "average" and "reference_clip" modes
     style_coherence_score: float         # mean pairwise style similarity across all selected assets
+    anchor_mode: str                     # "first_clip", "reference_clip", or "average"
+    reference_path: Path | None = None   # set for reference_clip mode (used by preview)
 ```
 
 - `style_anchor_asset_id` is set only in `first_clip` mode (the hook's top asset). In `reference_clip`
