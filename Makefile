@@ -1,4 +1,4 @@
-.PHONY: install test lint clean
+.PHONY: install test lint clean docker-build docker-build-dev docker-test docker-up docker-down
 
 install:
 	poetry install
@@ -13,3 +13,21 @@ clean:
 	find . -type d -name __pycache__ -exec rm -rf {} +
 	find . -type f -name "*.pyc" -delete
 	rm -rf .pytest_cache .ruff_cache dist build *.egg-info
+
+# Docker
+.PHONY: docker-build docker-build-dev docker-test docker-up docker-down
+
+docker-build:
+	docker compose build
+
+docker-build-dev:
+	DEV=true docker compose build
+
+docker-test: docker-build-dev
+	docker compose run --rm --entrypoint pytest app
+
+docker-up:
+	docker compose up -d
+
+docker-down:
+	docker compose down
