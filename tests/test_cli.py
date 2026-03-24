@@ -203,3 +203,72 @@ def test_keep_clip_audio_without_transition(capsys):
     ])
     assert args.keep_clip_audio is True
     assert args.transition is None
+
+
+# ---------------------------------------------------------------------------
+# TestIngestParser
+# ---------------------------------------------------------------------------
+
+
+class TestIngestParser:
+    def test_ingest_file_defaults(self):
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "file", "video.mp4"])
+        assert args.command == "assets"
+        assert args.assets_command == "ingest"
+        assert args.ingest_command == "file"
+        assert args.path == "video.mp4"
+        assert args.scene_type is None
+        assert args.tags is None
+        assert args.threshold == 27.0
+        assert args.source is None
+        assert args.verbose is False
+
+    def test_ingest_file_all_options(self):
+        parser = build_parser()
+        args = parser.parse_args([
+            "assets", "ingest", "file", "video.mp4",
+            "--scene-type", "product",
+            "--tags", "beauty", "skincare",
+            "--threshold", "20.0",
+            "--source", "stock_footage",
+            "--verbose",
+        ])
+        assert args.scene_type == "product"
+        assert args.tags == ["beauty", "skincare"]
+        assert args.threshold == 20.0
+        assert args.source == "stock_footage"
+        assert args.verbose is True
+
+    def test_ingest_directory_defaults(self):
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "directory", "./videos"])
+        assert args.ingest_command == "directory"
+        assert args.path == "./videos"
+        assert args.recursive is False
+
+    def test_ingest_directory_recursive(self):
+        parser = build_parser()
+        args = parser.parse_args([
+            "assets", "ingest", "directory", "./videos", "--recursive",
+        ])
+        assert args.recursive is True
+
+    def test_ingest_precut_defaults(self):
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "precut", "./clips"])
+        assert args.ingest_command == "precut"
+        assert args.path == "./clips"
+        assert args.tags is None
+        assert args.source is None
+
+    def test_ingest_reingest(self):
+        parser = build_parser()
+        args = parser.parse_args([
+            "assets", "ingest", "reingest",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "--threshold", "15.0",
+        ])
+        assert args.ingest_command == "reingest"
+        assert args.source_video_id == "550e8400-e29b-41d4-a716-446655440000"
+        assert args.threshold == 15.0

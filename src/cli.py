@@ -246,6 +246,43 @@ def build_parser() -> argparse.ArgumentParser:
     assets_sub.required = True
     assets_sub.add_parser("stats", help="Show asset library statistics.")
 
+    # -- assets ingest subcommand --------------------------------------------
+    ingest_parser = assets_sub.add_parser("ingest", help="Ingest video assets.")
+    ingest_sub = ingest_parser.add_subparsers(dest="ingest_command", metavar="SUBCOMMAND")
+    ingest_sub.required = True
+
+    # assets ingest file
+    ingest_file_parser = ingest_sub.add_parser("file", help="Ingest a single video file.")
+    ingest_file_parser.add_argument("path", help="Path to video file.")
+    ingest_file_parser.add_argument("--scene-type", default=None, help="Scene type label.")
+    ingest_file_parser.add_argument("--tags", nargs="+", default=None, help="Tags for scenes.")
+    ingest_file_parser.add_argument("--threshold", type=float, default=27.0, help="Scene detection threshold (default: %(default)s).")
+    ingest_file_parser.add_argument("--source", default=None, help="Source attribution.")
+    ingest_file_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
+
+    # assets ingest directory
+    ingest_dir_parser = ingest_sub.add_parser("directory", help="Ingest all videos in a directory.")
+    ingest_dir_parser.add_argument("path", help="Path to directory.")
+    ingest_dir_parser.add_argument("--recursive", action="store_true", default=False, help="Recurse into subdirectories.")
+    ingest_dir_parser.add_argument("--scene-type", default=None, help="Scene type label.")
+    ingest_dir_parser.add_argument("--tags", nargs="+", default=None, help="Tags for scenes.")
+    ingest_dir_parser.add_argument("--threshold", type=float, default=27.0, help="Scene detection threshold (default: %(default)s).")
+    ingest_dir_parser.add_argument("--source", default=None, help="Source attribution.")
+    ingest_dir_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
+
+    # assets ingest precut
+    ingest_precut_parser = ingest_sub.add_parser("precut", help="Ingest pre-cut clips (no scene detection).")
+    ingest_precut_parser.add_argument("path", help="Path to directory of clips.")
+    ingest_precut_parser.add_argument("--tags", nargs="+", default=None, help="Tags for clips.")
+    ingest_precut_parser.add_argument("--source", default=None, help="Source attribution.")
+    ingest_precut_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
+
+    # assets ingest reingest
+    ingest_reingest_parser = ingest_sub.add_parser("reingest", help="Re-ingest a source video with new threshold.")
+    ingest_reingest_parser.add_argument("source_video_id", help="UUID of the source video.")
+    ingest_reingest_parser.add_argument("--threshold", type=float, default=27.0, help="New scene detection threshold (default: %(default)s).")
+    ingest_reingest_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
+
     return parser
 
 
