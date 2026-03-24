@@ -532,6 +532,7 @@ def cmd_assets_stats() -> None:
 
     database = AssetDatabase(settings.database_url)
     try:
+        database.migrate()
         embedding_service = EmbeddingService()
         ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
 
