@@ -112,7 +112,7 @@ class AssetSelector:
         else:
             duration_fit = 0.0
 
-        variety_score = -0.3 if asset.id in selected_asset_ids else 0.0
+        variety_score = -0.7 if asset.id in selected_asset_ids else 0.0
 
         return (
             content_weight * content_score
