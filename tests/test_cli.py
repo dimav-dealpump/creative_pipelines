@@ -436,8 +436,9 @@ class TestCmdIngestDirectory:
         mock_db.close.assert_called_once()
 
         output = capsys.readouterr().out
-        assert "1" in output  # 1 ingested
-        assert "5" in output  # 5 total scenes
+        assert "1/2 files" in output
+        assert "5 scenes" in output
+        assert "1 skipped" in output
 
     def test_ingest_directory_missing_path(self, capsys):
         parser = build_parser()
@@ -480,7 +481,7 @@ class TestCmdIngestPrecut:
         mock_db.close.assert_called_once()
 
         output = capsys.readouterr().out
-        assert "5" in output
+        assert "5 pre-cut clips" in output
 
 
 # ---------------------------------------------------------------------------
@@ -520,7 +521,7 @@ class TestCmdIngestReingest:
         mock_db.close.assert_called_once()
 
         output = capsys.readouterr().out
-        assert "8" in output
+        assert "Scenes detected: 8" in output
 
     def test_reingest_invalid_uuid(self, capsys):
         parser = build_parser()
@@ -532,3 +533,70 @@ class TestCmdIngestReingest:
 
         err = capsys.readouterr().err
         assert "Invalid" in err or "invalid" in err
+
+
+# ---------------------------------------------------------------------------
+# TestIngestErrorPaths
+# ---------------------------------------------------------------------------
+
+
+class TestIngestErrorPaths:
+    def test_ingest_file_directory_path_rejected(self, tmp_path, capsys):
+        """Passing a directory to 'ingest file' should fail."""
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "file", str(tmp_path)])
+
+        from src.cli import cmd_ingest_file
+        with pytest.raises(SystemExit):
+            cmd_ingest_file(args)
+
+        err = capsys.readouterr().err
+        assert "not found" in err
+
+    @patch("src.assets.ingest.AssetIngestor")
+    @patch("src.assets.embeddings.EmbeddingService")
+    @patch("src.assets.database.AssetDatabase")
+    def test_ingest_file_exception_closes_db(self, mock_db_cls, mock_emb_cls, mock_ingestor_cls, tmp_path, capsys):
+        """DB is closed even when ingestor raises."""
+        video = tmp_path / "test.mp4"
+        video.touch()
+
+        mock_db = MagicMock()
+        mock_db_cls.return_value = mock_db
+        mock_ingestor = MagicMock()
+        mock_ingestor_cls.return_value = mock_ingestor
+        mock_ingestor.ingest_file.side_effect = RuntimeError("ffprobe failed")
+
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "file", str(video)])
+
+        from src.cli import cmd_ingest_file
+        with pytest.raises(SystemExit):
+            cmd_ingest_file(args)
+
+        mock_db.close.assert_called_once()
+        err = capsys.readouterr().err
+        assert "ffprobe failed" in err
+
+    @patch("src.assets.ingest.AssetIngestor")
+    @patch("src.assets.embeddings.EmbeddingService")
+    @patch("src.assets.database.AssetDatabase")
+    def test_reingest_exception_closes_db(self, mock_db_cls, mock_emb_cls, mock_ingestor_cls, capsys):
+        """DB is closed even when reingest raises."""
+        mock_db = MagicMock()
+        mock_db_cls.return_value = mock_db
+        mock_ingestor = MagicMock()
+        mock_ingestor_cls.return_value = mock_ingestor
+        mock_ingestor.reingest_source.side_effect = ValueError("Source video not found")
+
+        vid = "550e8400-e29b-41d4-a716-446655440000"
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "reingest", vid])
+
+        from src.cli import cmd_ingest_reingest
+        with pytest.raises(SystemExit):
+            cmd_ingest_reingest(args)
+
+        mock_db.close.assert_called_once()
+        err = capsys.readouterr().err
+        assert "Source video not found" in err

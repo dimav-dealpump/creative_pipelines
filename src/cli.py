@@ -579,7 +579,7 @@ def cmd_ingest_file(args: argparse.Namespace) -> None:
         logging.basicConfig(level=logging.INFO)
 
     path = Path(args.path)
-    if not path.exists():
+    if not path.is_file():
         print(f"Error: file not found: {path}", file=sys.stderr)
         sys.exit(1)
 
@@ -594,13 +594,17 @@ def cmd_ingest_file(args: argparse.Namespace) -> None:
         embedding_service = EmbeddingService()
         ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
 
-        result = ingestor.ingest_file(
-            path,
-            scene_type=args.scene_type,
-            tags=args.tags,
-            source=args.source,
-            scene_threshold=args.threshold,
-        )
+        try:
+            result = ingestor.ingest_file(
+                path,
+                scene_type=args.scene_type,
+                tags=args.tags,
+                source=args.source,
+                scene_threshold=args.threshold,
+            )
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
 
         if result.skipped:
             print(f"Skipped (already ingested): {path.name}")
@@ -640,14 +644,18 @@ def cmd_ingest_directory(args: argparse.Namespace) -> None:
         embedding_service = EmbeddingService()
         ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
 
-        results = ingestor.ingest_directory(
-            path,
-            recursive=args.recursive,
-            scene_type=args.scene_type,
-            tags=args.tags,
-            source=args.source,
-            scene_threshold=args.threshold,
-        )
+        try:
+            results = ingestor.ingest_directory(
+                path,
+                recursive=args.recursive,
+                scene_type=args.scene_type,
+                tags=args.tags,
+                source=args.source,
+                scene_threshold=args.threshold,
+            )
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
 
         total_scenes = sum(r.scene_count for r in results)
         skipped = sum(1 for r in results if r.skipped)
@@ -681,11 +689,15 @@ def cmd_ingest_precut(args: argparse.Namespace) -> None:
         embedding_service = EmbeddingService()
         ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
 
-        asset_ids = ingestor.ingest_precut_clips(
-            path,
-            source=args.source,
-            tags=args.tags,
-        )
+        try:
+            asset_ids = ingestor.ingest_precut_clips(
+                path,
+                source=args.source,
+                tags=args.tags,
+            )
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
 
         print(f"Ingested {len(asset_ids)} pre-cut clips from {path}")
     finally:
@@ -718,10 +730,14 @@ def cmd_ingest_reingest(args: argparse.Namespace) -> None:
         embedding_service = EmbeddingService()
         ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
 
-        result = ingestor.reingest_source(
-            source_id,
-            scene_threshold=args.threshold,
-        )
+        try:
+            result = ingestor.reingest_source(
+                source_id,
+                scene_threshold=args.threshold,
+            )
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
 
         print(f"Re-ingested: source {result.source_video_id}")
         print(f"  Scenes detected: {result.scene_count}")
