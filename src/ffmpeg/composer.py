@@ -255,6 +255,8 @@ class VideoComposer:
                 "ffmpeg", "-y",
                 "-i", str(video),
                 "-i", str(audio),
+                "-map", "0:v",
+                "-map", "1:a",
                 "-c:v", "copy",
                 "-c:a", "aac", "-ar", "44100",
                 "-shortest",
