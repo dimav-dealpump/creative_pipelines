@@ -201,7 +201,7 @@ class AssetDatabase:
     @staticmethod
     def _row_to_source_video(row: tuple) -> SourceVideoRecord:
         return SourceVideoRecord(
-            id=row[0],
+            id=uuid.UUID(row[0]) if row[0] and not isinstance(row[0], uuid.UUID) else row[0],
             file_path=row[1],
             filename=row[2],
             duration_seconds=row[3],
@@ -220,10 +220,10 @@ class AssetDatabase:
         # pgvector's register_vector typecaster returns np.float32 arrays;
         # we keep them as-is (no copy needed)
         return AssetRecord(
-            id=row[0],
+            id=uuid.UUID(row[0]) if row[0] and not isinstance(row[0], uuid.UUID) else row[0],
             file_path=row[1],
             filename=row[2],
-            source_video_id=row[3],
+            source_video_id=uuid.UUID(row[3]) if row[3] and not isinstance(row[3], uuid.UUID) else row[3],
             scene_index=row[4],
             start_sec=row[5],
             end_sec=row[6],
@@ -271,7 +271,7 @@ class AssetDatabase:
                 ),
             )
             row = cur.fetchone()
-            return row[0]
+            return uuid.UUID(row[0]) if not isinstance(row[0], uuid.UUID) else row[0]
 
     def get_source_video(self, video_id: uuid.UUID) -> SourceVideoRecord | None:
         """Retrieve a source video by ID. Returns None if not found."""
@@ -279,7 +279,7 @@ class AssetDatabase:
             cur = conn.cursor()
             cur.execute(
                 f"SELECT {self._SOURCE_VIDEO_COLS} FROM source_videos WHERE id = %s;",
-                (video_id,),
+                (str(video_id),),
             )
             row = cur.fetchone()
             return self._row_to_source_video(row) if row else None
@@ -302,7 +302,7 @@ class AssetDatabase:
             cur = conn.cursor()
             cur.execute(
                 "UPDATE source_videos SET scene_count = %s WHERE id = %s;",
-                (scene_count, video_id),
+                (scene_count, str(video_id)),
             )
 
     def delete_source_video(self, video_id: uuid.UUID, cascade: bool = False) -> None:
@@ -313,14 +313,14 @@ class AssetDatabase:
                 # Delete scene clip files from disk
                 cur.execute(
                     "SELECT file_path FROM assets WHERE source_video_id = %s;",
-                    (video_id,),
+                    (str(video_id),),
                 )
                 for row in cur.fetchall():
                     clip_path = Path(row[0])
                     if clip_path.exists():
                         clip_path.unlink()
-                cur.execute("DELETE FROM assets WHERE source_video_id = %s;", (video_id,))
-            cur.execute("DELETE FROM source_videos WHERE id = %s;", (video_id,))
+                cur.execute("DELETE FROM assets WHERE source_video_id = %s;", (str(video_id),))
+            cur.execute("DELETE FROM source_videos WHERE id = %s;", (str(video_id),))
 
     # -----------------------------------------------------------------------
     # CRUD — assets
@@ -342,7 +342,7 @@ class AssetDatabase:
                 (
                     asset.file_path,
                     asset.filename,
-                    asset.source_video_id,
+                    str(asset.source_video_id) if asset.source_video_id else None,
                     asset.scene_index,
                     asset.start_sec,
                     asset.end_sec,
@@ -360,7 +360,7 @@ class AssetDatabase:
                 ),
             )
             row = cur.fetchone()
-            return row[0]
+            return uuid.UUID(row[0]) if not isinstance(row[0], uuid.UUID) else row[0]
 
     def get_by_id(self, asset_id: uuid.UUID) -> AssetRecord | None:
         """Retrieve an asset by ID. Returns None if not found."""
@@ -368,7 +368,7 @@ class AssetDatabase:
             cur = conn.cursor()
             cur.execute(
                 f"SELECT {self._ASSET_COLS} FROM assets WHERE id = %s;",
-                (asset_id,),
+                (str(asset_id),),
             )
             row = cur.fetchone()
             return self._row_to_asset(row) if row else None
@@ -380,7 +380,7 @@ class AssetDatabase:
             cur.execute(
                 f"SELECT {self._ASSET_COLS} FROM assets "
                 "WHERE source_video_id = %s ORDER BY scene_index;",
-                (source_video_id,),
+                (str(source_video_id),),
             )
             return [self._row_to_asset(row) for row in cur.fetchall()]
 
@@ -420,13 +420,13 @@ class AssetDatabase:
         """Delete an asset row and its scene clip file from disk."""
         with self._conn() as conn:
             cur = conn.cursor()
-            cur.execute("SELECT file_path FROM assets WHERE id = %s;", (asset_id,))
+            cur.execute("SELECT file_path FROM assets WHERE id = %s;", (str(asset_id),))
             row = cur.fetchone()
             if row:
                 clip_path = Path(row[0])
                 if clip_path.exists():
                     clip_path.unlink()
-                cur.execute("DELETE FROM assets WHERE id = %s;", (asset_id,))
+                cur.execute("DELETE FROM assets WHERE id = %s;", (str(asset_id),))
 
     # -----------------------------------------------------------------------
     # Vector search
