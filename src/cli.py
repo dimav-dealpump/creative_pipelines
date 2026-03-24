@@ -660,7 +660,7 @@ def cmd_ingest_directory(args: argparse.Namespace) -> None:
         total_scenes = sum(r.scene_count for r in results)
         skipped = sum(1 for r in results if r.skipped)
         ingested = len(results) - skipped
-        print(f"Ingested {ingested}/{len(results)} files ({total_scenes} scenes, {skipped} skipped)")
+        print(f"Ingested {ingested} files ({total_scenes} scenes, {skipped} skipped)")
     finally:
         try:
             database.close()

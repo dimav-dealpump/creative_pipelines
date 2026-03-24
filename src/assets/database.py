@@ -166,14 +166,25 @@ class AssetDatabase:
                     metadata JSONB DEFAULT '{}'
                 );
             """)
-            cur.execute("""
-                CREATE INDEX IF NOT EXISTS idx_content_emb
-                ON assets USING ivfflat (content_embedding vector_cosine_ops) WITH (lists = 20);
-            """)
-            cur.execute("""
-                CREATE INDEX IF NOT EXISTS idx_style_emb
-                ON assets USING ivfflat (style_embedding vector_cosine_ops) WITH (lists = 10);
-            """)
+            # IVFFlat indexes require non-empty tables. Create only if enough rows exist.
+            # On empty tables (first-time setup), indexes are skipped and queries fall
+            # back to sequential scan. Call migrate() again after ingesting data.
+            cur.execute("SELECT COUNT(*) FROM assets;")
+            row_count = cur.fetchone()[0]
+            if row_count >= 200:
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_content_emb
+                    ON assets USING ivfflat (content_embedding vector_cosine_ops) WITH (lists = 20);
+                """)
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_style_emb
+                    ON assets USING ivfflat (style_embedding vector_cosine_ops) WITH (lists = 10);
+                """)
+            else:
+                logger.info(
+                    "Skipping IVFFlat indexes (%d rows, need >= 200). "
+                    "Queries use sequential scan until then.", row_count
+                )
             cur.execute("""
                 CREATE INDEX IF NOT EXISTS idx_source_video ON assets (source_video_id);
             """)

@@ -436,7 +436,7 @@ class TestCmdIngestDirectory:
         mock_db.close.assert_called_once()
 
         output = capsys.readouterr().out
-        assert "1/2 files" in output
+        assert "Ingested 1 files" in output
         assert "5 scenes" in output
         assert "1 skipped" in output
 
