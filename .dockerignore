@@ -1,0 +1,14 @@
+.git
+.env
+__pycache__
+*.pyc
+assets/
+output/
+.venv
+.mypy_cache
+.ruff_cache
+.pytest_cache
+docs/
+*.egg-info
+.DS_Store
+.superpowers/
