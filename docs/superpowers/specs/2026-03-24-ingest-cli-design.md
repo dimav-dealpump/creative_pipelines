@@ -63,8 +63,9 @@ python -m src assets ingest directory ./videos [options]
 
 **Output:** tqdm progress bar (from `ingest_directory`), then summary:
 ```
-Ingested 8/10 files (42 scenes, 2 skipped)
+Ingested 8 files (42 scenes, 2 skipped)
 ```
+Note: Files that fail during ingestion are logged (with `--verbose`) but not included in the count.
 
 ### `assets ingest precut <path>`
 
@@ -113,7 +114,7 @@ Re-ingested: <filename>
 
 ### Auto-migrate
 
-Each `cmd_ingest_*` function calls `database.migrate()` immediately after creating the `AssetDatabase`. This is idempotent (creates tables/extensions only if they don't exist) and ensures the schema is ready before any ingest operation.
+Each `cmd_ingest_*` function calls `database.migrate()` immediately after creating the `AssetDatabase`. This is idempotent (creates tables/extensions only if they don't exist) and ensures the schema is ready before any ingest operation. IVFFlat vector indexes are deferred until the table has ≥200 rows — on fresh installs, queries use sequential scan until enough data is ingested.
 
 ### Resource management
 
