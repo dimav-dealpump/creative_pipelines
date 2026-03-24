@@ -15,6 +15,8 @@ VALID_ANCHOR_MODES = ("first_clip", "reference_clip", "average")
 
 logger = logging.getLogger(__name__)
 
+_PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "brief_processor.md"
+
 
 @dataclass
 class CreativeBrief:
@@ -112,31 +114,14 @@ class ProcessedBrief:
 class BriefProcessor:
     """Transforms a CreativeBrief into a ProcessedBrief via LLM."""
 
-    SYSTEM_PROMPT = """You are a creative ad scriptwriter. Given a creative brief, produce a voiceover script broken into timed segments.
-
-Output ONLY valid JSON matching this exact schema:
-{
-  "full_script": "<complete voiceover script as a single string>",
-  "segments": [
-    {
-      "segment_text": "<voiceover text for this segment>",
-      "segment_type": "<hook|body|cta>",
-      "target_duration": <seconds as float>,
-      "visual_search_queries": ["<concrete visual description 1>", "<concrete visual description 2>"],
-      "visual_style_hint": "<visual style note>"
-    }
-  ]
-}
-
-Rules:
-- Write the full voiceover script from the provided hook, body, and CTA text
-- Break it into segments: start with "hook", then one or more "body" segments, end with "cta"
-- Segment durations MUST sum to the target duration
-- visual_search_queries: 2-3 per segment. These must be CONCRETE visual descriptions suitable for image search (e.g. "close-up of hands typing on laptop keyboard", "wide aerial shot of city at sunset"). NOT abstract concepts.
-- visual_style_hint: derive from the creative direction for each segment"""
-
     def __init__(self, provider: LLMProvider | None = None) -> None:
         self.provider = provider or create_llm_provider()
+        if not _PROMPT_PATH.exists():
+            raise FileNotFoundError(
+                f"System prompt not found: {_PROMPT_PATH}. "
+                "Ensure prompts/brief_processor.md exists at the project root."
+            )
+        self._system_prompt = _PROMPT_PATH.read_text(encoding="utf-8")
 
     def _call_llm(self, messages: list[dict]) -> tuple[dict, float]:
         """Call LLM via provider and return parsed JSON response with cost."""
@@ -161,7 +146,7 @@ Rules:
             f"Target duration: {brief.duration_target} seconds"
         )
         messages = [
-            {"role": "system", "content": self.SYSTEM_PROMPT},
+            {"role": "system", "content": self._system_prompt},
             {"role": "user", "content": user_msg},
         ]
         raw, cost = self._call_llm(messages)

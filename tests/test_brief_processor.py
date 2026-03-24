@@ -506,3 +506,22 @@ class TestProcessPopulatesProcessingCost:
         processor = BriefProcessor()
         result = processor.process(_make_brief())
         assert result.processing_cost == 0.0
+
+
+class TestSystemPromptLoading:
+    def test_system_prompt_loads_from_file(self):
+        """Prompt file loads and contains expected Findies content."""
+        provider = _make_mock_provider({"full_script": "", "segments": []})
+        processor = BriefProcessor(provider=provider)
+        assert "Findies" in processor._system_prompt
+        assert "visual_search_queries" in processor._system_prompt
+
+    def test_system_prompt_missing_raises(self, tmp_path, monkeypatch):
+        """Missing prompt file raises clear FileNotFoundError."""
+        monkeypatch.setattr(
+            "src.pipeline.brief_processor._PROMPT_PATH",
+            tmp_path / "nonexistent.md",
+        )
+        provider = _make_mock_provider({"full_script": "", "segments": []})
+        with pytest.raises(FileNotFoundError, match="System prompt not found"):
+            BriefProcessor(provider=provider)
