@@ -21,10 +21,11 @@ _PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "brie
 @dataclass
 class CreativeBrief:
     """User-facing input describing an ad creative."""
-    hook_text: str
-    body_text: str
-    cta_text: str
-    creative_direction: str
+    hook_text: str = ""
+    body_text: str = ""
+    cta_text: str = ""
+    creative_direction: str = ""
+    brief_text: str | None = None
     platform: str = "meta"
     duration_target: int = 30
     style_consistency: float = 0.4
@@ -37,6 +38,8 @@ class CreativeBrief:
     output_path: Path = Path("output/final.mp4")
 
     def __post_init__(self) -> None:
+        if not self.brief_text and not self.hook_text:
+            raise ValueError("Provide either brief_text or hook_text/body_text/cta_text")
         if self.duration_target <= 0:
             raise ValueError(f"duration_target must be positive, got {self.duration_target}")
         if not 0.0 <= self.style_consistency <= 1.0:
@@ -137,14 +140,22 @@ class BriefProcessor:
 
     def process(self, brief: CreativeBrief) -> ProcessedBrief:
         """Transform a creative brief into a processed brief with timed segments."""
-        user_msg = (
-            f"Hook: {brief.hook_text}\n"
-            f"Body: {brief.body_text}\n"
-            f"CTA: {brief.cta_text}\n"
-            f"Creative direction: {brief.creative_direction}\n"
-            f"Platform: {brief.platform}\n"
-            f"Target duration: {brief.duration_target} seconds"
-        )
+        if brief.brief_text:
+            user_msg = (
+                f"Brief: {brief.brief_text}\n"
+                f"Creative direction: {brief.creative_direction}\n"
+                f"Platform: {brief.platform}\n"
+                f"Target duration: {brief.duration_target} seconds"
+            )
+        else:
+            user_msg = (
+                f"Hook: {brief.hook_text}\n"
+                f"Body: {brief.body_text}\n"
+                f"CTA: {brief.cta_text}\n"
+                f"Creative direction: {brief.creative_direction}\n"
+                f"Platform: {brief.platform}\n"
+                f"Target duration: {brief.duration_target} seconds"
+            )
         messages = [
             {"role": "system", "content": self._system_prompt},
             {"role": "user", "content": user_msg},

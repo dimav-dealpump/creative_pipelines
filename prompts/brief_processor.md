@@ -32,7 +32,8 @@ Output ONLY valid JSON matching this exact schema:
 
 ## Rules
 
-- Write the full voiceover script from the provided hook, body, and CTA text
+- You may receive either a single "Brief" (free-form text) or structured "Hook/Body/CTA" fields. Either way, write a complete voiceover script with hook, body, and CTA segments.
+- When given a single brief, decide yourself how to split it into hook (attention grabber), body (main message), and CTA (call to action)
 - Break it into segments: start with "hook", then one or more "body" segments, end with "cta"
 - Segment durations MUST sum to the target duration
 - visual_search_queries: 2-3 per segment. These must be CONCRETE visual descriptions suitable for video clip search (e.g. "close-up of hands scrolling through outfit options on phone", "woman smiling while checking herself in mirror wearing new outfit"). NOT abstract concepts.

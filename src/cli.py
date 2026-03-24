@@ -227,10 +227,11 @@ def build_parser() -> argparse.ArgumentParser:
         "generate",
         help="Generate a video ad from a creative brief.",
     )
-    gen_parser.add_argument("--hook", required=True, help="Hook text.")
-    gen_parser.add_argument("--body", required=True, help="Body text.")
-    gen_parser.add_argument("--cta", required=True, help="Call-to-action text.")
-    gen_parser.add_argument("--direction", required=True, help="Creative direction.")
+    gen_parser.add_argument("--brief", default=None, help="Single brief text (LLM splits into hook/body/cta).")
+    gen_parser.add_argument("--hook", default=None, help="Hook text (alternative to --brief).")
+    gen_parser.add_argument("--body", default=None, help="Body text (alternative to --brief).")
+    gen_parser.add_argument("--cta", default=None, help="CTA text (alternative to --brief).")
+    gen_parser.add_argument("--direction", default="", help="Creative direction.")
     gen_parser.add_argument("--platform", default="meta", help="Target platform (default: %(default)s).")
     gen_parser.add_argument("--style-consistency", type=float, default=0.4, help="Style consistency 0.0-1.0 (default: %(default)s).")
     gen_parser.add_argument("--anchor-mode", default="first_clip", help="Style anchor mode (default: %(default)s).")
@@ -468,10 +469,15 @@ def cmd_generate(args: argparse.Namespace) -> None:
     from src.pipeline.brief_processor import CreativeBrief
     from src.pipeline.stage2 import Stage2Pipeline
 
+    if not args.brief and not args.hook:
+        print("Error: provide either --brief or --hook/--body/--cta", file=sys.stderr)
+        sys.exit(1)
+
     brief = CreativeBrief(
-        hook_text=args.hook,
-        body_text=args.body,
-        cta_text=args.cta,
+        brief_text=args.brief,
+        hook_text=args.hook or "",
+        body_text=args.body or "",
+        cta_text=args.cta or "",
         creative_direction=args.direction,
         platform=args.platform,
         duration_target=args.duration,
