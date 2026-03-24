@@ -1,8 +1,11 @@
 """Tests for src/cli.py helper functions."""
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from unittest.mock import patch, MagicMock
+from pathlib import Path
 
 from src.captions.ass_generator import CaptionStyle
 from src.ffmpeg.transitions import TransitionType
@@ -272,3 +275,260 @@ class TestIngestParser:
         assert args.ingest_command == "reingest"
         assert args.source_video_id == "550e8400-e29b-41d4-a716-446655440000"
         assert args.threshold == 15.0
+
+
+# ---------------------------------------------------------------------------
+# TestCmdIngestFile
+# ---------------------------------------------------------------------------
+
+
+class TestCmdIngestFile:
+    @patch("src.assets.ingest.AssetIngestor")
+    @patch("src.assets.embeddings.EmbeddingService")
+    @patch("src.assets.database.AssetDatabase")
+    def test_ingest_file_happy_path(self, mock_db_cls, mock_emb_cls, mock_ingestor_cls, tmp_path, capsys):
+        video = tmp_path / "test.mp4"
+        video.touch()
+
+        mock_db = MagicMock()
+        mock_db_cls.return_value = mock_db
+        mock_ingestor = MagicMock()
+        mock_ingestor_cls.return_value = mock_ingestor
+
+        result = MagicMock()
+        result.source_video_id = uuid.UUID("550e8400-e29b-41d4-a716-446655440000")
+        result.scene_count = 3
+        result.asset_ids = [uuid.uuid4(), uuid.uuid4(), uuid.uuid4()]
+        result.skipped = False
+        mock_ingestor.ingest_file.return_value = result
+
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "file", str(video)])
+
+        from src.cli import cmd_ingest_file
+        cmd_ingest_file(args)
+
+        mock_db.migrate.assert_called_once()
+        mock_ingestor.ingest_file.assert_called_once_with(
+            Path(str(video)),
+            scene_type=None,
+            tags=None,
+            source=None,
+            scene_threshold=27.0,
+        )
+        mock_db.close.assert_called_once()
+
+        output = capsys.readouterr().out
+        assert "Ingested:" in output
+        assert "Scenes detected: 3" in output
+
+    @patch("src.assets.ingest.AssetIngestor")
+    @patch("src.assets.embeddings.EmbeddingService")
+    @patch("src.assets.database.AssetDatabase")
+    def test_ingest_file_skipped(self, mock_db_cls, mock_emb_cls, mock_ingestor_cls, tmp_path, capsys):
+        video = tmp_path / "test.mp4"
+        video.touch()
+
+        mock_db = MagicMock()
+        mock_db_cls.return_value = mock_db
+        mock_ingestor = MagicMock()
+        mock_ingestor_cls.return_value = mock_ingestor
+
+        result = MagicMock()
+        result.skipped = True
+        result.source_video_id = uuid.UUID("550e8400-e29b-41d4-a716-446655440000")
+        mock_ingestor.ingest_file.return_value = result
+
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "file", str(video)])
+
+        from src.cli import cmd_ingest_file
+        cmd_ingest_file(args)
+
+        output = capsys.readouterr().out
+        assert "Skipped" in output
+
+    def test_ingest_file_missing_path(self, capsys):
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "file", "/nonexistent/video.mp4"])
+
+        from src.cli import cmd_ingest_file
+        with pytest.raises(SystemExit):
+            cmd_ingest_file(args)
+
+        err = capsys.readouterr().err
+        assert "not found" in err
+
+    @patch("src.assets.ingest.AssetIngestor")
+    @patch("src.assets.embeddings.EmbeddingService")
+    @patch("src.assets.database.AssetDatabase")
+    def test_ingest_file_with_options(self, mock_db_cls, mock_emb_cls, mock_ingestor_cls, tmp_path):
+        video = tmp_path / "test.mp4"
+        video.touch()
+
+        mock_db = MagicMock()
+        mock_db_cls.return_value = mock_db
+        mock_ingestor = MagicMock()
+        mock_ingestor_cls.return_value = mock_ingestor
+
+        result = MagicMock()
+        result.skipped = False
+        result.source_video_id = uuid.uuid4()
+        result.scene_count = 1
+        result.asset_ids = [uuid.uuid4()]
+        mock_ingestor.ingest_file.return_value = result
+
+        parser = build_parser()
+        args = parser.parse_args([
+            "assets", "ingest", "file", str(video),
+            "--scene-type", "product",
+            "--tags", "beauty",
+            "--threshold", "20.0",
+            "--source", "stock",
+        ])
+
+        from src.cli import cmd_ingest_file
+        cmd_ingest_file(args)
+
+        mock_ingestor.ingest_file.assert_called_once_with(
+            Path(str(video)),
+            scene_type="product",
+            tags=["beauty"],
+            source="stock",
+            scene_threshold=20.0,
+        )
+
+
+# ---------------------------------------------------------------------------
+# TestCmdIngestDirectory
+# ---------------------------------------------------------------------------
+
+
+class TestCmdIngestDirectory:
+    @patch("src.assets.ingest.AssetIngestor")
+    @patch("src.assets.embeddings.EmbeddingService")
+    @patch("src.assets.database.AssetDatabase")
+    def test_ingest_directory_happy_path(self, mock_db_cls, mock_emb_cls, mock_ingestor_cls, tmp_path, capsys):
+        mock_db = MagicMock()
+        mock_db_cls.return_value = mock_db
+        mock_ingestor = MagicMock()
+        mock_ingestor_cls.return_value = mock_ingestor
+
+        r1 = MagicMock(scene_count=3, skipped=False)
+        r2 = MagicMock(scene_count=2, skipped=True)
+        mock_ingestor.ingest_directory.return_value = [r1, r2]
+
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "directory", str(tmp_path), "--recursive"])
+
+        from src.cli import cmd_ingest_directory
+        cmd_ingest_directory(args)
+
+        mock_db.migrate.assert_called_once()
+        mock_ingestor.ingest_directory.assert_called_once_with(
+            Path(str(tmp_path)),
+            recursive=True,
+            scene_type=None,
+            tags=None,
+            source=None,
+            scene_threshold=27.0,
+        )
+        mock_db.close.assert_called_once()
+
+        output = capsys.readouterr().out
+        assert "1" in output  # 1 ingested
+        assert "5" in output  # 5 total scenes
+
+    def test_ingest_directory_missing_path(self, capsys):
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "directory", "/nonexistent/dir"])
+
+        from src.cli import cmd_ingest_directory
+        with pytest.raises(SystemExit):
+            cmd_ingest_directory(args)
+
+
+# ---------------------------------------------------------------------------
+# TestCmdIngestPrecut
+# ---------------------------------------------------------------------------
+
+
+class TestCmdIngestPrecut:
+    @patch("src.assets.ingest.AssetIngestor")
+    @patch("src.assets.embeddings.EmbeddingService")
+    @patch("src.assets.database.AssetDatabase")
+    def test_ingest_precut_happy_path(self, mock_db_cls, mock_emb_cls, mock_ingestor_cls, tmp_path, capsys):
+        mock_db = MagicMock()
+        mock_db_cls.return_value = mock_db
+        mock_ingestor = MagicMock()
+        mock_ingestor_cls.return_value = mock_ingestor
+
+        mock_ingestor.ingest_precut_clips.return_value = [uuid.uuid4() for _ in range(5)]
+
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "precut", str(tmp_path), "--tags", "stock"])
+
+        from src.cli import cmd_ingest_precut
+        cmd_ingest_precut(args)
+
+        mock_db.migrate.assert_called_once()
+        mock_ingestor.ingest_precut_clips.assert_called_once_with(
+            Path(str(tmp_path)),
+            source=None,
+            tags=["stock"],
+        )
+        mock_db.close.assert_called_once()
+
+        output = capsys.readouterr().out
+        assert "5" in output
+
+
+# ---------------------------------------------------------------------------
+# TestCmdIngestReingest
+# ---------------------------------------------------------------------------
+
+
+class TestCmdIngestReingest:
+    @patch("src.assets.ingest.AssetIngestor")
+    @patch("src.assets.embeddings.EmbeddingService")
+    @patch("src.assets.database.AssetDatabase")
+    def test_reingest_happy_path(self, mock_db_cls, mock_emb_cls, mock_ingestor_cls, capsys):
+        mock_db = MagicMock()
+        mock_db_cls.return_value = mock_db
+        mock_ingestor = MagicMock()
+        mock_ingestor_cls.return_value = mock_ingestor
+
+        result = MagicMock()
+        result.source_video_id = uuid.UUID("550e8400-e29b-41d4-a716-446655440000")
+        result.scene_count = 8
+        result.skipped = False
+        result.asset_ids = [uuid.uuid4() for _ in range(8)]
+        mock_ingestor.reingest_source.return_value = result
+
+        vid = "550e8400-e29b-41d4-a716-446655440000"
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "reingest", vid, "--threshold", "15.0"])
+
+        from src.cli import cmd_ingest_reingest
+        cmd_ingest_reingest(args)
+
+        mock_db.migrate.assert_called_once()
+        mock_ingestor.reingest_source.assert_called_once_with(
+            uuid.UUID(vid),
+            scene_threshold=15.0,
+        )
+        mock_db.close.assert_called_once()
+
+        output = capsys.readouterr().out
+        assert "8" in output
+
+    def test_reingest_invalid_uuid(self, capsys):
+        parser = build_parser()
+        args = parser.parse_args(["assets", "ingest", "reingest", "not-a-uuid"])
+
+        from src.cli import cmd_ingest_reingest
+        with pytest.raises(SystemExit):
+            cmd_ingest_reingest(args)
+
+        err = capsys.readouterr().err
+        assert "Invalid" in err or "invalid" in err

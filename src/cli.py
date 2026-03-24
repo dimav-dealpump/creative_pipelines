@@ -38,6 +38,7 @@ Examples
 from __future__ import annotations
 
 import argparse
+import logging
 import platform
 import subprocess
 import sys
@@ -572,6 +573,168 @@ def cmd_assets_stats() -> None:
         print("Top tags: (none)")
 
 
+def cmd_ingest_file(args: argparse.Namespace) -> None:
+    """Ingest a single video file."""
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO)
+
+    path = Path(args.path)
+    if not path.exists():
+        print(f"Error: file not found: {path}", file=sys.stderr)
+        sys.exit(1)
+
+    from src.assets.database import AssetDatabase
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    database = AssetDatabase(settings.database_url)
+    try:
+        database.migrate()
+        embedding_service = EmbeddingService()
+        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+
+        result = ingestor.ingest_file(
+            path,
+            scene_type=args.scene_type,
+            tags=args.tags,
+            source=args.source,
+            scene_threshold=args.threshold,
+        )
+
+        if result.skipped:
+            print(f"Skipped (already ingested): {path.name}")
+            print(f"  Source video ID: {result.source_video_id}")
+        else:
+            print(f"Ingested: {path.name}")
+            print(f"  Source video ID: {result.source_video_id}")
+            print(f"  Scenes detected: {result.scene_count}")
+            if result.asset_ids:
+                ids_str = ", ".join(str(a) for a in result.asset_ids)
+                print(f"  Asset IDs: {ids_str}")
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
+def cmd_ingest_directory(args: argparse.Namespace) -> None:
+    """Ingest all video files in a directory."""
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO)
+
+    path = Path(args.path)
+    if not path.is_dir():
+        print(f"Error: directory not found: {path}", file=sys.stderr)
+        sys.exit(1)
+
+    from src.assets.database import AssetDatabase
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    database = AssetDatabase(settings.database_url)
+    try:
+        database.migrate()
+        embedding_service = EmbeddingService()
+        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+
+        results = ingestor.ingest_directory(
+            path,
+            recursive=args.recursive,
+            scene_type=args.scene_type,
+            tags=args.tags,
+            source=args.source,
+            scene_threshold=args.threshold,
+        )
+
+        total_scenes = sum(r.scene_count for r in results)
+        skipped = sum(1 for r in results if r.skipped)
+        ingested = len(results) - skipped
+        print(f"Ingested {ingested}/{len(results)} files ({total_scenes} scenes, {skipped} skipped)")
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
+def cmd_ingest_precut(args: argparse.Namespace) -> None:
+    """Ingest pre-cut clips (no scene detection)."""
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO)
+
+    path = Path(args.path)
+    if not path.is_dir():
+        print(f"Error: directory not found: {path}", file=sys.stderr)
+        sys.exit(1)
+
+    from src.assets.database import AssetDatabase
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    database = AssetDatabase(settings.database_url)
+    try:
+        database.migrate()
+        embedding_service = EmbeddingService()
+        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+
+        asset_ids = ingestor.ingest_precut_clips(
+            path,
+            source=args.source,
+            tags=args.tags,
+        )
+
+        print(f"Ingested {len(asset_ids)} pre-cut clips from {path}")
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
+def cmd_ingest_reingest(args: argparse.Namespace) -> None:
+    """Re-ingest a source video with a new scene detection threshold."""
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO)
+
+    import uuid as uuid_mod
+    try:
+        source_id = uuid_mod.UUID(args.source_video_id)
+    except ValueError:
+        print(f"Error: Invalid UUID: {args.source_video_id}", file=sys.stderr)
+        sys.exit(1)
+
+    from src.assets.database import AssetDatabase
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    database = AssetDatabase(settings.database_url)
+    try:
+        database.migrate()
+        embedding_service = EmbeddingService()
+        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+
+        result = ingestor.reingest_source(
+            source_id,
+            scene_threshold=args.threshold,
+        )
+
+        print(f"Re-ingested: source {result.source_video_id}")
+        print(f"  Scenes detected: {result.scene_count}")
+        if result.asset_ids:
+            ids_str = ", ".join(str(a) for a in result.asset_ids)
+            print(f"  Asset IDs: {ids_str}")
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -591,6 +754,15 @@ def main() -> None:
     elif args.command == "assets":
         if args.assets_command == "stats":
             cmd_assets_stats()
+        elif args.assets_command == "ingest":
+            if args.ingest_command == "file":
+                cmd_ingest_file(args)
+            elif args.ingest_command == "directory":
+                cmd_ingest_directory(args)
+            elif args.ingest_command == "precut":
+                cmd_ingest_precut(args)
+            elif args.ingest_command == "reingest":
+                cmd_ingest_reingest(args)
 
 
 if __name__ == "__main__":
