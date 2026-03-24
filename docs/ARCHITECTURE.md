@@ -240,6 +240,10 @@ graph TD
   - `render` — Validates inputs (clips, style, transition, resolution, transition audio), builds a `RenderBrief`, runs `Stage1Pipeline.render()`, prints summary (duration, cost, render time). Supports `--transition-audio` (one or more SFX files) and `--keep-clip-audio` (preserve and crossfade original clip audio).
   - `generate` — Builds a `CreativeBrief` from CLI args (`--hook`, `--body`, `--cta`, `--direction` required; `--platform`, `--style-consistency`, `--anchor-mode`, `--transition`, `--duration`, `--caption-style`, `--voice-id`, `--output` optional), runs `Stage2Pipeline.render()`, prints summary with segment breakdown, style coherence, costs, and asset traceability.
   - `assets stats` — Shows asset library statistics: source video count, scene clip count, avg scenes per source, storage usage, top tags with counts. Uses `AssetIngestor.get_storage_stats()` and new `AssetDatabase.count_source_videos()` / `list_tags_with_counts()` methods. Handles fresh installs (no assets directory) gracefully.
+  - `assets ingest file <path>` — Ingest a single video file with scene detection. Options: `--scene-type`, `--tags`, `--threshold`, `--source`, `--verbose`. Auto-runs `database.migrate()`. Prints summary with source_video_id, scene count, asset IDs. Dedup by file hash (skips already-ingested).
+  - `assets ingest directory <path>` — Batch ingest all video files in a directory. Options: `--recursive`, plus same as `file`. Uses tqdm progress bar. Prints ingested/skipped summary.
+  - `assets ingest precut <path>` — Ingest pre-cut clips (no scene detection). Each file becomes one asset. Options: `--tags`, `--source`, `--verbose`.
+  - `assets ingest reingest <uuid>` — Re-ingest a source video with a new scene detection threshold (`--threshold`). Deletes old scenes, re-runs detection and embedding.
   - `test-ffmpeg` — Checks ffmpeg, ffprobe, and libass availability with platform-specific install hints (macOS and Linux).
 - **Entry points:** `python -m src.cli <command>` or `python -m src <command>`.
 - **Helpers:** `parse_resolution()`, `resolve_style()`, `resolve_transition()` — validate and map CLI args to domain types.
@@ -418,6 +422,8 @@ make lint          # or: poetry run ruff check src tests
   - Pipeline exports: Stage2Pipeline, Stage2RenderResult, SegmentBreakdown, SelectedAssetInfo importable from src.pipeline.
 - `src/cli.py` — covered by `tests/test_cli.py`:
   - Unit: resolution parsing, style mapping, transition mapping, `--keep-clip-audio` flag parsing.
+  - Parser: `assets ingest` subcommands (file defaults/options, directory defaults/recursive, precut defaults, reingest with threshold).
+  - Ingest handlers (mocked DB/EmbeddingService/Ingestor): `cmd_ingest_file` (happy path, skipped duplicate, missing path, options passthrough), `cmd_ingest_directory` (happy path with recursive, missing path), `cmd_ingest_precut` (happy path with tags), `cmd_ingest_reingest` (happy path, invalid UUID).
   - Integration: render validation (missing clips, invalid style, invalid transition, SFX count mismatch), test-ffmpeg mocked checks.
 - `src/assets/embeddings.py` — covered by `tests/test_embeddings.py`:
   - Unit: frame extraction (count, type, single frame), content embedding (shape, normalization, text-image similarity sanity), style embedding (shape, normalization, self-similarity, cross-video dissimilarity), combined interface (dataclass, shapes, keyframes).
