@@ -29,6 +29,7 @@ WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY pyproject.toml ./
 COPY src/ /app/src/
+COPY prompts/ /app/prompts/
 COPY tests/ /app/tests/
 
 ENV PATH="/app/.venv/bin:$PATH" \

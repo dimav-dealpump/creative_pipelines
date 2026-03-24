@@ -12,3 +12,4 @@ docs/
 *.egg-info
 .DS_Store
 .superpowers/
+!prompts/
