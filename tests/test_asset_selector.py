@@ -789,7 +789,7 @@ class TestTagFiltering:
 
     def test_tags_work_in_select_first_clip_mode(self):
         """Tags flow through select() in first_clip mode."""
-        db, svc = _setup_select_mocks(num_assets=5)
+        db, svc = _setup_select_mocks(num_assets=15)
         selector = AssetSelector()
         segments = [
             _make_segment(segment_type="hook", target_duration=3.0),
@@ -802,7 +802,7 @@ class TestTagFiltering:
 
     def test_tags_work_in_select_reference_clip_mode(self):
         """Tags flow through select() in reference_clip mode."""
-        db, svc = _setup_select_mocks(num_assets=5)
+        db, svc = _setup_select_mocks(num_assets=15)
         ref_style = np.zeros(149, dtype=np.float32)
         ref_style[0] = 1.0
         svc.compute_style_vector.return_value = ref_style
@@ -817,7 +817,7 @@ class TestTagFiltering:
 
     def test_tags_work_in_select_average_mode(self):
         """Tags flow through select() in average mode."""
-        db, svc = _setup_select_mocks(num_assets=5)
+        db, svc = _setup_select_mocks(num_assets=15)
         selector = AssetSelector()
         segments = [
             _make_segment(segment_type="hook", target_duration=3.0),

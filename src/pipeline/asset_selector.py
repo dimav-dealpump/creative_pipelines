@@ -14,7 +14,7 @@ from src.pipeline.brief_processor import ScriptSegment, StyleConfig
 
 logger = logging.getLogger(__name__)
 
-MIN_TAG_CANDIDATES = 3
+MIN_TAG_CANDIDATES = 10
 
 
 @dataclass
@@ -142,7 +142,9 @@ class AssetSelector:
                     candidates[asset.id] = asset
 
         # Soft fallback: if tags were used but too few candidates, retry without filter
-        if tags and len(candidates) < MIN_TAG_CANDIDATES:
+        if tags and len(candidates) >= MIN_TAG_CANDIDATES:
+            logger.info("Tag filter %s returned %d candidates", tags, len(candidates))
+        elif tags and len(candidates) < MIN_TAG_CANDIDATES:
             logger.warning(
                 "Tag filter %s returned only %d candidates (need %d), falling back to unfiltered search",
                 tags, len(candidates), MIN_TAG_CANDIDATES,
@@ -297,7 +299,7 @@ class AssetSelector:
             segment=segments[hook_idx], database=database, embedding_service=embedding_service,
             style_anchor=None, style_consistency=style_config.consistency,
             selected_asset_ids=selected_asset_ids, candidates_per_query=k,
-            tags=style_config.tags or None,
+            tags=style_config.tags,
         )
         segment_assets_map[hook_idx] = hook_sa
         # Find first hook asset with a style embedding for the anchor
@@ -321,7 +323,7 @@ class AssetSelector:
                 segment=seg, database=database, embedding_service=embedding_service,
                 style_anchor=style_anchor, style_consistency=style_config.consistency,
                 selected_asset_ids=selected_asset_ids, candidates_per_query=k,
-                tags=style_config.tags or None,
+                tags=style_config.tags,
             )
             segment_assets_map[i] = sa
             for a in sa.assets:
@@ -362,7 +364,7 @@ class AssetSelector:
                 segment=seg, database=database, embedding_service=embedding_service,
                 style_anchor=style_anchor, style_consistency=style_config.consistency,
                 selected_asset_ids=selected_asset_ids, candidates_per_query=k,
-                tags=style_config.tags or None,
+                tags=style_config.tags,
             )
             segment_assets_list.append(sa)
             for a in sa.assets:
@@ -466,7 +468,7 @@ class AssetSelector:
                 query_embeddings=query_embeddings,
                 database=database,
                 limit=k * 5,
-                tags=style_config.tags or None,
+                tags=style_config.tags,
             )
             valid = [a for a in candidates.values() if a.content_embedding is not None]
             if not valid:
