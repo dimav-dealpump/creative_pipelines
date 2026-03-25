@@ -23,6 +23,9 @@ from src.assets.embeddings import EmbeddingService
 logger = logging.getLogger(__name__)
 
 # Predefined scene description tags for auto-tagging
+# TODO: Standardize into a canonical tag registry (dict/enum) to prevent
+# semantic duplicates (e.g. "fashion" vs "fashion_style" vs "clothing").
+# See docs/superpowers/specs/2026-03-25-tag-filtering-design.md "Out of scope".
 AUTO_TAG_DESCRIPTIONS = [
     "product_closeup",
     "lifestyle_outdoor",
