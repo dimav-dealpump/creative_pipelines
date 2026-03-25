@@ -201,10 +201,10 @@ graph TD
 - **Purpose:** Translate a high-level `CreativeBrief` into a structured `ProcessedBrief` using an LLM, producing a segmented voiceover script with per-segment visual search queries for downstream clip selection.
 - **Key classes:**
   - `BriefProcessor` — Main class. `process(brief)` sends the brief to the LLM and returns a `ProcessedBrief` with `processing_cost`. Constructor accepts optional `LLMProvider` (default: created via `create_llm_provider()` factory, which reads `settings.llm_provider`). `_call_llm()` extracts system/user from a messages list and delegates to `provider.call()`, returning `tuple[dict, float]` (parsed JSON + cost in USD).
-  - `CreativeBrief` — Input dataclass: `hook_text`, `body_text`, `cta_text`, `creative_direction`, `platform` (meta/tiktok/youtube_shorts), `duration_target` (seconds), `style_consistency` (0.0–1.0), `style_anchor_mode` (first_clip/reference_clip/average), `style_reference_path`, `transition` (str|None), `transition_duration` (0.1–2.0, validated when transition set), `voice_id` (default "default"), `caption_style` (default "bold_white"), `output_path`. Validated in `__post_init__`.
+  - `CreativeBrief` — Input dataclass: `hook_text`, `body_text`, `cta_text`, `creative_direction`, `brief_text` (single-text alternative to hook/body/cta), `platform` (meta/tiktok/youtube_shorts), `duration_target` (seconds), `style_consistency` (0.0–1.0), `style_anchor_mode` (first_clip/reference_clip/average), `style_reference_path`, `transition` (str|None), `transition_duration` (0.1–2.0, validated when transition set), `voice_id` (default "default"), `caption_style` (default "bold_white"), `output_path`, `tags` (list[str], default empty — optional tag filter for asset selection). Validated in `__post_init__`.
   - `ScriptSegment` — Dataclass: `segment_text` (voiceover text), `segment_type` (Literal["hook", "body", "cta"]), `target_duration` (seconds), `visual_search_queries` (2-3 concrete visual descriptions for SigLIP text-to-image matching), `visual_style_hint`.
   - `PlatformSpecs` — Dataclass: `width`, `height`, `max_duration`, `safe_zone_pct`. Factory `for_platform()` with presets for meta/tiktok/youtube_shorts.
-  - `StyleConfig` — Dataclass: `consistency` (0.0–1.0 weight), `anchor_mode`, `reference_path`. Carries style parameters from the brief for downstream asset selection without coupling to `CreativeBrief`.
+  - `StyleConfig` — Dataclass: `consistency` (0.0–1.0 weight), `anchor_mode`, `reference_path`, `tags` (list[str], default empty — passed through from CreativeBrief for optional tag-based pre-filtering in AssetSelector). Carries style parameters from the brief for downstream asset selection without coupling to `CreativeBrief`.
   - `ProcessedBrief` — Output dataclass: `full_script`, `segments` (list[ScriptSegment]), `platform_specs`, `style_config`, `processing_cost` (float, USD from LLM token usage). `estimated_duration` is a computed `@property` (sum of segment durations).
 - **Validation:** `_parse_response()` validates LLM output: segment_type must be hook/body/cta, visual_search_queries must be non-empty (warns outside 2-3 range), warns on missing visual_style_hint, warns if segment durations drift >10% from target.
 - **Notes:**
@@ -219,9 +219,11 @@ graph TD
 - **Purpose:** Select video clips from the asset database to match script segments, using content similarity, style consistency, duration fitting, and variety penalties.
 - **Key classes:**
   - `AssetSelector` — Main class. `select(segments, style_config, database, embedding_service)` returns a `SelectionResult` with matched clips per segment. Constructor accepts tunable hyperparameters: `candidates_per_query` (default 10), `content_style_budget` (default 0.8), `duration_weight` (default 0.1), `variety_weight` (default 0.1). Weights must sum to 1.0.
+  - `_fetch_candidates(query_embeddings, database, limit, tags)` — Helper that fetches candidate assets via `search_by_content`. When `tags` is non-empty, passes `filters={"tags": tags}` (OR semantics via PostgreSQL `&&`). Implements **soft fallback**: if fewer than `MIN_TAG_CANDIDATES` (10) unique assets are returned with tag filter, logs a warning and retries without filter. This ensures the pipeline never fails due to tag filtering.
   - `SegmentAssets` — Dataclass: `segment`, `assets` (ordered list), `total_duration`, `needs_trimming`, `avg_content_score`, `avg_style_score`, `per_asset_content_scores`, `per_asset_style_scores`.
   - `SelectionResult` — Dataclass: `segment_assets`, `style_anchor_asset_id`, `style_coherence_score`, `anchor_mode`, `reference_path`.
-- **Scoring formula:** Content and style share a budget (default 0.8), split by `style_config.consistency`. Duration fit (0.1) and variety penalty (0.1, -0.03 net for reused assets). Composite = weighted sum, always sums to 1.0.
+- **Scoring formula:** Content and style share a budget (default 0.8), split by `style_config.consistency`. Duration fit (0.1) and variety penalty (0.1, -0.7 penalty for reused assets). Composite = weighted sum, always sums to 1.0.
+- **Tag filtering:** Optional pre-filter via `style_config.tags`. When tags are provided, `_fetch_candidates()` searches with tag filter first. If fewer than `MIN_TAG_CANDIDATES` (10) unique candidates are found, falls back to unfiltered search. Tags are OR-matched (asset matches if it has **any** of the provided tags). No tags = no filter (backward compatible).
 - **Anchor modes:**
   - `first_clip` — Hook segment selected first (content-only). Top asset's style embedding becomes the anchor for all remaining segments. Falls back to first segment if no hook type. Logs warning if hook asset lacks style embedding.
   - `reference_clip` — Style anchor computed from an external reference video via `EmbeddingService.compute_style_vector()`. Validates path exists.
@@ -238,7 +240,7 @@ graph TD
 - **Purpose:** Command-line interface for running the pipeline and verifying the ffmpeg setup.
 - **Commands:**
   - `render` — Validates inputs (clips, style, transition, resolution, transition audio), builds a `RenderBrief`, runs `Stage1Pipeline.render()`, prints summary (duration, cost, render time). Supports `--transition-audio` (one or more SFX files) and `--keep-clip-audio` (preserve and crossfade original clip audio).
-  - `generate` — Builds a `CreativeBrief` from CLI args (`--hook`, `--body`, `--cta`, `--direction` required; `--platform`, `--style-consistency`, `--anchor-mode`, `--transition`, `--duration`, `--caption-style`, `--voice-id`, `--output` optional), runs `Stage2Pipeline.render()`, prints summary with segment breakdown, style coherence, costs, and asset traceability.
+  - `generate` — Builds a `CreativeBrief` from CLI args. Accepts either `--brief` (single text, LLM splits into hook/body/cta) or `--hook`/`--body`/`--cta` (structured). Optional: `--direction`, `--platform`, `--style-consistency`, `--anchor-mode`, `--transition`, `--duration`, `--caption-style`, `--voice-id`, `--output`, `--tags` (comma-separated tag filter, e.g. `fashion,beauty`). Runs `Stage2Pipeline.render()`, prints summary with segment breakdown, style coherence, costs, and asset traceability.
   - `assets stats` — Shows asset library statistics: source video count, scene clip count, avg scenes per source, storage usage, top tags with counts. Uses `AssetIngestor.get_storage_stats()` and new `AssetDatabase.count_source_videos()` / `list_tags_with_counts()` methods. Handles fresh installs (no assets directory) gracefully.
   - `assets ingest file <path>` — Ingest a single video file with scene detection. Options: `--scene-type`, `--tags`, `--threshold`, `--source`, `--verbose`. Auto-runs `database.migrate()`. Prints summary with source_video_id, scene count, asset IDs. Dedup by file hash (skips already-ingested).
   - `assets ingest directory <path>` — Batch ingest all video files in a directory. Options: `--recursive`, plus same as `file`. Uses tqdm progress bar. Prints ingested/skipped summary.
@@ -393,6 +395,7 @@ make lint          # or: poetry run ruff check src tests
   - Style coherence: single asset (1.0), identical embeddings (1.0), orthogonal embeddings (0.0), empty list (1.0), non-normalized clamping.
   - Anchor modes: first_clip (hook anchor, missing style_embedding fallback, no-hook fallback), reference_clip (path validation, compute_style_vector call, None/missing path errors), average (re-rank, anchor=None).
   - Integration: 3-segment happy path, empty segments error, candidates_per_query override, unknown anchor_mode error.
+  - Tag filtering: tags passed to search, no-tags no-filter, soft fallback when too few filtered results, tags flow through all three anchor modes (first_clip, reference_clip, average), backward compatibility without tags.
   - Preview: segment/score display, coherence labels, reuse warning, trimming status, reference_clip mode, average mode.
   - Pipeline exports: importable from src.pipeline.
 - `src/pipeline/llm_provider.py` — covered by `tests/test_llm_provider.py`:
@@ -400,7 +403,7 @@ make lint          # or: poetry run ruff check src tests
   - GeminiProvider: default/custom model, lazy client init, call returns JSON+cost, correct config (system_instruction, response_mime_type), API error wrapping, invalid JSON error, no candidates (content filtered) error, None token counts handling, no usage_metadata → zero cost, empty API key validation.
   - Factory: gemini default, openai provider, explicit provider override, model override, settings model used, unknown provider error.
 - `src/pipeline/brief_processor.py` — covered by `tests/test_brief_processor.py`:
-  - Unit: CreativeBrief validation (duration_target, style_consistency range, platform, anchor_mode). PlatformSpecs presets and unknown platform. StyleConfig propagation from brief defaults and custom values. ProcessedBrief estimated_duration as computed property.
+  - Unit: CreativeBrief validation (duration_target, style_consistency range, platform, anchor_mode). PlatformSpecs presets and unknown platform. StyleConfig propagation from brief defaults and custom values. ProcessedBrief estimated_duration as computed property. Tags field (default empty, set values, process passthrough to StyleConfig).
   - Unit (mock LLMProvider): _call_llm returns provider response, extracts system/user prompts correctly, propagates cost.
   - Integration (mock LLMProvider): process() happy path (full_script, segments, duration), segment type coverage, visual_search_queries validation, style_config propagation, platform_specs resolution, invalid segment_type, empty queries, missing fields, duration drift warning, missing visual_style_hint warning.
 - `src/pipeline/stage1.py` — covered by `tests/test_stage1.py`:
@@ -421,7 +424,7 @@ make lint          # or: poetry run ruff check src tests
   - CLI: `generate` parser (defaults + all options), `assets stats` parser, `cmd_generate` summary output with DB close verification, `cmd_assets_stats` formatted output.
   - Pipeline exports: Stage2Pipeline, Stage2RenderResult, SegmentBreakdown, SelectedAssetInfo importable from src.pipeline.
 - `src/cli.py` — covered by `tests/test_cli.py`:
-  - Unit: resolution parsing, style mapping, transition mapping, `--keep-clip-audio` flag parsing.
+  - Unit: resolution parsing, style mapping, transition mapping, `--keep-clip-audio` flag parsing, `--tags` parsing (comma-separated, default None).
   - Parser: `assets ingest` subcommands (file defaults/options, directory defaults/recursive, precut defaults, reingest with threshold).
   - Ingest handlers (mocked DB/EmbeddingService/Ingestor): `cmd_ingest_file` (happy path, skipped duplicate, missing path, options passthrough), `cmd_ingest_directory` (happy path with recursive, missing path), `cmd_ingest_precut` (happy path with tags), `cmd_ingest_reingest` (happy path, invalid UUID).
   - Integration: render validation (missing clips, invalid style, invalid transition, SFX count mismatch), test-ffmpeg mocked checks.
@@ -454,6 +457,12 @@ python -m src.cli generate \
   --style-consistency 0.4 \
   --transition dissolve \
   --output output/generated_ad.mp4
+
+# Generate from a single brief (LLM splits into hook/body/cta):
+python -m src.cli generate \
+  --brief "Show how Findies helps people discover outfits that match their style" \
+  --tags fashion,beauty,lifestyle_outdoor \
+  --output output/findies_ad.mp4
 # Requires: GEMINI_API_KEY (default) or OPENAI_API_KEY (with LLM_PROVIDER=openai) + ElevenLabs API key in .env,
 #           ffmpeg with libass, PostgreSQL with pgvector, ingested assets in database
 
