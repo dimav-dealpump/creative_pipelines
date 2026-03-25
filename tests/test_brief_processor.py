@@ -525,3 +525,43 @@ class TestSystemPromptLoading:
         provider = _make_mock_provider({"full_script": "", "segments": []})
         with pytest.raises(FileNotFoundError, match="System prompt not found"):
             BriefProcessor(provider=provider)
+
+
+class TestTagsField:
+    def test_creative_brief_tags_default_empty(self):
+        brief = CreativeBrief(hook_text="h", body_text="b", cta_text="c", creative_direction="d")
+        assert brief.tags == []
+
+    def test_creative_brief_tags_set(self):
+        brief = CreativeBrief(hook_text="h", body_text="b", cta_text="c", creative_direction="d", tags=["fashion", "beauty"])
+        assert brief.tags == ["fashion", "beauty"]
+
+    def test_style_config_tags_default_empty(self):
+        config = StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None)
+        assert config.tags == []
+
+    def test_style_config_tags_set(self):
+        config = StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None, tags=["fashion"])
+        assert config.tags == ["fashion"]
+
+    def test_process_passes_tags_to_style_config(self):
+        """Tags from CreativeBrief are passed through to StyleConfig."""
+        from unittest.mock import MagicMock
+        provider = MagicMock()
+        provider.call.return_value = (
+            {
+                "full_script": "Test script",
+                "segments": [{
+                    "segment_text": "Hook text",
+                    "segment_type": "hook",
+                    "target_duration": 5.0,
+                    "visual_search_queries": ["person walking", "outdoor scene"],
+                    "visual_style_hint": "warm tones",
+                }],
+            },
+            0.01,
+        )
+        processor = BriefProcessor(provider=provider)
+        brief = CreativeBrief(hook_text="h", body_text="b", cta_text="c", creative_direction="d", duration_target=5, tags=["fashion", "beauty"])
+        result = processor.process(brief)
+        assert result.style_config.tags == ["fashion", "beauty"]

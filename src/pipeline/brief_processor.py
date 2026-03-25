@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -36,6 +36,7 @@ class CreativeBrief:
     voice_id: str = "default"
     caption_style: str = "bold_white"
     output_path: Path = Path("output/final.mp4")
+    tags: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.brief_text and not self.hook_text:
@@ -98,6 +99,7 @@ class StyleConfig:
     consistency: float
     anchor_mode: str
     reference_path: Path | None
+    tags: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -171,6 +173,7 @@ class BriefProcessor:
                 consistency=brief.style_consistency,
                 anchor_mode=brief.style_anchor_mode,
                 reference_path=brief.style_reference_path,
+                tags=brief.tags,
             ),
             processing_cost=cost,
         )
