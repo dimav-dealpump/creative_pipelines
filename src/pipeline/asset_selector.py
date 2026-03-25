@@ -14,6 +14,8 @@ from src.pipeline.brief_processor import ScriptSegment, StyleConfig
 
 logger = logging.getLogger(__name__)
 
+MIN_TAG_CANDIDATES = 3
+
 
 @dataclass
 class SegmentAssets:
@@ -121,6 +123,39 @@ class AssetSelector:
             + self.variety_weight * variety_score
         )
 
+    def _fetch_candidates(
+        self,
+        query_embeddings: list[np.ndarray],
+        database: AssetDatabase,
+        limit: int,
+        tags: list[str] | None = None,
+    ) -> dict[UUID, AssetRecord]:
+        """Fetch candidate assets via content search, with optional tag filter + fallback."""
+        filters = {"tags": tags} if tags else None
+        candidates: dict[UUID, AssetRecord] = {}
+        for q_emb in query_embeddings:
+            results = database.search_by_content(
+                embedding=q_emb, limit=limit, filters=filters,
+            )
+            for asset in results:
+                if asset.id is not None and asset.id not in candidates:
+                    candidates[asset.id] = asset
+
+        # Soft fallback: if tags were used but too few candidates, retry without filter
+        if tags and len(candidates) < MIN_TAG_CANDIDATES:
+            logger.warning(
+                "Tag filter %s returned only %d candidates (need %d), falling back to unfiltered search",
+                tags, len(candidates), MIN_TAG_CANDIDATES,
+            )
+            candidates.clear()
+            for q_emb in query_embeddings:
+                results = database.search_by_content(embedding=q_emb, limit=limit)
+                for asset in results:
+                    if asset.id is not None and asset.id not in candidates:
+                        candidates[asset.id] = asset
+
+        return candidates
+
     def _select_for_segment(
         self,
         segment: ScriptSegment,
@@ -130,6 +165,7 @@ class AssetSelector:
         style_consistency: float,
         selected_asset_ids: set[UUID],
         candidates_per_query: int,
+        tags: list[str] | None = None,
     ) -> SegmentAssets:
         """Select assets for a single segment, filling target duration."""
         if not segment.visual_search_queries:
@@ -139,14 +175,12 @@ class AssetSelector:
         query_embeddings = [
             embedding_service.embed_text(q) for q in segment.visual_search_queries
         ]
-        candidates: dict[UUID, AssetRecord] = {}
-        for q_emb in query_embeddings:
-            results = database.search_by_content(
-                embedding=q_emb, limit=candidates_per_query * 3
-            )
-            for asset in results:
-                if asset.id is not None and asset.id not in candidates:
-                    candidates[asset.id] = asset
+        candidates = self._fetch_candidates(
+            query_embeddings=query_embeddings,
+            database=database,
+            limit=candidates_per_query * 3,
+            tags=tags,
+        )
 
         valid: list[AssetRecord] = []
         for asset in candidates.values():
@@ -263,6 +297,7 @@ class AssetSelector:
             segment=segments[hook_idx], database=database, embedding_service=embedding_service,
             style_anchor=None, style_consistency=style_config.consistency,
             selected_asset_ids=selected_asset_ids, candidates_per_query=k,
+            tags=style_config.tags or None,
         )
         segment_assets_map[hook_idx] = hook_sa
         # Find first hook asset with a style embedding for the anchor
@@ -286,6 +321,7 @@ class AssetSelector:
                 segment=seg, database=database, embedding_service=embedding_service,
                 style_anchor=style_anchor, style_consistency=style_config.consistency,
                 selected_asset_ids=selected_asset_ids, candidates_per_query=k,
+                tags=style_config.tags or None,
             )
             segment_assets_map[i] = sa
             for a in sa.assets:
@@ -326,6 +362,7 @@ class AssetSelector:
                 segment=seg, database=database, embedding_service=embedding_service,
                 style_anchor=style_anchor, style_consistency=style_config.consistency,
                 selected_asset_ids=selected_asset_ids, candidates_per_query=k,
+                tags=style_config.tags or None,
             )
             segment_assets_list.append(sa)
             for a in sa.assets:
@@ -425,17 +462,13 @@ class AssetSelector:
             query_embeddings = [
                 embedding_service.embed_text(q) for q in seg.visual_search_queries
             ]
-            candidates: dict[UUID, AssetRecord] = {}
-            for q_emb in query_embeddings:
-                # k*5 for larger pool in average mode (spec: candidates_per_query * 5)
-                results = database.search_by_content(embedding=q_emb, limit=k * 5)
-                for asset in results:
-                    if asset.id is not None and asset.id not in candidates:
-                        if asset.content_embedding is not None:
-                            candidates[asset.id] = asset
-                        else:
-                            logger.warning("Skipping asset %s: missing content_embedding", asset.id)
-            valid = list(candidates.values())
+            candidates = self._fetch_candidates(
+                query_embeddings=query_embeddings,
+                database=database,
+                limit=k * 5,
+                tags=style_config.tags or None,
+            )
+            valid = [a for a in candidates.values() if a.content_embedding is not None]
             if not valid:
                 raise ValueError(f"No assets found for segment '{seg.segment_text[:50]}'")
 

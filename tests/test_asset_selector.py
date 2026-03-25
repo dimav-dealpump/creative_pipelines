@@ -8,6 +8,7 @@ import pytest
 
 from src.pipeline.asset_selector import (
     AssetSelector,
+    MIN_TAG_CANDIDATES,
     SegmentAssets,
     SelectionResult,
 )
@@ -712,6 +713,129 @@ class TestEdgeCases:
         assert len(result.segment_assets) == 2
         # First segment's top asset should be the anchor
         assert result.style_anchor_asset_id == result.segment_assets[0].assets[0].id
+
+
+class TestTagFiltering:
+    def test_tags_passed_to_search(self):
+        """When tags are provided, search_by_content is called with filters."""
+        selector = AssetSelector()
+        segment = _make_segment(target_duration=3.0)
+        asset = _make_asset_record(duration_seconds=5.0)
+        asset.content_embedding = np.zeros(1152, dtype=np.float32)
+        asset.content_embedding[0] = 1.0
+
+        db = MagicMock()
+        db.search_by_content.return_value = [asset]
+        svc = _mock_embedding_service()
+
+        selector._select_for_segment(
+            segment=segment, database=db, embedding_service=svc,
+            style_anchor=None, style_consistency=0.0,
+            selected_asset_ids=set(), candidates_per_query=10,
+            tags=["fashion", "beauty"],
+        )
+        first_call = db.search_by_content.call_args_list[0]
+        assert first_call.kwargs.get("filters") == {"tags": ["fashion", "beauty"]}
+
+    def test_no_tags_no_filter(self):
+        """When tags are empty, search_by_content is called without filters."""
+        selector = AssetSelector()
+        segment = _make_segment(target_duration=3.0)
+        asset = _make_asset_record(duration_seconds=5.0)
+        asset.content_embedding = np.zeros(1152, dtype=np.float32)
+        asset.content_embedding[0] = 1.0
+
+        db = MagicMock()
+        db.search_by_content.return_value = [asset]
+        svc = _mock_embedding_service()
+
+        selector._select_for_segment(
+            segment=segment, database=db, embedding_service=svc,
+            style_anchor=None, style_consistency=0.0,
+            selected_asset_ids=set(), candidates_per_query=10,
+            tags=[],
+        )
+        first_call = db.search_by_content.call_args_list[0]
+        assert first_call.kwargs.get("filters") is None
+
+    def test_fallback_when_too_few_filtered_results(self, caplog):
+        """When filtered search returns < MIN_TAG_CANDIDATES, falls back to unfiltered."""
+        import logging
+        selector = AssetSelector()
+        segment = _make_segment(target_duration=3.0)
+
+        good_asset = _make_asset_record(duration_seconds=5.0, filename="good.mp4")
+        good_asset.content_embedding = np.zeros(1152, dtype=np.float32)
+        good_asset.content_embedding[0] = 1.0
+
+        db = MagicMock()
+        def side_effect(**kwargs):
+            if "filters" in kwargs and kwargs["filters"]:
+                return []
+            return [good_asset]
+        db.search_by_content.side_effect = side_effect
+        svc = _mock_embedding_service()
+
+        with caplog.at_level(logging.WARNING):
+            sa = selector._select_for_segment(
+                segment=segment, database=db, embedding_service=svc,
+                style_anchor=None, style_consistency=0.0,
+                selected_asset_ids=set(), candidates_per_query=10,
+                tags=["nonexistent_tag"],
+            )
+
+        assert len(sa.assets) >= 1
+        assert "tag filter" in caplog.text.lower() or "fallback" in caplog.text.lower() or "too few" in caplog.text.lower()
+
+    def test_tags_work_in_select_first_clip_mode(self):
+        """Tags flow through select() in first_clip mode."""
+        db, svc = _setup_select_mocks(num_assets=5)
+        selector = AssetSelector()
+        segments = [
+            _make_segment(segment_type="hook", target_duration=3.0),
+            _make_segment(segment_type="body", target_duration=5.0),
+        ]
+        style_config = StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None, tags=["fashion"])
+        result = selector.select(segments, style_config, db, svc)
+        for call in db.search_by_content.call_args_list:
+            assert call.kwargs.get("filters") == {"tags": ["fashion"]}
+
+    def test_tags_work_in_select_reference_clip_mode(self):
+        """Tags flow through select() in reference_clip mode."""
+        db, svc = _setup_select_mocks(num_assets=5)
+        ref_style = np.zeros(149, dtype=np.float32)
+        ref_style[0] = 1.0
+        svc.compute_style_vector.return_value = ref_style
+        selector = AssetSelector()
+        segments = [_make_segment(segment_type="hook", target_duration=3.0)]
+        ref_path = Path("/ref/style.mp4")
+        style_config = StyleConfig(consistency=0.5, anchor_mode="reference_clip", reference_path=ref_path, tags=["fashion"])
+        with patch("src.pipeline.asset_selector.Path.exists", return_value=True):
+            result = selector.select(segments, style_config, db, svc)
+        for call in db.search_by_content.call_args_list:
+            assert call.kwargs.get("filters") == {"tags": ["fashion"]}
+
+    def test_tags_work_in_select_average_mode(self):
+        """Tags flow through select() in average mode."""
+        db, svc = _setup_select_mocks(num_assets=5)
+        selector = AssetSelector()
+        segments = [
+            _make_segment(segment_type="hook", target_duration=3.0),
+            _make_segment(segment_type="body", target_duration=5.0),
+        ]
+        style_config = StyleConfig(consistency=0.4, anchor_mode="average", reference_path=None, tags=["beauty"])
+        result = selector.select(segments, style_config, db, svc)
+        for call in db.search_by_content.call_args_list:
+            assert call.kwargs.get("filters") == {"tags": ["beauty"]}
+
+    def test_tags_default_empty_backward_compatible(self):
+        """StyleConfig without tags works (backward compatible)."""
+        db, svc = _setup_select_mocks()
+        selector = AssetSelector()
+        segments = [_make_segment(segment_type="hook", target_duration=3.0)]
+        style_config = StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None)
+        result = selector.select(segments, style_config, db, svc)
+        assert len(result.segment_assets) == 1
 
 
 class TestPipelineExports:
