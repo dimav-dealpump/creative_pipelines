@@ -600,3 +600,15 @@ class TestIngestErrorPaths:
         mock_db.close.assert_called_once()
         err = capsys.readouterr().err
         assert "Source video not found" in err
+
+
+class TestTagsParsing:
+    def test_tags_parsed_from_comma_separated(self):
+        parser = build_parser()
+        args = parser.parse_args(["generate", "--brief", "test brief", "--tags", "fashion,beauty,lifestyle_outdoor"])
+        assert args.tags == "fashion,beauty,lifestyle_outdoor"
+
+    def test_tags_default_none(self):
+        parser = build_parser()
+        args = parser.parse_args(["generate", "--brief", "test brief"])
+        assert args.tags is None

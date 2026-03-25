@@ -241,6 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen_parser.add_argument("--caption-style", default="bold_white", help="Caption style preset (default: %(default)s).")
     gen_parser.add_argument("--voice-id", default="default", help="ElevenLabs voice ID (default: %(default)s).")
     gen_parser.add_argument("--output", default="output/generated_ad.mp4", help="Output path (default: %(default)s).")
+    gen_parser.add_argument("--tags", default=None, help="Comma-separated tags to filter assets (e.g. fashion,beauty).")
 
     # -- assets subcommand ---------------------------------------------------
     assets_parser = subparsers.add_parser("assets", help="Asset library management.")
@@ -473,6 +474,11 @@ def cmd_generate(args: argparse.Namespace) -> None:
         print("Error: provide either --brief or --hook/--body/--cta", file=sys.stderr)
         sys.exit(1)
 
+    # Parse tags
+    tag_list = []
+    if args.tags:
+        tag_list = [t.strip() for t in args.tags.split(",") if t.strip()]
+
     brief = CreativeBrief(
         brief_text=args.brief,
         hook_text=args.hook or "",
@@ -488,6 +494,7 @@ def cmd_generate(args: argparse.Namespace) -> None:
         voice_id=args.voice_id,
         caption_style=args.caption_style,
         output_path=Path(args.output),
+        tags=tag_list,
     )
 
     try:
