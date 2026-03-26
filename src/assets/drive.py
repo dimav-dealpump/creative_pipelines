@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import logging
+import shutil
 import time
 import uuid
 from collections.abc import Callable
@@ -141,3 +142,274 @@ class DriveConnector:
 
         self.service = build("drive", "v3", credentials=creds)
         logger.info("Google Drive authenticated successfully")
+
+    # -----------------------------------------------------------------------
+    # Internal helpers
+    # -----------------------------------------------------------------------
+
+    def _ensure_authenticated(self) -> None:
+        """Raise DriveAuthError if the service has not been initialised."""
+        if self.service is None:
+            raise DriveAuthError(
+                "Not authenticated. Call authenticate() before using the connector."
+            )
+
+    def _resolve_folder_path(self, folder_id: str) -> str:
+        """Walk the parent chain and return the full folder path string.
+
+        Starts from *folder_id* and repeatedly fetches the first parent until
+        no parents are returned, then joins the collected names in order.
+        """
+        parts: list[str] = []
+        current_id = folder_id
+        while True:
+            result = (
+                self.service.files()
+                .get(fileId=current_id, fields="id,name,parents")
+                .execute()
+            )
+            parts.append(result["name"])
+            parents = result.get("parents")
+            if not parents:
+                break
+            current_id = parents[0]
+        parts.reverse()
+        return "/".join(parts)
+
+    def _parse_drive_datetime(self, dt_str: str) -> datetime:
+        """Parse a Drive API ISO 8601 datetime string into a :class:`datetime`."""
+        # Drive returns strings like "2026-01-15T10:30:00.000Z"
+        dt_str = dt_str.rstrip("Z")
+        if "." in dt_str:
+            return datetime.strptime(dt_str, "%Y-%m-%dT%H:%M:%S.%f")
+        return datetime.strptime(dt_str, "%Y-%m-%dT%H:%M:%S")
+
+    def _file_to_video_info(
+        self, file_data: dict[str, Any], folder_path: str
+    ) -> DriveVideoInfo:
+        """Convert a Drive API file dict to a :class:`DriveVideoInfo`."""
+        folder_id = (file_data.get("parents") or [""])[0]
+        already_ingested = self.db.find_source_by_drive_id(file_data["id"]) is not None
+        return DriveVideoInfo(
+            file_id=file_data["id"],
+            name=file_data["name"],
+            mime_type=file_data["mimeType"],
+            size_bytes=int(file_data.get("size", 0)),
+            folder_id=folder_id,
+            folder_path=folder_path,
+            modified_time=self._parse_drive_datetime(file_data["modifiedTime"]),
+            already_ingested=already_ingested,
+        )
+
+    # -----------------------------------------------------------------------
+    # Public listing API
+    # -----------------------------------------------------------------------
+
+    def list_videos(
+        self, folder_id: str | None = None, recursive: bool = False
+    ) -> list[DriveVideoInfo]:
+        """List video files under *folder_id* (defaults to configured root).
+
+        Uses BFS when *recursive* is True: subfolders are added to the scan
+        queue and processed in order.
+        """
+        self._ensure_authenticated()
+        root = folder_id or self.config.google_drive_folder_id
+
+        videos: list[DriveVideoInfo] = []
+        folders_to_scan: list[tuple[str, str | None]] = [(root, None)]
+
+        while folders_to_scan:
+            current_folder_id, cached_path = folders_to_scan.pop(0)
+
+            folder_path = cached_path if cached_path is not None else self._resolve_folder_path(current_folder_id)
+
+            # Collect video files with pagination
+            page_token: str | None = None
+            while True:
+                query = (
+                    f"'{current_folder_id}' in parents "
+                    "and mimeType contains 'video/' "
+                    "and trashed = false"
+                )
+                kwargs: dict[str, Any] = dict(
+                    q=query,
+                    fields="nextPageToken,files(id,name,mimeType,size,parents,modifiedTime)",
+                    pageSize=100,
+                )
+                if page_token:
+                    kwargs["pageToken"] = page_token
+
+                response = self.service.files().list(**kwargs).execute()
+                for f in response.get("files", []):
+                    videos.append(self._file_to_video_info(f, folder_path))
+
+                page_token = response.get("nextPageToken")
+                if not page_token:
+                    break
+
+            if recursive:
+                sub_query = (
+                    f"'{current_folder_id}' in parents "
+                    "and mimeType = 'application/vnd.google-apps.folder' "
+                    "and trashed = false"
+                )
+                sub_response = (
+                    self.service.files()
+                    .list(q=sub_query, fields="files(id,name)", pageSize=100)
+                    .execute()
+                )
+                for sub in sub_response.get("files", []):
+                    sub_path = f"{folder_path}/{sub['name']}"
+                    folders_to_scan.append((sub["id"], sub_path))
+
+        return videos
+
+    def list_folders(
+        self, parent_folder_id: str | None = None
+    ) -> list[DriveFolderInfo]:
+        """List immediate subfolders of *parent_folder_id* with counts."""
+        self._ensure_authenticated()
+        root = parent_folder_id or self.config.google_drive_folder_id
+
+        parent_path = self._resolve_folder_path(root)
+
+        query = (
+            f"'{root}' in parents "
+            "and mimeType = 'application/vnd.google-apps.folder' "
+            "and trashed = false"
+        )
+        response = (
+            self.service.files()
+            .list(q=query, fields="files(id,name)", pageSize=100)
+            .execute()
+        )
+        folders = response.get("files", [])
+
+        result: list[DriveFolderInfo] = []
+        for folder in folders:
+            fid = folder["id"]
+            folder_path = f"{parent_path}/{folder['name']}"
+
+            video_resp = (
+                self.service.files()
+                .list(
+                    q=(
+                        f"'{fid}' in parents "
+                        "and mimeType contains 'video/' "
+                        "and trashed = false"
+                    ),
+                    fields="files(id)",
+                    pageSize=1000,
+                )
+                .execute()
+            )
+            video_count = len(video_resp.get("files", []))
+
+            sub_resp = (
+                self.service.files()
+                .list(
+                    q=(
+                        f"'{fid}' in parents "
+                        "and mimeType = 'application/vnd.google-apps.folder' "
+                        "and trashed = false"
+                    ),
+                    fields="files(id)",
+                    pageSize=1000,
+                )
+                .execute()
+            )
+            subfolder_count = len(sub_resp.get("files", []))
+
+            result.append(
+                DriveFolderInfo(
+                    folder_id=fid,
+                    name=folder["name"],
+                    path=folder_path,
+                    video_count=video_count,
+                    subfolder_count=subfolder_count,
+                )
+            )
+
+        return result
+
+    def get_file_info(self, file_id: str) -> DriveVideoInfo:
+        """Fetch metadata for a single Drive file by *file_id*."""
+        self._ensure_authenticated()
+        file_data = (
+            self.service.files()
+            .get(
+                fileId=file_id,
+                fields="id,name,mimeType,size,parents,modifiedTime",
+            )
+            .execute()
+        )
+        folder_id = (file_data.get("parents") or [""])[0]
+        folder_path = self._resolve_folder_path(folder_id) if folder_id else ""
+        return self._file_to_video_info(file_data, folder_path)
+
+    # -----------------------------------------------------------------------
+    # Download
+    # -----------------------------------------------------------------------
+
+    def download_to_temp(
+        self,
+        file_id: str,
+        filename: str,
+        progress_callback: Callable[[float], None] | None = None,
+    ) -> Path:
+        """Download *file_id* to a unique temp directory and return the path.
+
+        Raises :class:`DriveDownloadError` if the file exceeds
+        ``config.google_drive_max_file_size_gb`` or if the download fails.
+        The temp directory is cleaned up on error.
+        """
+        self._ensure_authenticated()
+
+        # Size guard — fetch metadata first
+        meta = (
+            self.service.files()
+            .get(fileId=file_id, fields="size,name")
+            .execute()
+        )
+        size_bytes = int(meta.get("size", 0))
+        max_bytes = self.config.google_drive_max_file_size_gb * 1024 ** 3
+        if size_bytes > max_bytes:
+            size_gb = size_bytes / 1024 ** 3
+            raise DriveDownloadError(
+                f"File '{filename}' is {size_gb:.2f} GB which exceeds the "
+                f"{self.config.google_drive_max_file_size_gb} GB limit."
+            )
+
+        temp_dir = Path(self.config.google_drive_temp_dir) / str(uuid.uuid4())
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        dest = temp_dir / filename
+
+        try:
+            request = self.service.files().get_media(fileId=file_id)
+            chunk_size = 50 * 1024 * 1024  # 50 MB
+            start = time.monotonic()
+            with dest.open("wb") as fh:
+                downloader = MediaIoBaseDownload(fh, request, chunksize=chunk_size)
+                done = False
+                while not done:
+                    status, done = downloader.next_chunk()
+                    if progress_callback is not None and status is not None:
+                        progress_callback(status.progress())
+        except Exception as exc:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            raise DriveDownloadError(
+                f"Failed to download '{filename}': {exc}"
+            ) from exc
+
+        elapsed = time.monotonic() - start
+        size_mb = size_bytes / 1024 ** 2
+        speed_mbps = size_mb / elapsed if elapsed > 0 else 0
+        logger.info(
+            "Downloaded '%s' (%.1f MB) in %.1f s (%.1f MB/s)",
+            filename,
+            size_mb,
+            elapsed,
+            speed_mbps,
+        )
+        return dest
