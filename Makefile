@@ -34,3 +34,13 @@ docker-up:
 
 docker-down:
 	docker compose down
+
+# Google Drive
+drive-auth:
+	poetry run python -m src drive auth
+
+drive-ls:
+	poetry run python -m src drive ls --recursive
+
+drive-ingest:
+	poetry run python -m src drive ingest-folder --recursive

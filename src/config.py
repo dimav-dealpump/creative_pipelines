@@ -12,6 +12,11 @@ class Settings(BaseSettings):
     llm_model: str = ""  # empty = use provider default
     database_url: str = "postgresql://localhost:5432/creative_pipeline"
     assets_dir: str = "./assets"
+    google_drive_credentials_path: str = "credentials.json"
+    google_drive_token_path: str = "token.json"
+    google_drive_folder_id: str = ""
+    google_drive_temp_dir: str = "/tmp/creative-pipeline"
+    google_drive_max_file_size_gb: float = 10.0
 
 
 settings = Settings()
