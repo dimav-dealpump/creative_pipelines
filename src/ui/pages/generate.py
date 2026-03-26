@@ -252,6 +252,31 @@ def _render_step3() -> None:
     else:
         st.error(f"Style Coherence: {score:.2f} (inconsistent)")
 
+    # Detect asset reuse across segments
+    _asset_segments: dict[str, list[str]] = {}
+    for sa in selection.segment_assets:
+        for asset in sa.assets:
+            aid = str(asset.id) if asset.id else asset.filename
+            _asset_segments.setdefault(aid, []).append(sa.segment.segment_type.upper())
+    reused = {k: v for k, v in _asset_segments.items() if len(v) > 1}
+    if reused:
+        reuse_msgs = []
+        for aid, segs in reused.items():
+            # Find the filename for this asset
+            fname = aid[:12]
+            for sa in selection.segment_assets:
+                for a in sa.assets:
+                    if (str(a.id) if a.id else a.filename) == aid:
+                        fname = a.filename
+                        break
+            reuse_msgs.append(f"**{fname}** appears in {', '.join(segs)}")
+        st.warning(
+            f"**{len(reused)} clip(s) reused across segments** — "
+            "this may make the video feel repetitive. "
+            "Try increasing style consistency or adding tags to get more variety.\n\n"
+            + "\n".join(f"- {m}" for m in reuse_msgs)
+        )
+
     # Per-segment assets
     for sa in selection.segment_assets:
         seg = sa.segment
@@ -421,16 +446,18 @@ def render_generate_page() -> None:
     """Main entry point for the Generate Ad page."""
     step = st.session_state.get("wizard_step", 1)
 
-    # Progress indicator
-    steps = ["Brief Input", "Review Segments", "Review Assets", "Results"]
-    cols = st.columns(len(steps))
-    for i, (col, label) in enumerate(zip(cols, steps), 1):
+    # Clickable step navigation — completed steps are buttons, current is bold
+    step_labels = ["Brief Input", "Review Segments", "Review Assets", "Results"]
+    cols = st.columns(len(step_labels))
+    for i, (col, label) in enumerate(zip(cols, step_labels), 1):
         if i < step:
-            col.markdown(f"~~{i}. {label}~~")
+            if col.button(f"{i}. {label}", key=f"nav_step_{i}"):
+                reset_to_step(st.session_state, i)
+                st.rerun()
         elif i == step:
             col.markdown(f"**{i}. {label}** ←")
         else:
-            col.markdown(f"{i}. {label}")
+            col.markdown(f":gray[{i}. {label}]")
 
     st.markdown("---")
 
