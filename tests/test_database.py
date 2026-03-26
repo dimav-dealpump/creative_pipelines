@@ -700,3 +700,76 @@ def test_search_by_text(db):
     mock_service.embed_text.assert_called_once_with("test query")
     assert len(results) >= 1
     assert results[0].file_path == "/clips/text_search.mp4"
+
+
+# ---------------------------------------------------------------------------
+# Drive columns
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+class TestDriveColumns:
+    """Tests for Google Drive columns on source_videos."""
+
+    def test_insert_source_video_with_drive_fields(self, db):
+        record = SourceVideoRecord(
+            file_path="drive://abc123",
+            filename="test_video.mp4",
+            drive_file_id="abc123",
+            drive_folder_id="folder456",
+            drive_folder_path="Assets/Raw",
+            drive_filename="test_video.mp4",
+            drive_size_bytes=1_000_000,
+        )
+        vid = db.insert_source_video(record)
+        fetched = db.get_source_video(vid)
+        assert fetched is not None
+        assert fetched.drive_file_id == "abc123"
+        assert fetched.drive_folder_id == "folder456"
+        assert fetched.drive_folder_path == "Assets/Raw"
+        assert fetched.drive_filename == "test_video.mp4"
+        assert fetched.drive_size_bytes == 1_000_000
+
+    def test_get_source_by_drive_id(self, db):
+        record = SourceVideoRecord(
+            file_path="drive://def789",
+            filename="drive_video.mp4",
+            drive_file_id="def789",
+        )
+        vid = db.insert_source_video(record)
+        found = db.get_source_by_drive_id("def789")
+        assert found is not None
+        assert found.id == vid
+        assert db.get_source_by_drive_id("nonexistent") is None
+
+    def test_list_source_videos_by_folder(self, db):
+        r1 = SourceVideoRecord(
+            file_path="drive://f1", filename="v1.mp4",
+            drive_file_id="f1", drive_folder_id="folderA",
+        )
+        r2 = SourceVideoRecord(
+            file_path="drive://f2", filename="v2.mp4",
+            drive_file_id="f2", drive_folder_id="folderA",
+        )
+        r3 = SourceVideoRecord(
+            file_path="drive://f3", filename="v3.mp4",
+            drive_file_id="f3", drive_folder_id="folderB",
+        )
+        db.insert_source_video(r1)
+        db.insert_source_video(r2)
+        db.insert_source_video(r3)
+        folder_a = db.list_source_videos_by_folder("folderA")
+        assert len(folder_a) == 2
+        assert {v.drive_file_id for v in folder_a} == {"f1", "f2"}
+        folder_b = db.list_source_videos_by_folder("folderB")
+        assert len(folder_b) == 1
+
+    def test_local_source_has_null_drive_fields(self, db):
+        record = SourceVideoRecord(
+            file_path="/tmp/local_video.mp4",
+            filename="local_video.mp4",
+        )
+        vid = db.insert_source_video(record)
+        fetched = db.get_source_video(vid)
+        assert fetched.drive_file_id is None
+        assert fetched.drive_folder_id is None

@@ -47,6 +47,13 @@ class SourceVideoRecord:
     scene_threshold: float = 27.0
     ingested_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Drive fields (NULL for local ingestion)
+    drive_file_id: str | None = None
+    drive_folder_id: str | None = None
+    drive_folder_path: str | None = None
+    drive_filename: str | None = None
+    drive_modified_at: datetime | None = None
+    drive_size_bytes: int | None = None
 
 
 @dataclass
@@ -86,7 +93,9 @@ class AssetDatabase:
 
     _SOURCE_VIDEO_COLS = (
         "id, file_path, filename, duration_seconds, resolution_w, resolution_h, "
-        "fps, file_size_bytes, scene_count, scene_threshold, ingested_at, metadata"
+        "fps, file_size_bytes, scene_count, scene_threshold, ingested_at, metadata, "
+        "drive_file_id, drive_folder_id, drive_folder_path, drive_filename, "
+        "drive_modified_at, drive_size_bytes"
     )
 
     _ASSET_COLS = (
@@ -140,7 +149,13 @@ class AssetDatabase:
                     scene_count INT DEFAULT 0,
                     scene_threshold FLOAT DEFAULT 27.0,
                     ingested_at TIMESTAMPTZ DEFAULT NOW(),
-                    metadata JSONB DEFAULT '{}'
+                    metadata JSONB DEFAULT '{}',
+                    drive_file_id TEXT UNIQUE,
+                    drive_folder_id TEXT,
+                    drive_folder_path TEXT,
+                    drive_filename TEXT,
+                    drive_modified_at TIMESTAMPTZ,
+                    drive_size_bytes BIGINT
                 );
             """)
             cur.execute("""
@@ -192,6 +207,30 @@ class AssetDatabase:
                 CREATE INDEX IF NOT EXISTS idx_file_hash
                 ON source_videos ((metadata->>'file_hash'));
             """)
+            # Additive migration: add Drive columns if they don't exist
+            _drive_columns = [
+                ("drive_file_id", "TEXT UNIQUE"),
+                ("drive_folder_id", "TEXT"),
+                ("drive_folder_path", "TEXT"),
+                ("drive_filename", "TEXT"),
+                ("drive_modified_at", "TIMESTAMPTZ"),
+                ("drive_size_bytes", "BIGINT"),
+            ]
+            for col_name, col_type in _drive_columns:
+                cur.execute(
+                    "SELECT 1 FROM information_schema.columns "
+                    "WHERE table_name = 'source_videos' AND column_name = %s;",
+                    (col_name,),
+                )
+                if not cur.fetchone():
+                    cur.execute(
+                        f"ALTER TABLE source_videos ADD COLUMN {col_name} {col_type};"
+                    )
+                    logger.info("Added column source_videos.%s", col_name)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_drive_file_id
+                ON source_videos (drive_file_id);
+            """)
         logger.info("Database migration complete")
 
     # -----------------------------------------------------------------------
@@ -213,6 +252,12 @@ class AssetDatabase:
             scene_threshold=row[9],
             ingested_at=row[10],
             metadata=row[11] or {},
+            drive_file_id=row[12],
+            drive_folder_id=row[13],
+            drive_folder_path=row[14],
+            drive_filename=row[15],
+            drive_modified_at=row[16],
+            drive_size_bytes=row[17],
         )
 
     @staticmethod
@@ -253,8 +298,10 @@ class AssetDatabase:
                 """
                 INSERT INTO source_videos
                     (file_path, filename, duration_seconds, resolution_w, resolution_h,
-                     fps, file_size_bytes, scene_count, scene_threshold, metadata)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                     fps, file_size_bytes, scene_count, scene_threshold, metadata,
+                     drive_file_id, drive_folder_id, drive_folder_path, drive_filename,
+                     drive_modified_at, drive_size_bytes)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id;
                 """,
                 (
@@ -268,6 +315,12 @@ class AssetDatabase:
                     record.scene_count,
                     record.scene_threshold,
                     json.dumps(record.metadata),
+                    record.drive_file_id,
+                    record.drive_folder_id,
+                    record.drive_folder_path,
+                    record.drive_filename,
+                    record.drive_modified_at,
+                    record.drive_size_bytes,
                 ),
             )
             row = cur.fetchone()
@@ -329,6 +382,29 @@ class AssetDatabase:
             cur.execute(
                 f"SELECT {self._SOURCE_VIDEO_COLS} FROM source_videos "
                 "ORDER BY ingested_at DESC;"
+            )
+            return [self._row_to_source_video(row) for row in cur.fetchall()]
+
+    def get_source_by_drive_id(self, drive_file_id: str) -> SourceVideoRecord | None:
+        """Find a source video by Google Drive file ID. Returns None if not found."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._SOURCE_VIDEO_COLS} FROM source_videos "
+                "WHERE drive_file_id = %s;",
+                (drive_file_id,),
+            )
+            row = cur.fetchone()
+            return self._row_to_source_video(row) if row else None
+
+    def list_source_videos_by_folder(self, drive_folder_id: str) -> list[SourceVideoRecord]:
+        """Return all source videos from a specific Google Drive folder."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._SOURCE_VIDEO_COLS} FROM source_videos "
+                "WHERE drive_folder_id = %s ORDER BY ingested_at DESC;",
+                (drive_folder_id,),
             )
             return [self._row_to_source_video(row) for row in cur.fetchall()]
 
