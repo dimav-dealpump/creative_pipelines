@@ -23,6 +23,73 @@ def _parse_tags() -> list[str]:
     return [t.strip() for t in raw.split(",") if t.strip()]
 
 
+# ---------------------------------------------------------------------------
+# Form persistence — Streamlit removes widget keys when widgets aren't
+# rendered, so we save/restore form values in _form (step 1) and
+# _form_segments (step 2) dicts that persist across step navigation.
+# ---------------------------------------------------------------------------
+
+def _save_step1_form() -> None:
+    """Persist step 1 widget values."""
+    st.session_state["_form"] = {
+        "brief_mode": st.session_state.get("brief_mode", "Structured"),
+        "hook_text": st.session_state.get("hook_text", ""),
+        "body_text": st.session_state.get("body_text", ""),
+        "cta_text": st.session_state.get("cta_text", ""),
+        "brief_freeform": st.session_state.get("brief_freeform", ""),
+        "creative_direction": st.session_state.get("creative_direction", ""),
+    }
+
+
+def _save_step2_form() -> None:
+    """Persist step 2 widget values (segment edits)."""
+    segments = st.session_state.get("processed_brief")
+    if not segments:
+        return
+    saved = []
+    for i in range(len(segments.segments)):
+        saved.append({
+            "text": st.session_state.get(f"seg_text_{i}", ""),
+            "queries": st.session_state.get(f"seg_queries_{i}", ""),
+            "duration": st.session_state.get(f"seg_duration_{i}", 5.0),
+            "style_hint": st.session_state.get(f"seg_style_{i}", ""),
+        })
+    st.session_state["_form_segments"] = saved
+
+
+def _form_val(key: str, default: str = "") -> str:
+    """Get a saved step 1 form value."""
+    return st.session_state.get("_form", {}).get(key, default)
+
+
+def _seg_form_val(idx: int, key: str, fallback):
+    """Get a saved step 2 segment form value."""
+    segs = st.session_state.get("_form_segments", [])
+    if idx < len(segs):
+        return segs[idx].get(key, fallback)
+    return fallback
+
+
+def _navigate_to(step: int) -> None:
+    """Navigate to a step — read-only browsing, no state clearing.
+
+    Saves current form values before switching so they survive
+    Streamlit's widget key cleanup.
+    """
+    current = st.session_state.get("wizard_step", 1)
+    # Save form values from the step we're leaving
+    if current == 1:
+        _save_step1_form()
+    elif current == 2:
+        _save_step2_form()
+    st.session_state["wizard_step"] = step
+    st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Brief builder
+# ---------------------------------------------------------------------------
+
 def _build_brief() -> CreativeBrief:
     """Build CreativeBrief from current session state / sidebar values."""
     voice_name = st.session_state.get("voice_name", "Test Voice")
@@ -62,26 +129,11 @@ def _build_brief() -> CreativeBrief:
     return CreativeBrief(**kwargs)
 
 
-def _save_form_values() -> None:
-    """Persist form widget values so they survive Streamlit's key cleanup."""
-    st.session_state["_form"] = {
-        "brief_mode": st.session_state.get("brief_mode", "Structured"),
-        "hook_text": st.session_state.get("hook_text", ""),
-        "body_text": st.session_state.get("body_text", ""),
-        "cta_text": st.session_state.get("cta_text", ""),
-        "brief_freeform": st.session_state.get("brief_freeform", ""),
-        "creative_direction": st.session_state.get("creative_direction", ""),
-    }
-
-
-def _form_val(key: str, default: str = "") -> str:
-    """Get a saved form value (survives widget key cleanup on step changes)."""
-    form = st.session_state.get("_form", {})
-    return form.get(key, default)
-
+# ---------------------------------------------------------------------------
+# Step 1: Brief Input
+# ---------------------------------------------------------------------------
 
 def _render_step1() -> None:
-    """Step 1: Brief Input."""
     st.header("Step 1: Creative Brief")
 
     modes = ["Structured", "Free-form"]
@@ -131,12 +183,17 @@ def _render_step1() -> None:
 
         try:
             st.session_state["running"] = True
-            _save_form_values()
+            _save_step1_form()
             brief = _build_brief()
             with st.spinner("Processing brief..."):
                 processed = runner.process_brief(brief)
             st.session_state["creative_brief"] = brief
             st.session_state["processed_brief"] = processed
+            # Clear downstream results since brief changed
+            st.session_state["selection_result"] = None
+            st.session_state["render_result"] = None
+            st.session_state["download_video_bytes"] = None
+            st.session_state["_form_segments"] = None
             st.session_state["wizard_step"] = 2
             st.rerun()
         except Exception as e:
@@ -145,11 +202,17 @@ def _render_step1() -> None:
             st.session_state["running"] = False
 
 
-def _render_step2() -> None:
-    """Step 2: Review & Edit Segments."""
-    st.header("Step 2: Review & Edit Segments")
+# ---------------------------------------------------------------------------
+# Step 2: Review & Edit Segments
+# ---------------------------------------------------------------------------
 
-    processed = st.session_state["processed_brief"]
+def _render_step2() -> None:
+    processed = st.session_state.get("processed_brief")
+    if not processed:
+        st.warning("No processed brief. Go back to Step 1 and process a brief first.")
+        return
+
+    st.header("Step 2: Review & Edit Segments")
     segments = processed.segments
 
     edited = []
@@ -157,21 +220,22 @@ def _render_step2() -> None:
         with st.expander(
             f"{seg.segment_type.upper()} — {seg.target_duration:.1f}s", expanded=True,
         ):
+            # Use saved form values if available, otherwise fall back to segment data
             text = st.text_area(
                 "Voiceover text",
-                value=seg.segment_text,
+                value=_seg_form_val(i, "text", seg.segment_text),
                 key=f"seg_text_{i}",
                 height=80,
             )
             queries = st.text_area(
                 "Visual search queries (one per line)",
-                value="\n".join(seg.visual_search_queries),
+                value=_seg_form_val(i, "queries", "\n".join(seg.visual_search_queries)),
                 key=f"seg_queries_{i}",
                 height=80,
             )
             duration = st.number_input(
                 "Target duration (s)",
-                value=seg.target_duration,
+                value=_seg_form_val(i, "duration", seg.target_duration),
                 min_value=1.0,
                 max_value=30.0,
                 step=0.5,
@@ -179,7 +243,7 @@ def _render_step2() -> None:
             )
             style_hint = st.text_input(
                 "Visual style hint",
-                value=seg.visual_style_hint,
+                value=_seg_form_val(i, "style_hint", seg.visual_style_hint),
                 key=f"seg_style_{i}",
             )
             edited.append({
@@ -198,8 +262,7 @@ def _render_step2() -> None:
     col1, col2 = st.columns(2)
     with col1:
         if st.button("Back to Brief"):
-            reset_to_step(st.session_state, 1)
-            st.rerun()
+            _navigate_to(1)
     with col2:
         if st.button(
             "Select Assets", disabled=st.session_state.get("running", False),
@@ -228,6 +291,8 @@ def _render_step2() -> None:
 
             try:
                 st.session_state["running"] = True
+                _save_step2_form()
+
                 updated_segments = []
                 for e in edited:
                     query_list = [
@@ -250,7 +315,6 @@ def _render_step2() -> None:
                 )
 
                 with st.spinner("Selecting assets..."):
-                    runner = _get_runner()
                     selection = runner.select_assets(updated_segments, style_config)
 
                 st.session_state["edited_segments"] = edited
@@ -258,6 +322,9 @@ def _render_step2() -> None:
                 # Update processed brief with edited segments
                 processed.segments[:] = updated_segments
                 processed.full_script = " ".join(e["text"] for e in edited)
+                # Clear render since assets changed
+                st.session_state["render_result"] = None
+                st.session_state["download_video_bytes"] = None
                 st.session_state["wizard_step"] = 3
                 st.rerun()
             except Exception as e:
@@ -266,11 +333,17 @@ def _render_step2() -> None:
                 st.session_state["running"] = False
 
 
-def _render_step3() -> None:
-    """Step 3: Review Assets & Render."""
-    st.header("Step 3: Review Selected Assets")
+# ---------------------------------------------------------------------------
+# Step 3: Review Assets & Render
+# ---------------------------------------------------------------------------
 
-    selection = st.session_state["selection_result"]
+def _render_step3() -> None:
+    selection = st.session_state.get("selection_result")
+    if not selection:
+        st.warning("No assets selected. Go back to Step 2 and select assets first.")
+        return
+
+    st.header("Step 3: Review Selected Assets")
 
     # Style coherence
     score = selection.style_coherence_score
@@ -291,7 +364,6 @@ def _render_step3() -> None:
     if reused:
         reuse_msgs = []
         for aid, segs in reused.items():
-            # Find the filename for this asset
             fname = aid[:12]
             for sa in selection.segment_assets:
                 for a in sa.assets:
@@ -343,11 +415,9 @@ def _render_step3() -> None:
     with col_a:
         new_consistency = st.slider(
             "Style Consistency",
-            0.0,
-            1.0,
+            0.0, 1.0,
             value=st.session_state.get("style_consistency", 0.4),
-            step=0.05,
-            key="reselect_consistency",
+            step=0.05, key="reselect_consistency",
         )
     with col_b:
         new_tags = st.text_input(
@@ -359,8 +429,7 @@ def _render_step3() -> None:
     col1, col2, col3 = st.columns(3)
     with col1:
         if st.button("Back to Segments"):
-            reset_to_step(st.session_state, 2)
-            st.rerun()
+            _navigate_to(2)
     with col2:
         if st.button(
             "Re-select Assets", disabled=st.session_state.get("running", False),
@@ -384,6 +453,8 @@ def _render_step3() -> None:
                         processed.segments, style_config,
                     )
                 st.session_state["selection_result"] = selection
+                st.session_state["render_result"] = None
+                st.session_state["download_video_bytes"] = None
                 st.rerun()
             except Exception as e:
                 st.error(f"Re-selection failed: {e}")
@@ -410,6 +481,7 @@ def _render_step3() -> None:
                     status.update(label="Render complete!", state="complete")
 
                 st.session_state["render_result"] = result
+                st.session_state["download_video_bytes"] = None
                 st.session_state["wizard_step"] = 4
                 st.rerun()
             except Exception as e:
@@ -418,11 +490,18 @@ def _render_step3() -> None:
                 st.session_state["running"] = False
 
 
+# ---------------------------------------------------------------------------
+# Step 4: Results
+# ---------------------------------------------------------------------------
+
 def _render_step4() -> None:
-    """Step 4: Results."""
+    result = st.session_state.get("render_result")
+    if not result:
+        st.warning("No render result. Go back to Step 3 and render first.")
+        return
+
     st.header("Step 4: Results")
 
-    result = st.session_state["render_result"]
     selection = st.session_state["selection_result"]
 
     # Video player
@@ -468,8 +547,14 @@ def _render_step4() -> None:
     with col3:
         if st.button("Start New"):
             reset_to_step(st.session_state, 1)
+            st.session_state["_form"] = None
+            st.session_state["_form_segments"] = None
             st.rerun()
 
+
+# ---------------------------------------------------------------------------
+# Page entry point
+# ---------------------------------------------------------------------------
 
 def render_generate_page() -> None:
     """Main entry point for the Generate Ad page."""
@@ -481,8 +566,7 @@ def render_generate_page() -> None:
     for i, (col, label) in enumerate(zip(cols, step_labels), 1):
         if i < step:
             if col.button(f"{i}. {label}", key=f"nav_step_{i}"):
-                reset_to_step(st.session_state, i)
-                st.rerun()
+                _navigate_to(i)
         elif i == step:
             col.markdown(f"**{i}. {label}** ←")
         else:
