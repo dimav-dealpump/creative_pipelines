@@ -1,0 +1,435 @@
+"""Generate Ad page — 4-step wizard with human checkpoints."""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import streamlit as st
+
+from src.pipeline.brief_processor import CreativeBrief, ScriptSegment, StyleConfig
+from src.ui.pipeline_runner import PipelineRunner, VOICE_OPTIONS
+from src.ui.state import reset_to_step
+
+logger = logging.getLogger(__name__)
+
+
+def _get_runner() -> PipelineRunner:
+    return st.session_state["pipeline_runner"]
+
+
+def _parse_tags() -> list[str]:
+    raw = st.session_state.get("tags_input", "")
+    return [t.strip() for t in raw.split(",") if t.strip()]
+
+
+def _build_brief() -> CreativeBrief:
+    """Build CreativeBrief from current session state / sidebar values."""
+    voice_name = st.session_state.get("voice_name", "Test Voice")
+    voice_id = VOICE_OPTIONS.get(voice_name, "8PPRuSWFeWFHOif8A4dJ")
+
+    transition = st.session_state.get("transition", "None")
+    if transition == "None":
+        transition = None
+
+    ref_path = st.session_state.get("reference_path", "")
+    reference_path = Path(ref_path) if ref_path else None
+
+    tags = _parse_tags()
+
+    kwargs = dict(
+        platform=st.session_state.get("platform", "meta"),
+        duration_target=st.session_state.get("duration_target", 30),
+        style_consistency=st.session_state.get("style_consistency", 0.4),
+        style_anchor_mode=st.session_state.get("anchor_mode", "first_clip"),
+        style_reference_path=reference_path,
+        transition=transition,
+        transition_duration=st.session_state.get("transition_duration", 0.5),
+        voice_id=voice_id,
+        caption_style=st.session_state.get("caption_style", "bold_white"),
+        tags=tags,
+    )
+
+    if st.session_state.get("brief_mode") == "Free-form":
+        kwargs["brief_text"] = st.session_state.get("brief_freeform", "")
+        kwargs["creative_direction"] = st.session_state.get("creative_direction", "")
+    else:
+        kwargs["hook_text"] = st.session_state.get("hook_text", "")
+        kwargs["body_text"] = st.session_state.get("body_text", "")
+        kwargs["cta_text"] = st.session_state.get("cta_text", "")
+        kwargs["creative_direction"] = st.session_state.get("creative_direction", "")
+
+    return CreativeBrief(**kwargs)
+
+
+def _render_step1() -> None:
+    """Step 1: Brief Input."""
+    st.header("Step 1: Creative Brief")
+
+    st.radio("Input mode", ["Structured", "Free-form"], key="brief_mode", horizontal=True)
+
+    if st.session_state.get("brief_mode") == "Free-form":
+        st.text_area(
+            "Brief text",
+            placeholder="Describe your ad concept in a few sentences...",
+            key="brief_freeform",
+            height=150,
+        )
+    else:
+        st.text_input("Hook", placeholder="Grab attention in 3 seconds", key="hook_text")
+        st.text_area(
+            "Body",
+            placeholder="Main message, benefits, proof points",
+            key="body_text",
+            height=100,
+        )
+        st.text_input("CTA", placeholder="Shop now / Learn more / Download", key="cta_text")
+
+    st.text_area(
+        "Creative Direction",
+        placeholder="e.g. Warm tones, fast cuts, lifestyle feel",
+        key="creative_direction",
+        height=80,
+    )
+
+    if st.button("Process Brief", disabled=st.session_state.get("running", False)):
+        runner = _get_runner()
+
+        if runner.asset_count() == 0:
+            st.warning(
+                "No assets in database. Go to Asset Library to ingest videos first."
+            )
+            return
+
+        try:
+            st.session_state["running"] = True
+            brief = _build_brief()
+            with st.spinner("Processing brief..."):
+                processed = runner.process_brief(brief)
+            st.session_state["creative_brief"] = brief
+            st.session_state["processed_brief"] = processed
+            st.session_state["wizard_step"] = 2
+            st.rerun()
+        except Exception as e:
+            st.error(f"Brief processing failed: {e}")
+        finally:
+            st.session_state["running"] = False
+
+
+def _render_step2() -> None:
+    """Step 2: Review & Edit Segments."""
+    st.header("Step 2: Review & Edit Segments")
+
+    processed = st.session_state["processed_brief"]
+    segments = processed.segments
+
+    edited = []
+    for i, seg in enumerate(segments):
+        with st.expander(
+            f"{seg.segment_type.upper()} — {seg.target_duration:.1f}s", expanded=True,
+        ):
+            text = st.text_area(
+                "Voiceover text",
+                value=seg.segment_text,
+                key=f"seg_text_{i}",
+                height=80,
+            )
+            queries = st.text_area(
+                "Visual search queries (one per line)",
+                value="\n".join(seg.visual_search_queries),
+                key=f"seg_queries_{i}",
+                height=80,
+            )
+            duration = st.number_input(
+                "Target duration (s)",
+                value=seg.target_duration,
+                min_value=1.0,
+                max_value=30.0,
+                step=0.5,
+                key=f"seg_duration_{i}",
+            )
+            style_hint = st.text_input(
+                "Visual style hint",
+                value=seg.visual_style_hint,
+                key=f"seg_style_{i}",
+            )
+            edited.append({
+                "text": text,
+                "queries": queries,
+                "duration": duration,
+                "style_hint": style_hint,
+                "type": seg.segment_type,
+            })
+
+    # Full script preview
+    full_script = " ".join(e["text"] for e in edited)
+    st.subheader("Full Script Preview")
+    st.text(full_script)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button("Back to Brief"):
+            reset_to_step(st.session_state, 1)
+            st.rerun()
+    with col2:
+        if st.button(
+            "Select Assets", disabled=st.session_state.get("running", False),
+        ):
+            # Validate
+            for i, e in enumerate(edited):
+                query_list = [
+                    q.strip() for q in e["queries"].split("\n") if q.strip()
+                ]
+                if not e["text"].strip():
+                    st.error(f"Segment {i + 1} has empty voiceover text.")
+                    return
+                if not query_list:
+                    st.error(f"Segment {i + 1} has no search queries.")
+                    return
+                if e["duration"] <= 0:
+                    st.error(f"Segment {i + 1} has invalid duration.")
+                    return
+
+            try:
+                st.session_state["running"] = True
+                updated_segments = []
+                for e in edited:
+                    query_list = [
+                        q.strip() for q in e["queries"].split("\n") if q.strip()
+                    ]
+                    updated_segments.append(ScriptSegment(
+                        segment_text=e["text"],
+                        segment_type=e["type"],
+                        target_duration=e["duration"],
+                        visual_search_queries=query_list,
+                        visual_style_hint=e["style_hint"],
+                    ))
+
+                brief = st.session_state["creative_brief"]
+                style_config = StyleConfig(
+                    consistency=brief.style_consistency,
+                    anchor_mode=brief.style_anchor_mode,
+                    reference_path=brief.style_reference_path,
+                    tags=brief.tags,
+                )
+
+                with st.spinner("Selecting assets..."):
+                    runner = _get_runner()
+                    selection = runner.select_assets(updated_segments, style_config)
+
+                st.session_state["edited_segments"] = edited
+                st.session_state["selection_result"] = selection
+                # Update processed brief with edited segments
+                processed.segments[:] = updated_segments
+                processed.full_script = " ".join(e["text"] for e in edited)
+                st.session_state["wizard_step"] = 3
+                st.rerun()
+            except Exception as e:
+                st.error(f"Asset selection failed: {e}")
+            finally:
+                st.session_state["running"] = False
+
+
+def _render_step3() -> None:
+    """Step 3: Review Assets & Render."""
+    st.header("Step 3: Review Selected Assets")
+
+    selection = st.session_state["selection_result"]
+
+    # Style coherence
+    score = selection.style_coherence_score
+    if score > 0.7:
+        st.success(f"Style Coherence: {score:.2f} (good)")
+    elif score > 0.5:
+        st.warning(f"Style Coherence: {score:.2f} (mixed)")
+    else:
+        st.error(f"Style Coherence: {score:.2f} (inconsistent)")
+
+    # Per-segment assets
+    for sa in selection.segment_assets:
+        seg = sa.segment
+        with st.expander(
+            f"{seg.segment_type.upper()} — {sa.total_duration:.1f}s / "
+            f"{seg.target_duration:.1f}s target — {len(sa.assets)} clips",
+            expanded=True,
+        ):
+            rows = []
+            for j, asset in enumerate(sa.assets):
+                cs = (
+                    sa.per_asset_content_scores[j]
+                    if j < len(sa.per_asset_content_scores) else 0.0
+                )
+                ss = (
+                    sa.per_asset_style_scores[j]
+                    if j < len(sa.per_asset_style_scores) else 0.0
+                )
+                source_name = (
+                    str(asset.source_video_id)[:8] if asset.source_video_id else ""
+                )
+                rows.append({
+                    "Filename": asset.filename,
+                    "Duration": f"{asset.duration_seconds or 0:.1f}s",
+                    "Content Score": f"{cs:.2f}",
+                    "Style Score": f"{ss:.2f}",
+                    "Source": source_name,
+                })
+            if rows:
+                st.table(rows)
+
+    # Re-selection controls
+    st.subheader("Adjust & Re-select")
+    col_a, col_b = st.columns(2)
+    with col_a:
+        new_consistency = st.slider(
+            "Style Consistency",
+            0.0,
+            1.0,
+            value=st.session_state.get("style_consistency", 0.4),
+            step=0.05,
+            key="reselect_consistency",
+        )
+    with col_b:
+        new_tags = st.text_input(
+            "Tags",
+            value=st.session_state.get("tags_input", ""),
+            key="reselect_tags",
+        )
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        if st.button("Back to Segments"):
+            reset_to_step(st.session_state, 2)
+            st.rerun()
+    with col2:
+        if st.button(
+            "Re-select Assets", disabled=st.session_state.get("running", False),
+        ):
+            try:
+                st.session_state["running"] = True
+                brief = st.session_state["creative_brief"]
+                processed = st.session_state["processed_brief"]
+
+                parsed_tags = [t.strip() for t in new_tags.split(",") if t.strip()]
+                style_config = StyleConfig(
+                    consistency=new_consistency,
+                    anchor_mode=brief.style_anchor_mode,
+                    reference_path=brief.style_reference_path,
+                    tags=parsed_tags,
+                )
+
+                with st.spinner("Re-selecting assets..."):
+                    runner = _get_runner()
+                    selection = runner.select_assets(
+                        processed.segments, style_config,
+                    )
+                st.session_state["selection_result"] = selection
+                st.rerun()
+            except Exception as e:
+                st.error(f"Re-selection failed: {e}")
+            finally:
+                st.session_state["running"] = False
+    with col3:
+        if st.button(
+            "Render Video",
+            disabled=st.session_state.get("running", False),
+            type="primary",
+        ):
+            try:
+                st.session_state["running"] = True
+                runner = _get_runner()
+                processed = st.session_state["processed_brief"]
+                brief = st.session_state["creative_brief"]
+
+                with st.status("Rendering...", expanded=True) as status:
+                    st.write("Composing video...")
+                    st.write("Generating voiceover...")
+                    st.write("Creating captions...")
+                    st.write("Mixing audio...")
+                    result = runner.prepare_and_render(processed, selection, brief)
+                    status.update(label="Render complete!", state="complete")
+
+                st.session_state["render_result"] = result
+                st.session_state["wizard_step"] = 4
+                st.rerun()
+            except Exception as e:
+                st.error(f"Rendering failed: {e}")
+            finally:
+                st.session_state["running"] = False
+
+
+def _render_step4() -> None:
+    """Step 4: Results."""
+    st.header("Step 4: Results")
+
+    result = st.session_state["render_result"]
+    selection = st.session_state["selection_result"]
+
+    # Video player
+    if result.output_path.exists():
+        st.video(str(result.output_path))
+    else:
+        st.error(f"Output file not found: {result.output_path}")
+
+    # Segment breakdown
+    st.subheader("Segment Breakdown")
+    breakdown_rows = []
+    for sa in selection.segment_assets:
+        breakdown_rows.append({
+            "Type": sa.segment.segment_type.upper(),
+            "Duration": f"{sa.total_duration:.1f}s",
+            "Clips": len(sa.assets),
+            "Avg Content": f"{sa.avg_content_score:.2f}",
+            "Avg Style": f"{sa.avg_style_score:.2f}",
+        })
+    st.table(breakdown_rows)
+
+    # Download
+    if result.output_path.exists():
+        with open(result.output_path, "rb") as f:
+            st.download_button(
+                "Download Video",
+                data=f.read(),
+                file_name=result.output_path.name,
+                mime="video/mp4",
+            )
+
+    # Approve / Reject
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        if st.button("Approve"):
+            logger.info("Ad APPROVED: %s", result.output_path)
+            st.success("Ad approved!")
+    with col2:
+        if st.button("Reject"):
+            logger.info("Ad REJECTED: %s", result.output_path)
+            st.warning("Ad rejected.")
+    with col3:
+        if st.button("Start New"):
+            reset_to_step(st.session_state, 1)
+            st.rerun()
+
+
+def render_generate_page() -> None:
+    """Main entry point for the Generate Ad page."""
+    step = st.session_state.get("wizard_step", 1)
+
+    # Progress indicator
+    steps = ["Brief Input", "Review Segments", "Review Assets", "Results"]
+    cols = st.columns(len(steps))
+    for i, (col, label) in enumerate(zip(cols, steps), 1):
+        if i < step:
+            col.markdown(f"~~{i}. {label}~~")
+        elif i == step:
+            col.markdown(f"**{i}. {label}** ←")
+        else:
+            col.markdown(f"{i}. {label}")
+
+    st.markdown("---")
+
+    if step == 1:
+        _render_step1()
+    elif step == 2:
+        _render_step2()
+    elif step == 3:
+        _render_step3()
+    elif step == 4:
+        _render_step4()
