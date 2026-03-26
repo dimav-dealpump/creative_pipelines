@@ -148,27 +148,39 @@ graph TD
 
 - **Path:** `src/assets/drive.py`
 - **Status:** Implemented
-- **Purpose:** Google Drive integration for fetching raw video footage as the primary source of truth (read-only access).
+- **Purpose:** Google Drive integration for fetching raw video footage as the primary source of truth (read-only access via `drive.readonly` scope).
 - **Key classes:**
-  - `DriveConnector` — Main class. Wraps the Google Drive v3 API: OAuth2 authentication, file listing, downloading. Constructor takes `credentials_file`, `token_file`, `temp_dir`. `authenticate()` opens browser for OAuth2 consent. `list_videos()` returns Drive files matching video extensions (mp4, mov, avi, mkv). `list_folders()` returns folder structure. `get_file_info(file_id)` retrieves file metadata. `download_to_temp(file_id)` downloads file to `/tmp/creative-pipeline/`, returns local path for processing. `revoke_access()` revokes OAuth2 token.
-  - `DriveFile` — Dataclass: `file_id`, `name`, `size_bytes`, `created_time`, `modified_time`, `video_duration_seconds` (if probed).
-  - `DriveFolder` — Dataclass: `folder_id`, `name`, `file_count`.
-  - Drive-specific exceptions: `DriveAuthError`, `DriveFileNotFoundError`, `DriveDownloadError`, `DriveQuotaExceededError`.
-- **Workflow:** Downloaded videos are processed (scene detect → embed → persist scene clips to `scenes/`), then temp file is deleted. Only scene clips remain locally; `source_videos` table stores `drive_file_id` for lineage and re-ingestion.
+  - `DriveConnector` — Wraps the Google Drive v3 API. Constructor takes `config: Settings` and `db: AssetDatabase`. `authenticate()` runs OAuth2 InstalledAppFlow (loads/refreshes `token.json`, opens browser if needed). Token files are written with `0o600` permissions. `list_videos(folder_id, recursive)` returns `list[DriveVideoInfo]` with pagination and `already_ingested` flag (checked against `source_videos.drive_file_id`). `list_folders(parent_folder_id)` returns folder structure with video/subfolder counts. `get_file_info(file_id)` retrieves single file metadata. `download_to_temp(file_id, progress_callback)` downloads to `/tmp/creative-pipeline/{uuid}/`, with file size guard (`google_drive_max_file_size_gb`, default 10GB), returns local path. Caller must clean up temp files.
+  - `DriveVideoInfo` — Dataclass: `file_id`, `name`, `mime_type`, `size_bytes`, `folder_id`, `folder_path`, `modified_time` (timezone-aware UTC), `already_ingested`.
+  - `DriveFolderInfo` — Dataclass: `folder_id`, `name`, `path`, `video_count`, `subfolder_count`.
+  - Exceptions: `DriveAuthError`, `DriveDownloadError`, `DriveNotFoundError`, `DriveQuotaError`. All API calls go through `_handle_api_error()` which maps HTTP 404→`DriveNotFoundError`, 403→`DriveQuotaError`.
+- **Ingestion methods** (on `AssetIngestor`, injected via `drive_connector` param):
+  - `ingest_from_drive(file_id, force=False)` — download → ffprobe → hash → insert source_videos (with `file_path="drive://{file_id}"`) → scene detect → split + embed + auto-tag → update scene_count. Temp always cleaned in `finally`. Partial ingest rolled back via `delete_source_video(cascade=True)`.
+  - `ingest_drive_folder(folder_id, recursive)` — list new videos, ingest each sequentially with tqdm. Per-file failures logged but don't abort batch.
+  - `reingest_from_drive(source_video_id)` — re-download from Drive, delete old data, re-process with new threshold. Rejects local-only sources.
 - **Data flow:**
   ```
-  Drive → download_to_temp → ffprobe + scene detect + embed → scenes/ clips + DB rows → delete temp
+  Drive → download_to_temp → ffprobe + hash + scene detect + embed → scenes/ clips + DB rows → delete temp
   ```
-- **CLI integration:** Commands prefixed `python -m src drive <subcommand>`:
-  - `auth` — OAuth2 setup (save credentials to `credentials_file`)
-  - `ls` — List Drive videos with ingestion status
-  - `ingest --file FILE_ID` — Ingest single video
-  - `ingest-folder` — Ingest all new videos in a folder
-- **Database schema:** `source_videos` columns for Drive:
+- **CLI commands** (`python -m src drive <subcommand>`):
+  - `auth` — OAuth2 setup, prints connected email
+  - `ls [--folder] [--recursive]` — table of videos with ingestion status
+  - `folders [--folder]` — table of subfolders with counts
+  - `ingest --file FILE_ID [--threshold] [--force] [--scene-type] [--tags]` — ingest single video
+  - `ingest-folder [--folder] [--recursive] [--threshold] [--scene-type] [--tags]` — ingest all new videos
+  - `reingest --source-id UUID [--threshold]` — re-download + re-process
+- **Database schema** — 6 additive nullable columns on `source_videos`:
   - `drive_file_id` (TEXT UNIQUE) — Google Drive file ID, NULL for local sources
-  - `drive_folder_path` (TEXT) — Folder hierarchy path on Drive
-  - `file_path` — Set to `drive://{file_id}` for Drive sources (synthetic, no local file)
-- **Dependencies:** google-api-python-client, google-auth-oauthlib, google-auth-httplib2.
+  - `drive_folder_id` (TEXT) — parent folder ID on Drive
+  - `drive_folder_path` (TEXT) — folder hierarchy path (e.g. "Assets/March Shoot/Raw")
+  - `drive_filename` (TEXT) — original filename on Drive
+  - `drive_modified_at` (TIMESTAMPTZ) — Drive's `modifiedTime` (UTC)
+  - `drive_size_bytes` (BIGINT) — file size on Drive
+  - `file_path` set to `drive://{file_id}` for Drive sources (synthetic, no local original)
+  - Migration: `migrate()` adds columns via conditional ALTER TABLE (checks `information_schema.columns`), idempotent
+  - New methods: `get_source_by_drive_id()`, `list_source_videos_by_folder()`
+- **Config fields** (in `Settings`): `google_drive_credentials_path`, `google_drive_token_path`, `google_drive_folder_id`, `google_drive_temp_dir`, `google_drive_max_file_size_gb`
+- **Dependencies:** google-api-python-client, google-auth-oauthlib, google-auth-httplib2
 
 ### pipeline
 
@@ -377,7 +389,7 @@ External system dependencies:
 | File | Description |
 |---|---|
 | `pyproject.toml` | Project metadata, dependencies, tool configuration (Poetry) |
-| `Makefile` | Shortcuts for install, test, lint, clean, ui |
+| `Makefile` | Shortcuts for install, test, lint, clean, ui, drive-auth/ls/ingest |
 | `src/config.py` | Application settings (env vars, `.env`) |
 | `src/ffmpeg/composer.py` | VideoComposer -- clip normalization and concatenation |
 | `src/ffmpeg/transitions.py` | TransitionType enum, TransitionEffect dataclass |
@@ -387,7 +399,8 @@ External system dependencies:
 | `src/assets/embeddings.py` | EmbeddingService — SigLIP 2 content + HSV style embeddings |
 | `src/assets/database.py` | AssetDatabase — PostgreSQL + pgvector storage, CRUD, vector search |
 | `src/assets/ingest.py` | AssetIngestor — scene detection, splitting, embedding, auto-tagging, storage |
-| `src/cli.py` | CLI — render, generate, assets commands |
+| `src/assets/drive.py` | DriveConnector — Google Drive auth, listing, downloading |
+| `src/cli.py` | CLI — render, generate, assets, drive commands |
 | `src/__main__.py` | Enables `python -m src` entry point |
 | `src/ui/app.py` | Streamlit entry point — sidebar, routing |
 | `src/ui/pipeline_runner.py` | Thin UI orchestration layer wrapping pipeline components |
@@ -409,6 +422,7 @@ External system dependencies:
 | `tests/test_embeddings.py` | Tests for embedding service (unit + integration) |
 | `tests/test_database.py` | Tests for asset database (unit + integration, requires PostgreSQL) |
 | `tests/test_ingest.py` | Tests for asset ingestor (unit + integration, mocked DB/embeddings) |
+| `tests/test_drive.py` | Tests for DriveConnector (auth, listing, download — mocked Drive API) |
 | `tests/test_asset_selector.py` | Tests for AssetSelector (unit, mocked DB + EmbeddingService) |
 | `tests/test_llm_provider.py` | Tests for LLM providers (OpenAI, Gemini, factory) |
 | `tests/test_brief_processor.py` | Tests for BriefProcessor (unit, mock LLMProvider) |
@@ -505,10 +519,19 @@ make lint          # or: poetry run ruff check src tests
 - `src/assets/database.py` — covered by `tests/test_database.py`:
   - Unit: dataclass defaults and required fields.
   - Integration: connection, migration idempotency, insert/retrieve source videos and assets, embedding round-trip (shape + values), FK relationships, scenes for source, count, tags aggregation, content search ordering and filters (scene_type, tags, duration), style search with min_similarity, two-stage blended search (verifies ranking order flips with different style_weight), text search with mocked EmbeddingService, delete asset, delete source video (cascade and no-cascade with FK nulling).
+  - Drive columns (TestDriveColumns): insert with drive fields roundtrip, get_source_by_drive_id lookup (found + not found), list_source_videos_by_folder filtering, local source has NULL drive fields.
   - Integration tests require PostgreSQL with pgvector (marked with `@requires_db`, skipped when `DATABASE_URL` not set).
+- `src/assets/drive.py` — covered by `tests/test_drive.py`:
+  - Dataclasses: DriveVideoInfo field construction, DriveFolderInfo field construction.
+  - Exceptions: DriveAuthError, DriveDownloadError, DriveNotFoundError, DriveQuotaError instantiation.
+  - Authentication: service creation with valid token, missing credentials.json raises DriveAuthError, expired token refresh.
+  - Listing: list_videos filters by mime type, marks already_ingested via DB lookup, get_file_info returns correct fields, list_folders with video/subfolder counts.
+  - Download: download_to_temp creates file at correct path, rejects oversized files, cleans up temp on error, calls progress callback per chunk.
+  - All tests mock the Google Drive API service object (no real API calls).
 - `src/assets/ingest.py` — covered by `tests/test_ingest.py`:
   - Unit: IngestResult dataclass defaults, ffprobe metadata extraction, scene detection (single scene), scene splitting/re-encoding.
   - Integration (mocked DB/embeddings): auto_tag with SigLIP similarity matching, ingest_file single-scene and multi-scene (verifies scene indices, start/end times), duplicate detection (skip already-ingested by filename), reingest_source with cascade delete and metadata preservation, ingest_directory with recursive/non-recursive walk, ingest_precut_clips (verifies scene detection not called), get_storage_stats disk usage.
+  - Drive ingestion (TestDriveIngestion): ingest_from_drive raises without connector, skips existing drive_file_id, full flow with real ffmpeg (scene detect + embed + source_videos insert with drive fields + file_hash in metadata), temp cleanup on processing error, force=True deletes existing before re-ingest, ingest_drive_folder partial failure (one file failing does not abort batch).
   - ffmpeg-dependent tests marked with `@requires_ffmpeg`.
 - `src/ui/state.py` — covered by `tests/test_ui_state.py`:
   - Init: default values set, existing values preserved.
@@ -550,6 +573,14 @@ python -m src.cli generate \
 
 # View asset library stats:
 python -m src.cli assets stats
+
+# Google Drive integration:
+make drive-auth           # OAuth2 setup — opens browser, saves token.json
+make drive-ls             # List all videos in configured Drive folder
+make drive-ingest         # Ingest all new videos from Drive folder
+python -m src drive ingest --file FILE_ID --threshold 27.0  # Ingest single video
+python -m src drive folders                                  # List subfolders
+python -m src drive reingest --source-id UUID --threshold 30 # Re-process with new threshold
 
 # Render from explicit clips (Stage 1 only):
 python -m src.cli render \
