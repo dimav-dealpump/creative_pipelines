@@ -2,7 +2,7 @@
 
 ## Overview
 
-Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates LLM-driven brief processing, embedding-based asset selection, video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), and asset management. The full pipeline is exposed through a CLI (`generate` command) and (future) UI layer. The project is in active development: all core modules are implemented (Stage 1 rendering, Stage 2 orchestration, BriefProcessor, AssetSelector, asset ingestion), while the UI layer exists as empty scaffolding.
+Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates LLM-driven brief processing, embedding-based asset selection, video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), and asset management. The full pipeline is exposed through a CLI (`generate` command) and a Streamlit web UI with human-in-the-loop review between pipeline stages.
 
 ## Module Map
 
@@ -18,7 +18,7 @@ graph TD
     Config[config]
 
     CLI --> Pipeline
-    UI --> Pipeline
+    UI[ui - Streamlit] --> Pipeline
     Pipeline --> FFmpeg
     Pipeline --> Voiceover
     Pipeline --> Captions
@@ -253,8 +253,29 @@ graph TD
 ### ui
 
 - **Path:** `src/ui/`
-- **Status:** Skeleton -- not yet implemented
-- **Purpose:** User-facing interface (web) for triggering pipeline runs and reviewing outputs.
+- **Status:** Implemented (Streamlit)
+- **Purpose:** Web interface for the full pipeline with human-in-the-loop review between stages. Runs via `make ui` (Streamlit on `localhost:8501`).
+- **Architecture:** The UI does NOT import `Stage2Pipeline`. Instead, `PipelineRunner` orchestrates the same building blocks (BriefProcessor, AssetSelector, Stage1Pipeline, AssetIngestor) with human checkpoints between each step. Session state holds intermediate results.
+- **Files:**
+  - `app.py` — Streamlit entry point: page config, sidebar settings (platform, caption style, voice, duration, style consistency, anchor mode, tags, transition), page routing via radio selector.
+  - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `select_assets`, `prepare_and_render`) and asset library operations (`search_assets`, `list_assets`, `ingest_file`, etc.). Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`).
+  - `state.py` — Session state helpers: `init_state()` (set defaults), `reset_to_step()` (clear downstream state for "Start New").
+  - `views/generate.py` — **Generate Ad** page: 4-step wizard with read-only navigation between steps.
+    - Step 1 (Brief Input): structured (hook/body/CTA) or free-form mode + creative direction.
+    - Step 2 (Review Segments): editable voiceover text, search queries, durations per segment. Validates before proceeding.
+    - Step 3 (Review Assets): per-segment clip tables with content/style scores, style coherence indicator, asset reuse warning, re-selection controls (adjust consistency/tags).
+    - Step 4 (Results): video player, segment breakdown, download button, approve/reject.
+    - **Navigation:** Completed steps are clickable buttons. Clicking just switches the view — no state clearing. State only changes on action buttons (Process Brief, Select Assets, Render, Start New).
+    - **Form persistence:** Widget values are saved to `_form` / `_form_segments` dicts before switching steps, surviving Streamlit's widget key cleanup.
+    - **Video cleanup:** Rendered videos are auto-deleted on Reject, Start New, re-render, or re-process. Only "Approve" keeps the file.
+  - `views/library.py` — **Asset Library** page:
+    - Scene Clips tab: semantic search + tag filter, paginated browse, per-clip expander with metadata.
+    - Source Videos tab: list with expand-to-scenes, re-ingest with threshold slider.
+    - Upload section: single video, directory path, or multi-file pre-cut clips. Temp files cleaned up after ingest.
+    - Storage stats: originals/scenes/total size in GB.
+- **Key constants:**
+  - `VOICE_OPTIONS = {"Test Voice": "8PPRuSWFeWFHOif8A4dJ"}` — hardcoded voice dropdown (extensible).
+- **DB methods added:** `AssetDatabase.list_assets(page, page_size)` and `AssetDatabase.list_source_videos()` for paginated UI listing.
 
 ## Data Flow
 
@@ -269,6 +290,20 @@ flowchart LR
     Trim --> S1["Stage1Pipeline"]
     S1 --> Result["Stage2RenderResult\n(video + costs + traceability)"]
 ```
+
+### Streamlit UI (multi-step wizard)
+```mermaid
+flowchart LR
+    S1["Step 1: Brief Input"] -->|Process Brief| S2["Step 2: Review Segments"]
+    S2 -->|Select Assets| S3["Step 3: Review Assets"]
+    S3 -->|Render Video| S4["Step 4: Results"]
+    S4 -->|Start New| S1
+    S4 -->|Reject| S3
+    S1 <-.->|browse| S2
+    S2 <-.->|browse| S3
+    S3 <-.->|browse| S4
+```
+Navigation between steps is read-only browsing (dotted arrows). State only changes on action buttons (solid arrows).
 
 ### Stage 1 (render engine — `render` command)
 ```mermaid
@@ -301,6 +336,7 @@ flowchart LR
 | pgvector | >=0.2.0 | pgvector Python client for vector similarity search |
 | scenedetect | >=0.6.0 | Video scene detection (ContentDetector) for automatic scene splitting |
 | tqdm | >=4.60.0 | Progress bars for batch ingestion |
+| streamlit | >=1.30.0 | Web UI framework |
 | pytest | ^8.0.0 | Test runner (dev) |
 | ruff | ^0.4.0 | Linter and formatter (dev) |
 
@@ -313,7 +349,7 @@ External system dependencies:
 | File | Description |
 |---|---|
 | `pyproject.toml` | Project metadata, dependencies, tool configuration (Poetry) |
-| `Makefile` | Shortcuts for install, test, lint, clean |
+| `Makefile` | Shortcuts for install, test, lint, clean, ui |
 | `src/config.py` | Application settings (env vars, `.env`) |
 | `src/ffmpeg/composer.py` | VideoComposer -- clip normalization and concatenation |
 | `src/ffmpeg/transitions.py` | TransitionType enum, TransitionEffect dataclass |
@@ -323,8 +359,13 @@ External system dependencies:
 | `src/assets/embeddings.py` | EmbeddingService — SigLIP 2 content + HSV style embeddings |
 | `src/assets/database.py` | AssetDatabase — PostgreSQL + pgvector storage, CRUD, vector search |
 | `src/assets/ingest.py` | AssetIngestor — scene detection, splitting, embedding, auto-tagging, storage |
-| `src/cli.py` | CLI — render and test-ffmpeg commands |
+| `src/cli.py` | CLI — render, generate, assets commands |
 | `src/__main__.py` | Enables `python -m src` entry point |
+| `src/ui/app.py` | Streamlit entry point — sidebar, routing |
+| `src/ui/pipeline_runner.py` | Thin UI orchestration layer wrapping pipeline components |
+| `src/ui/state.py` | Session state helpers (init, reset) |
+| `src/ui/views/generate.py` | Generate Ad page — 4-step wizard |
+| `src/ui/views/library.py` | Asset Library page — browse, search, upload |
 | `src/pipeline/asset_selector.py` | AssetSelector, SegmentAssets, SelectionResult — clip selection via embedding similarity |
 | `src/pipeline/llm_provider.py` | LLMProvider protocol, GeminiProvider, OpenAIProvider, create_llm_provider factory |
 | `src/pipeline/brief_processor.py` | BriefProcessor, CreativeBrief, ProcessedBrief, ScriptSegment, PlatformSpecs, StyleConfig |
@@ -345,6 +386,8 @@ External system dependencies:
 | `tests/test_brief_processor.py` | Tests for BriefProcessor (unit, mock LLMProvider) |
 | `tests/test_stage2.py` | Tests for Stage2Pipeline (unit, mocked deps) |
 | `tests/test_cli.py` | Tests for CLI parsing, validation, commands |
+| `tests/test_ui_state.py` | Tests for session state helpers |
+| `tests/test_pipeline_runner.py` | Tests for PipelineRunner (delegation, options, clip preparation) |
 | `docs/ARCHITECTURE.md` | This file |
 | `try_compose.py` | Quick manual test script -- composes all clips in `assets/` into `output/merged.mp4` |
 | `try_full_pipeline.py` | End-to-end test -- compose, voiceover, subtitles into `output/final_with_subtitles.mp4` |
@@ -439,11 +482,22 @@ make lint          # or: poetry run ruff check src tests
   - Unit: IngestResult dataclass defaults, ffprobe metadata extraction, scene detection (single scene), scene splitting/re-encoding.
   - Integration (mocked DB/embeddings): auto_tag with SigLIP similarity matching, ingest_file single-scene and multi-scene (verifies scene indices, start/end times), duplicate detection (skip already-ingested by filename), reingest_source with cascade delete and metadata preservation, ingest_directory with recursive/non-recursive walk, ingest_precut_clips (verifies scene detection not called), get_storage_stats disk usage.
   - ffmpeg-dependent tests marked with `@requires_ffmpeg`.
-- All other modules are empty skeletons with no tests yet.
+- `src/ui/state.py` — covered by `tests/test_ui_state.py`:
+  - Init: default values set, existing values preserved.
+  - Reset: step 1 clears all downstream, step 2 keeps brief, step 3 keeps selection, running flag cleared, download_video_bytes cleared.
+- `src/ui/pipeline_runner.py` — covered by `tests/test_pipeline_runner.py`:
+  - Init/close: creation, DB close delegation, close error swallowing.
+  - Option accessors: caption presets, transition types, voice options (returns copy), asset count delegation.
+  - Delegation: process_brief, select_assets, list_assets, list_source_videos, get_scenes_for_source, search_assets (with/without tags), ingest_file, ingest_directory, ingest_precut_clips, reingest_source, get_storage_stats.
+  - _prepare_clips: no-trimming passthrough, empty assets error, missing clip error, drop excess clips, trim last clip via ffmpeg, ffmpeg failure, missing duration.
 
 **Manual testing:**
 
 ```bash
+# Launch the Streamlit UI:
+make ui
+# Opens at http://localhost:8501 with Generate Ad and Asset Library pages.
+
 # Verify ffmpeg setup:
 python -m src.cli test-ffmpeg
 
