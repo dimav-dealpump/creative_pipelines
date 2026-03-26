@@ -400,7 +400,6 @@ class AssetIngestor:
                 scene_threshold=scene_threshold,
             )
         finally:
-            import shutil
             temp_dir = temp_path.parent
             if temp_dir.exists():
                 shutil.rmtree(temp_dir, ignore_errors=True)

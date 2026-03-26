@@ -308,6 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
     drive_ingest_parser.add_argument("--file", required=True, help="Google Drive file ID.")
     drive_ingest_parser.add_argument("--threshold", type=float, default=27.0, help="Scene detection threshold (default: %(default)s).")
     drive_ingest_parser.add_argument("--force", action="store_true", default=False, help="Force re-ingest even if already ingested.")
+    drive_ingest_parser.add_argument("--scene-type", default=None, help="Scene type label.")
     drive_ingest_parser.add_argument("--tags", nargs="+", default=None, help="Tags for scenes.")
     drive_ingest_parser.add_argument("--source", default=None, help="Source attribution.")
     drive_ingest_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
@@ -317,6 +318,7 @@ def build_parser() -> argparse.ArgumentParser:
     drive_ingest_folder_parser.add_argument("--folder", default=None, help="Drive folder ID (default: config).")
     drive_ingest_folder_parser.add_argument("--recursive", action="store_true", default=False, help="Recurse into subfolders.")
     drive_ingest_folder_parser.add_argument("--threshold", type=float, default=27.0, help="Scene detection threshold (default: %(default)s).")
+    drive_ingest_folder_parser.add_argument("--scene-type", default=None, help="Scene type label.")
     drive_ingest_folder_parser.add_argument("--tags", nargs="+", default=None, help="Tags for scenes.")
     drive_ingest_folder_parser.add_argument("--source", default=None, help="Source attribution.")
     drive_ingest_folder_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
@@ -907,8 +909,8 @@ def cmd_drive_ingest(args: argparse.Namespace) -> None:
             assets_dir=settings.assets_dir, drive_connector=connector,
         )
         result = ingestor.ingest_from_drive(
-            args.file, tags=args.tags, source=args.source,
-            scene_threshold=args.threshold, force=args.force,
+            args.file, scene_type=args.scene_type, tags=args.tags,
+            source=args.source, scene_threshold=args.threshold, force=args.force,
         )
         if result.skipped:
             print(f"Skipped (already ingested): {args.file}")
@@ -945,7 +947,8 @@ def cmd_drive_ingest_folder(args: argparse.Namespace) -> None:
         )
         results = ingestor.ingest_drive_folder(
             folder_id=args.folder, recursive=args.recursive,
-            tags=args.tags, source=args.source, scene_threshold=args.threshold,
+            scene_type=args.scene_type, tags=args.tags, source=args.source,
+            scene_threshold=args.threshold,
         )
         ingested = sum(1 for r in results if not r.skipped)
         total_scenes = sum(r.scene_count for r in results)
