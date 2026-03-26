@@ -118,7 +118,7 @@ class TestDriveAuthentication:
 
         with patch("src.assets.drive.Credentials") as mock_creds_class, \
              patch("src.assets.drive.build") as mock_build, \
-             patch("src.assets.drive.Request") as mock_request:
+             patch("src.assets.drive.Request"):
             mock_creds_class.from_authorized_user_file.return_value = mock_creds
             mock_build.return_value = MagicMock()
 
@@ -357,8 +357,6 @@ class TestDriveDownload:
 
     def test_download_cleans_up_on_error(self, tmp_path):
         """Temp directory must be removed when the download raises."""
-        import shutil
-
         connector = _make_connector_with_service(tmp_path)
         connector.config.google_drive_temp_dir = str(tmp_path / "temp")
         connector.config.google_drive_max_file_size_gb = 10.0
