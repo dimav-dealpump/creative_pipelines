@@ -598,6 +598,89 @@ def test_delete_source_video_cascade(db):
 
 
 # ---------------------------------------------------------------------------
+# List methods
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_list_assets_returns_list(db):
+    """list_assets returns a list of AssetRecord objects."""
+    results = db.list_assets(page=1, page_size=10)
+    assert isinstance(results, list)
+
+
+@requires_db
+def test_list_assets_pagination(db):
+    """list_assets respects page and page_size parameters."""
+    for i in range(5):
+        db.insert_asset(_make_asset_with_embeddings(f"/clips/paged_{i}.mp4"))
+
+    page1 = db.list_assets(page=1, page_size=3)
+    page2 = db.list_assets(page=2, page_size=3)
+
+    assert len(page1) == 3
+    assert len(page2) == 2
+    # No overlap between pages
+    paths_p1 = {a.file_path for a in page1}
+    paths_p2 = {a.file_path for a in page2}
+    assert paths_p1.isdisjoint(paths_p2)
+
+
+@requires_db
+def test_list_assets_ordered_by_created_at_desc(db):
+    """list_assets returns assets ordered by created_at descending."""
+    for i in range(3):
+        db.insert_asset(_make_asset_with_embeddings(f"/clips/ordered_{i}.mp4"))
+
+    results = db.list_assets(page=1, page_size=10)
+    assert len(results) == 3
+    # Most recently created comes first
+    dates = [a.created_at for a in results if a.created_at is not None]
+    assert dates == sorted(dates, reverse=True)
+
+
+@requires_db
+def test_list_source_videos_returns_list(db):
+    """list_source_videos returns a list of SourceVideoRecord objects."""
+    results = db.list_source_videos()
+    assert isinstance(results, list)
+
+
+@requires_db
+def test_list_source_videos_content(db):
+    """list_source_videos returns all inserted source videos."""
+    db.insert_source_video(SourceVideoRecord(
+        file_path="/videos/list_sv_a.mp4",
+        filename="list_sv_a.mp4",
+    ))
+    db.insert_source_video(SourceVideoRecord(
+        file_path="/videos/list_sv_b.mp4",
+        filename="list_sv_b.mp4",
+    ))
+
+    results = db.list_source_videos()
+    assert len(results) == 2
+    paths = {r.file_path for r in results}
+    assert "/videos/list_sv_a.mp4" in paths
+    assert "/videos/list_sv_b.mp4" in paths
+
+
+@requires_db
+def test_list_source_videos_ordered_by_ingested_at_desc(db):
+    """list_source_videos returns source videos ordered by ingested_at descending."""
+    for i in range(3):
+        db.insert_source_video(SourceVideoRecord(
+            file_path=f"/videos/ordered_sv_{i}.mp4",
+            filename=f"ordered_sv_{i}.mp4",
+        ))
+
+    results = db.list_source_videos()
+    assert len(results) == 3
+    dates = [r.ingested_at for r in results if r.ingested_at is not None]
+    assert dates == sorted(dates, reverse=True)
+
+
+# ---------------------------------------------------------------------------
 # Text search (mocked embedding service)
 # ---------------------------------------------------------------------------
 

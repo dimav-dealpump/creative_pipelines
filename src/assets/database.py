@@ -322,6 +322,16 @@ class AssetDatabase:
                 cur.execute("DELETE FROM assets WHERE source_video_id = %s;", (str(video_id),))
             cur.execute("DELETE FROM source_videos WHERE id = %s;", (str(video_id),))
 
+    def list_source_videos(self) -> list[SourceVideoRecord]:
+        """Return all source videos ordered by ingested_at descending."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._SOURCE_VIDEO_COLS} FROM source_videos "
+                "ORDER BY ingested_at DESC;"
+            )
+            return [self._row_to_source_video(row) for row in cur.fetchall()]
+
     # -----------------------------------------------------------------------
     # CRUD — assets
     # -----------------------------------------------------------------------
@@ -427,6 +437,19 @@ class AssetDatabase:
                 if clip_path.exists():
                     clip_path.unlink()
                 cur.execute("DELETE FROM assets WHERE id = %s;", (str(asset_id),))
+
+    def list_assets(self, page: int = 1, page_size: int = 20) -> list[AssetRecord]:
+        """Return assets paginated, ordered by created_at descending."""
+        offset = (page - 1) * page_size
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._ASSET_COLS} FROM assets "
+                "ORDER BY created_at DESC "
+                "LIMIT %s OFFSET %s;",
+                (page_size, offset),
+            )
+            return [self._row_to_asset(row) for row in cur.fetchall()]
 
     # -----------------------------------------------------------------------
     # Vector search

@@ -1,4 +1,4 @@
-.PHONY: install test lint clean docker-build docker-build-dev docker-test docker-up docker-down
+.PHONY: install test lint clean ui docker-build docker-build-dev docker-test docker-up docker-down
 
 install:
 	poetry install
@@ -13,6 +13,9 @@ clean:
 	find . -type d -name __pycache__ -exec rm -rf {} +
 	find . -type f -name "*.pyc" -delete
 	rm -rf .pytest_cache .ruff_cache dist build *.egg-info
+
+ui:
+	poetry run streamlit run src/ui/app.py
 
 # Docker
 .PHONY: docker-build docker-build-dev docker-test docker-up docker-down
