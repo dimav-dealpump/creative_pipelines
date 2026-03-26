@@ -144,6 +144,32 @@ graph TD
   - **Scene boundary precision:** `_split_and_reencode` uses `-ss` before `-i` (input seeking, keyframe-based) for speed. For scenes where a cut falls mid-GOP, a few frames from the adjacent scene may leak. For frame-exact splits, use `-ss` after `-i` (slower, decode-based). Current approach is the standard fast path and the re-encode trims precisely with `-t`.
   - **Shared ffprobe utility:** `_ffprobe_metadata` in ingest.py and `_probe_duration` in embeddings.py both call ffprobe with overlapping logic. Could be unified into a shared utility, but they serve different needs (ingest needs full metadata, embeddings only needs duration).
 
+### assets/drive
+
+- **Path:** `src/assets/drive.py`
+- **Status:** Implemented
+- **Purpose:** Google Drive integration for fetching raw video footage as the primary source of truth (read-only access).
+- **Key classes:**
+  - `DriveConnector` — Main class. Wraps the Google Drive v3 API: OAuth2 authentication, file listing, downloading. Constructor takes `credentials_file`, `token_file`, `temp_dir`. `authenticate()` opens browser for OAuth2 consent. `list_videos()` returns Drive files matching video extensions (mp4, mov, avi, mkv). `list_folders()` returns folder structure. `get_file_info(file_id)` retrieves file metadata. `download_to_temp(file_id)` downloads file to `/tmp/creative-pipeline/`, returns local path for processing. `revoke_access()` revokes OAuth2 token.
+  - `DriveFile` — Dataclass: `file_id`, `name`, `size_bytes`, `created_time`, `modified_time`, `video_duration_seconds` (if probed).
+  - `DriveFolder` — Dataclass: `folder_id`, `name`, `file_count`.
+  - Drive-specific exceptions: `DriveAuthError`, `DriveFileNotFoundError`, `DriveDownloadError`, `DriveQuotaExceededError`.
+- **Workflow:** Downloaded videos are processed (scene detect → embed → persist scene clips to `scenes/`), then temp file is deleted. Only scene clips remain locally; `source_videos` table stores `drive_file_id` for lineage and re-ingestion.
+- **Data flow:**
+  ```
+  Drive → download_to_temp → ffprobe + scene detect + embed → scenes/ clips + DB rows → delete temp
+  ```
+- **CLI integration:** Commands prefixed `python -m src drive <subcommand>`:
+  - `auth` — OAuth2 setup (save credentials to `credentials_file`)
+  - `ls` — List Drive videos with ingestion status
+  - `ingest --file FILE_ID` — Ingest single video
+  - `ingest-folder` — Ingest all new videos in a folder
+- **Database schema:** `source_videos` columns for Drive:
+  - `drive_file_id` (TEXT UNIQUE) — Google Drive file ID, NULL for local sources
+  - `drive_folder_path` (TEXT) — Folder hierarchy path on Drive
+  - `file_path` — Set to `drive://{file_id}` for Drive sources (synthetic, no local file)
+- **Dependencies:** google-api-python-client, google-auth-oauthlib, google-auth-httplib2.
+
 ### pipeline
 
 - **Path:** `src/pipeline/`
@@ -324,6 +350,8 @@ flowchart LR
 | elevenlabs | ^1.0.0 | Voiceover generation API client |
 | openai | ^1.0 | LLM API client for script generation (OpenAI provider) |
 | google-genai | ^1.0 | LLM API client for script generation (Gemini provider, default) |
+| google-api-python-client | >=2.100.0 | Google Drive v3 API client |
+| google-auth-oauthlib | >=1.0.0 | OAuth2 authentication for Drive |
 | pydantic | ^2.0.0 | Data validation and settings schema |
 | pydantic-settings | ^2.0.0 | `.env` file and environment variable loading for `Settings` |
 | python-dotenv | ^1.0.0 | `.env` file parsing (used by pydantic-settings) |
