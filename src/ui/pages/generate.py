@@ -64,7 +64,7 @@ def _form_val(key: str, default: str = "") -> str:
 
 def _seg_form_val(idx: int, key: str, fallback):
     """Get a saved step 2 segment form value."""
-    segs = st.session_state.get("_form_segments", [])
+    segs = st.session_state.get("_form_segments") or []
     if idx < len(segs):
         return segs[idx].get(key, fallback)
     return fallback
