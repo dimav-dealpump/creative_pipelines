@@ -18,6 +18,20 @@ def _get_runner() -> PipelineRunner:
     return st.session_state["pipeline_runner"]
 
 
+def _cleanup_render() -> None:
+    """Delete the rendered video file if it exists and hasn't been approved."""
+    if st.session_state.get("_video_approved"):
+        return  # user approved this video, keep it
+    result = st.session_state.get("render_result")
+    if result and hasattr(result, "output_path") and result.output_path.exists():
+        try:
+            result.output_path.unlink()
+            logger.info("Cleaned up rendered video: %s", result.output_path)
+        except OSError:
+            logger.debug("Failed to delete %s", result.output_path, exc_info=True)
+    st.session_state["_video_approved"] = False
+
+
 def _parse_tags() -> list[str]:
     raw = st.session_state.get("tags_input", "")
     return [t.strip() for t in raw.split(",") if t.strip()]
@@ -184,6 +198,8 @@ def _render_step1() -> None:
         try:
             st.session_state["running"] = True
             _save_step1_form()
+            # Clean up old render before starting fresh
+            _cleanup_render()
             brief = _build_brief()
             with st.spinner("Processing brief..."):
                 processed = runner.process_brief(brief)
@@ -443,6 +459,7 @@ def _render_step3() -> None:
         ):
             try:
                 st.session_state["running"] = True
+                _cleanup_render()
                 brief = st.session_state["creative_brief"]
                 processed = st.session_state["processed_brief"]
 
@@ -475,6 +492,7 @@ def _render_step3() -> None:
         ):
             try:
                 st.session_state["running"] = True
+                _cleanup_render()  # delete old render before creating new one
                 runner = _get_runner()
                 processed = st.session_state["processed_brief"]
                 brief = st.session_state["creative_brief"]
@@ -546,13 +564,20 @@ def _render_step4() -> None:
     with col1:
         if st.button("Approve"):
             logger.info("Ad APPROVED: %s", result.output_path)
-            st.success("Ad approved!")
+            st.session_state["_video_approved"] = True
+            st.success(f"Ad approved! Saved at `{result.output_path}`")
     with col2:
         if st.button("Reject"):
             logger.info("Ad REJECTED: %s", result.output_path)
-            st.warning("Ad rejected.")
+            _cleanup_render()
+            st.session_state["render_result"] = None
+            st.session_state["download_video_bytes"] = None
+            st.warning("Ad rejected and video deleted.")
+            st.session_state["wizard_step"] = 3
+            st.rerun()
     with col3:
         if st.button("Start New"):
+            _cleanup_render()
             reset_to_step(st.session_state, 1)
             st.session_state["_form"] = None
             st.session_state["_form_segments"] = None
