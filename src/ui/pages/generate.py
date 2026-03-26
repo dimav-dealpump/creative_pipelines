@@ -189,11 +189,18 @@ def _render_step1() -> None:
                 processed = runner.process_brief(brief)
             st.session_state["creative_brief"] = brief
             st.session_state["processed_brief"] = processed
-            # Clear downstream results since brief changed
+            # Clear ALL downstream — new brief invalidates everything
+            st.session_state["edited_segments"] = None
             st.session_state["selection_result"] = None
             st.session_state["render_result"] = None
             st.session_state["download_video_bytes"] = None
             st.session_state["_form_segments"] = None
+            # Also purge stale step 2 widget keys so they don't
+            # conflict with the new segment count
+            for key in list(st.session_state.keys()):
+                if key.startswith(("seg_text_", "seg_queries_",
+                                   "seg_duration_", "seg_style_")):
+                    del st.session_state[key]
             st.session_state["wizard_step"] = 2
             st.rerun()
         except Exception as e:
