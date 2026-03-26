@@ -17,8 +17,13 @@ from pathlib import Path
 
 import numpy as np
 
+from typing import TYPE_CHECKING
+
 from src.assets.database import AssetDatabase, AssetRecord, SourceVideoRecord
 from src.assets.embeddings import EmbeddingService
+
+if TYPE_CHECKING:
+    from src.assets.drive import DriveConnector, DriveVideoInfo
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +199,7 @@ class AssetIngestor:
         db: AssetDatabase,
         embedding_service: EmbeddingService,
         assets_dir: Path | str,
+        drive_connector: DriveConnector | None = None,
     ) -> None:
         self.db = db
         self.embedding_service = embedding_service
@@ -203,6 +209,7 @@ class AssetIngestor:
         self.originals_dir.mkdir(parents=True, exist_ok=True)
         self.scenes_dir.mkdir(parents=True, exist_ok=True)
         self._desc_embeddings: dict[str, np.ndarray] | None = None
+        self.drive = drive_connector
 
     def _get_desc_embeddings(self) -> dict[str, np.ndarray]:
         """Lazily compute and cache description embeddings for auto-tagging."""
@@ -361,6 +368,167 @@ class AssetIngestor:
             asset_ids=asset_ids,
             scene_count=len(scenes),
             skipped=False,
+        )
+
+    def ingest_from_drive(
+        self,
+        file_id: str,
+        scene_type: str | None = None,
+        tags: list[str] | None = None,
+        source: str | None = None,
+        scene_threshold: float = 27.0,
+        force: bool = False,
+    ) -> IngestResult:
+        """Ingest a video from Google Drive: download to temp, process, cleanup."""
+        if self.drive is None:
+            raise ValueError("DriveConnector not configured — pass drive_connector to __init__")
+
+        existing = self.db.get_source_by_drive_id(file_id)
+        if existing and not force:
+            logger.info("Skipping already-ingested Drive file: %s", file_id)
+            return IngestResult(source_video_id=existing.id, skipped=True)
+        if existing and force:
+            logger.info("Force re-ingesting Drive file: %s (deleting old data)", file_id)
+            self.db.delete_source_video(existing.id, cascade=True)
+
+        drive_info = self.drive.get_file_info(file_id)
+        temp_path = self.drive.download_to_temp(file_id, filename=drive_info.name)
+        try:
+            return self._process_drive_download(
+                temp_path=temp_path, file_id=file_id, drive_info=drive_info,
+                scene_type=scene_type, tags=tags, source=source,
+                scene_threshold=scene_threshold,
+            )
+        finally:
+            import shutil
+            temp_dir = temp_path.parent
+            if temp_dir.exists():
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                logger.info("Cleaned up temp dir: %s", temp_dir)
+
+    def _process_drive_download(
+        self,
+        temp_path: Path,
+        file_id: str,
+        drive_info: DriveVideoInfo,
+        scene_type: str | None = None,
+        tags: list[str] | None = None,
+        source: str | None = None,
+        scene_threshold: float = 27.0,
+    ) -> IngestResult:
+        """Process a downloaded Drive video: ffprobe, scene detect, embed, store."""
+        h = hashlib.sha256()
+        with open(temp_path, "rb") as f:
+            for chunk in iter(lambda: f.read(8192), b""):
+                h.update(chunk)
+        file_hash = h.hexdigest()[:16]
+
+        meta = _ffprobe_metadata(temp_path)
+
+        source_record = SourceVideoRecord(
+            file_path=f"drive://{file_id}",
+            filename=drive_info.name,
+            duration_seconds=meta["duration_seconds"],
+            resolution_w=meta["resolution_w"],
+            resolution_h=meta["resolution_h"],
+            fps=meta["fps"],
+            file_size_bytes=meta["file_size_bytes"],
+            scene_threshold=scene_threshold,
+            metadata={"file_hash": file_hash},
+            drive_file_id=file_id,
+            drive_folder_id=drive_info.folder_id,
+            drive_folder_path=drive_info.folder_path,
+            drive_filename=drive_info.name,
+            drive_modified_at=drive_info.modified_time,
+            drive_size_bytes=drive_info.size_bytes,
+        )
+        source_video_id = self.db.insert_source_video(source_record)
+        logger.info("Inserted source_video %s for Drive file %s", source_video_id, file_id)
+
+        scenes = _detect_scenes(temp_path, threshold=scene_threshold)
+        logger.info("Detected %d scene(s) in Drive file %s", len(scenes), drive_info.name)
+
+        asset_ids: list[uuid.UUID] = []
+        for i, (start_sec, end_sec) in enumerate(scenes):
+            scene_filename = f"{source_video_id}_scene_{i:03d}.mp4"
+            scene_path = self.scenes_dir / scene_filename
+            _split_and_reencode(temp_path, scene_path, start_sec, end_sec)
+            scene_meta = _ffprobe_metadata(scene_path)
+            content_embedding = self.embedding_service.embed_video_representative(scene_path)
+            style_embedding = self.embedding_service.compute_style_vector(scene_path)
+            auto_tags = self.auto_tag(scene_path)
+            all_tags = list(set((tags or []) + auto_tags))
+
+            asset_record = AssetRecord(
+                file_path=str(scene_path), filename=scene_filename,
+                source_video_id=source_video_id, scene_index=i,
+                start_sec=start_sec, end_sec=end_sec,
+                duration_seconds=scene_meta["duration_seconds"],
+                resolution_w=scene_meta["resolution_w"], resolution_h=scene_meta["resolution_h"],
+                fps=scene_meta["fps"], file_size_bytes=scene_meta["file_size_bytes"],
+                content_embedding=content_embedding, style_embedding=style_embedding,
+                scene_type=scene_type, tags=all_tags, source=source,
+            )
+            asset_id = self.db.insert_asset(asset_record)
+            asset_ids.append(asset_id)
+            logger.info("Inserted asset %s (scene %d/%d)", asset_id, i + 1, len(scenes))
+
+        self.db.update_scene_count(source_video_id, len(scenes))
+        return IngestResult(
+            source_video_id=source_video_id, asset_ids=asset_ids,
+            scene_count=len(scenes), skipped=False,
+        )
+
+    def ingest_drive_folder(
+        self, folder_id: str | None = None, recursive: bool = True, **kwargs,
+    ) -> list[IngestResult]:
+        """Ingest all new videos from a Google Drive folder."""
+        if self.drive is None:
+            raise ValueError("DriveConnector not configured — pass drive_connector to __init__")
+        from tqdm import tqdm
+        videos = self.drive.list_videos(folder_id, recursive=recursive)
+        new_videos = [v for v in videos if not v.already_ingested]
+        logger.info("Drive folder: %d total, %d new, %d already ingested",
+                     len(videos), len(new_videos), len(videos) - len(new_videos))
+        results: list[IngestResult] = []
+        for video in tqdm(new_videos, desc="Ingesting from Drive"):
+            try:
+                result = self.ingest_from_drive(video.file_id, **kwargs)
+                results.append(result)
+            except Exception:
+                logger.exception("Failed to ingest Drive file %s (%s)", video.file_id, video.name)
+        ingested = sum(1 for r in results if not r.skipped)
+        total_scenes = sum(r.scene_count for r in results)
+        logger.info("Drive folder complete: %d ingested, %d scenes, %d failed",
+                     ingested, total_scenes, len(new_videos) - len(results))
+        return results
+
+    def reingest_from_drive(
+        self, source_video_id: uuid.UUID, scene_threshold: float = 27.0,
+    ) -> IngestResult:
+        """Re-ingest a Drive-sourced video with a new scene threshold."""
+        if self.drive is None:
+            raise ValueError("DriveConnector not configured — pass drive_connector to __init__")
+        source = self.db.get_source_video(source_video_id)
+        if source is None:
+            raise ValueError(f"Source video {source_video_id} not found")
+        if source.drive_file_id is None:
+            raise ValueError(
+                f"Source video {source_video_id} is local-only (no drive_file_id). "
+                "Use reingest_source() instead.")
+        old_scene_type = None
+        old_tags: list[str] = []
+        old_source_field: str | None = None
+        old_assets = self.db.get_scenes_for_source(source_video_id)
+        if old_assets:
+            old_scene_type = old_assets[0].scene_type
+            old_tags = old_assets[0].tags
+            old_source_field = old_assets[0].source
+        self.db.delete_source_video(source_video_id, cascade=True)
+        logger.info("Deleted old source_video %s for re-ingestion from Drive", source_video_id)
+        return self.ingest_from_drive(
+            source.drive_file_id, scene_type=old_scene_type, tags=old_tags,
+            source=old_source_field, scene_threshold=scene_threshold, force=False,
         )
 
     def reingest_source(

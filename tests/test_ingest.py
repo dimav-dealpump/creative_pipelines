@@ -4,6 +4,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import uuid
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -602,3 +603,151 @@ def test_ingest_precut_clips_skips_duplicates(tmp_path):
     # Only 1 new asset (the other was skipped)
     assert len(result_ids) == 1
     assert mock_db.insert_source_video.call_count == 1
+
+
+class TestDriveIngestion:
+    """Tests for Drive-specific ingestion methods."""
+
+    def _make_ingestor(self, tmp_path, drive_connector=None):
+        db = MagicMock()
+        db.get_source_by_drive_id.return_value = None
+        db.insert_source_video.return_value = uuid.uuid4()
+        db.insert_asset.return_value = uuid.uuid4()
+
+        embedding = MagicMock()
+        embedding.embed_video_representative.return_value = np.zeros(1152, dtype=np.float32)
+        embedding.compute_style_vector.return_value = np.zeros(149, dtype=np.float32)
+        embedding.embed_text.return_value = np.zeros(1152, dtype=np.float32)
+        embedding.embed_image.return_value = np.zeros(1152, dtype=np.float32)
+
+        from src.assets.ingest import AssetIngestor
+        return AssetIngestor(
+            db=db, embedding_service=embedding,
+            assets_dir=tmp_path / "assets", drive_connector=drive_connector,
+        )
+
+    def test_ingest_from_drive_raises_without_connector(self, tmp_path):
+        ingestor = self._make_ingestor(tmp_path, drive_connector=None)
+        with pytest.raises(ValueError, match="DriveConnector"):
+            ingestor.ingest_from_drive("file123")
+
+    def test_ingest_from_drive_skips_existing(self, tmp_path):
+        drive = MagicMock()
+        ingestor = self._make_ingestor(tmp_path, drive_connector=drive)
+        existing = MagicMock()
+        existing.id = uuid.uuid4()
+        ingestor.db.get_source_by_drive_id.return_value = existing
+        result = ingestor.ingest_from_drive("file123")
+        assert result.skipped is True
+        assert result.source_video_id == existing.id
+        drive.download_to_temp.assert_not_called()
+
+    @requires_ffmpeg
+    def test_ingest_from_drive_full_flow(self, tmp_path):
+        from src.assets.drive import DriveVideoInfo
+        video_path = tmp_path / "temp_download" / "test.mp4"
+        video_path.parent.mkdir(parents=True)
+        subprocess.run([
+            "ffmpeg", "-y", "-f", "lavfi",
+            "-i", "color=c=red:s=1080x1920:d=2:r=30",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video_path),
+        ], capture_output=True, text=True, check=True)
+
+        drive = MagicMock()
+        drive.get_file_info.return_value = DriveVideoInfo(
+            file_id="drive_abc", name="test.mp4", mime_type="video/mp4",
+            size_bytes=video_path.stat().st_size, folder_id="folder1",
+            folder_path="Assets/Raw", modified_time=datetime(2026, 1, 1),
+            already_ingested=False,
+        )
+        drive.download_to_temp.return_value = video_path
+
+        ingestor = self._make_ingestor(tmp_path, drive_connector=drive)
+        ingestor.auto_tag = MagicMock(return_value=["test_tag"])
+
+        result = ingestor.ingest_from_drive("drive_abc", tags=["test"], source="Google Drive")
+        assert result.skipped is False
+        assert result.scene_count >= 1
+        insert_call = ingestor.db.insert_source_video.call_args[0][0]
+        assert insert_call.file_path == "drive://drive_abc"
+        assert insert_call.drive_file_id == "drive_abc"
+        assert insert_call.drive_folder_id == "folder1"
+        assert insert_call.metadata.get("file_hash") is not None
+
+    @requires_ffmpeg
+    def test_ingest_from_drive_cleans_temp_on_error(self, tmp_path):
+        from src.assets.drive import DriveVideoInfo
+        video_path = tmp_path / "temp_download" / "test.mp4"
+        video_path.parent.mkdir(parents=True)
+        subprocess.run([
+            "ffmpeg", "-y", "-f", "lavfi",
+            "-i", "color=c=red:s=1080x1920:d=1:r=30",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video_path),
+        ], capture_output=True, text=True, check=True)
+
+        drive = MagicMock()
+        drive.get_file_info.return_value = DriveVideoInfo(
+            file_id="drive_err", name="test.mp4", mime_type="video/mp4",
+            size_bytes=1000, folder_id="f1", folder_path="Assets",
+            modified_time=datetime(2026, 1, 1), already_ingested=False,
+        )
+        drive.download_to_temp.return_value = video_path
+
+        ingestor = self._make_ingestor(tmp_path, drive_connector=drive)
+        ingestor.db.insert_source_video.side_effect = RuntimeError("DB error")
+
+        with pytest.raises(RuntimeError, match="DB error"):
+            ingestor.ingest_from_drive("drive_err")
+        assert not video_path.parent.exists()
+
+    def test_ingest_from_drive_with_force_deletes_existing(self, tmp_path):
+        from src.assets.drive import DriveVideoInfo
+        drive = MagicMock()
+        existing = MagicMock()
+        existing.id = uuid.uuid4()
+
+        ingestor = self._make_ingestor(tmp_path, drive_connector=drive)
+        ingestor.db.get_source_by_drive_id.return_value = existing
+
+        video_path = tmp_path / "temp" / "test.mp4"
+        video_path.parent.mkdir(parents=True)
+        video_path.write_bytes(b"fake video data")
+
+        drive.get_file_info.return_value = DriveVideoInfo(
+            file_id="drive_force", name="test.mp4", mime_type="video/mp4",
+            size_bytes=100, folder_id="f1", folder_path="Assets",
+            modified_time=datetime(2026, 1, 1), already_ingested=True,
+        )
+        drive.download_to_temp.return_value = video_path
+
+        try:
+            ingestor.ingest_from_drive("drive_force", force=True)
+        except Exception:
+            pass
+        ingestor.db.delete_source_video.assert_called_once_with(existing.id, cascade=True)
+
+    def test_ingest_drive_folder_partial_failure(self, tmp_path):
+        from src.assets.drive import DriveVideoInfo
+        drive = MagicMock()
+        drive.list_videos.return_value = [
+            DriveVideoInfo(
+                file_id=f"v{i}", name=f"v{i}.mp4", mime_type="video/mp4",
+                size_bytes=1000, folder_id="f1", folder_path="Assets",
+                modified_time=datetime(2026, 1, 1), already_ingested=False,
+            )
+            for i in range(3)
+        ]
+
+        ingestor = self._make_ingestor(tmp_path, drive_connector=drive)
+
+        call_log = []
+        def tracked_ingest(file_id, **kwargs):
+            call_log.append(file_id)
+            if file_id == "v1":
+                raise RuntimeError("v1 failed")
+            return IngestResult(source_video_id=uuid.uuid4(), scene_count=1)
+        ingestor.ingest_from_drive = tracked_ingest
+
+        results = ingestor.ingest_drive_folder(folder_id="f1", recursive=False)
+        assert len(results) == 2
+        assert len(call_log) == 3
