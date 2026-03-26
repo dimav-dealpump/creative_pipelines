@@ -560,15 +560,22 @@ def render_generate_page() -> None:
     """Main entry point for the Generate Ad page."""
     step = st.session_state.get("wizard_step", 1)
 
-    # Clickable step navigation — completed steps are buttons, current is bold
+    # Step navigation — any step with data is clickable, current is bold
     step_labels = ["Brief Input", "Review Segments", "Review Assets", "Results"]
+    # Determine which steps have data and can be navigated to
+    step_has_data = {
+        1: True,  # always available
+        2: st.session_state.get("processed_brief") is not None,
+        3: st.session_state.get("selection_result") is not None,
+        4: st.session_state.get("render_result") is not None,
+    }
     cols = st.columns(len(step_labels))
     for i, (col, label) in enumerate(zip(cols, step_labels), 1):
-        if i < step:
+        if i == step:
+            col.markdown(f"**{i}. {label}** ←")
+        elif step_has_data[i]:
             if col.button(f"{i}. {label}", key=f"nav_step_{i}"):
                 _navigate_to(i)
-        elif i == step:
-            col.markdown(f"**{i}. {label}** ←")
         else:
             col.markdown(f":gray[{i}. {label}]")
 
