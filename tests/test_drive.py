@@ -176,7 +176,7 @@ class TestDriveListVideos:
                 },
             ]
         }
-        connector.db.find_source_by_drive_id.return_value = None
+        connector.db.get_source_by_drive_id.return_value = None
 
         videos = connector.list_videos(folder_id="root_folder")
 
@@ -222,7 +222,7 @@ class TestDriveListVideos:
         def _db_side_effect(file_id: str):
             return MagicMock() if file_id == "vid_known" else None
 
-        connector.db.find_source_by_drive_id.side_effect = _db_side_effect
+        connector.db.get_source_by_drive_id.side_effect = _db_side_effect
 
         videos = connector.list_videos(folder_id="root_folder")
 
@@ -253,7 +253,7 @@ class TestDriveListVideos:
                 "parents": [],
             },
         ]
-        connector.db.find_source_by_drive_id.return_value = None
+        connector.db.get_source_by_drive_id.return_value = None
 
         info = connector.get_file_info("file_abc")
 

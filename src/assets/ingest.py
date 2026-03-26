@@ -445,35 +445,41 @@ class AssetIngestor:
         source_video_id = self.db.insert_source_video(source_record)
         logger.info("Inserted source_video %s for Drive file %s", source_video_id, file_id)
 
-        scenes = _detect_scenes(temp_path, threshold=scene_threshold)
-        logger.info("Detected %d scene(s) in Drive file %s", len(scenes), drive_info.name)
+        try:
+            scenes = _detect_scenes(temp_path, threshold=scene_threshold)
+            logger.info("Detected %d scene(s) in Drive file %s", len(scenes), drive_info.name)
 
-        asset_ids: list[uuid.UUID] = []
-        for i, (start_sec, end_sec) in enumerate(scenes):
-            scene_filename = f"{source_video_id}_scene_{i:03d}.mp4"
-            scene_path = self.scenes_dir / scene_filename
-            _split_and_reencode(temp_path, scene_path, start_sec, end_sec)
-            scene_meta = _ffprobe_metadata(scene_path)
-            content_embedding = self.embedding_service.embed_video_representative(scene_path)
-            style_embedding = self.embedding_service.compute_style_vector(scene_path)
-            auto_tags = self.auto_tag(scene_path)
-            all_tags = list(set((tags or []) + auto_tags))
+            asset_ids: list[uuid.UUID] = []
+            for i, (start_sec, end_sec) in enumerate(scenes):
+                scene_filename = f"{source_video_id}_scene_{i:03d}.mp4"
+                scene_path = self.scenes_dir / scene_filename
+                _split_and_reencode(temp_path, scene_path, start_sec, end_sec)
+                scene_meta = _ffprobe_metadata(scene_path)
+                content_embedding = self.embedding_service.embed_video_representative(scene_path)
+                style_embedding = self.embedding_service.compute_style_vector(scene_path)
+                auto_tags = self.auto_tag(scene_path)
+                all_tags = list(set((tags or []) + auto_tags))
 
-            asset_record = AssetRecord(
-                file_path=str(scene_path), filename=scene_filename,
-                source_video_id=source_video_id, scene_index=i,
-                start_sec=start_sec, end_sec=end_sec,
-                duration_seconds=scene_meta["duration_seconds"],
-                resolution_w=scene_meta["resolution_w"], resolution_h=scene_meta["resolution_h"],
-                fps=scene_meta["fps"], file_size_bytes=scene_meta["file_size_bytes"],
-                content_embedding=content_embedding, style_embedding=style_embedding,
-                scene_type=scene_type, tags=all_tags, source=source,
-            )
-            asset_id = self.db.insert_asset(asset_record)
-            asset_ids.append(asset_id)
-            logger.info("Inserted asset %s (scene %d/%d)", asset_id, i + 1, len(scenes))
+                asset_record = AssetRecord(
+                    file_path=str(scene_path), filename=scene_filename,
+                    source_video_id=source_video_id, scene_index=i,
+                    start_sec=start_sec, end_sec=end_sec,
+                    duration_seconds=scene_meta["duration_seconds"],
+                    resolution_w=scene_meta["resolution_w"], resolution_h=scene_meta["resolution_h"],
+                    fps=scene_meta["fps"], file_size_bytes=scene_meta["file_size_bytes"],
+                    content_embedding=content_embedding, style_embedding=style_embedding,
+                    scene_type=scene_type, tags=all_tags, source=source,
+                )
+                asset_id = self.db.insert_asset(asset_record)
+                asset_ids.append(asset_id)
+                logger.info("Inserted asset %s (scene %d/%d)", asset_id, i + 1, len(scenes))
 
-        self.db.update_scene_count(source_video_id, len(scenes))
+            self.db.update_scene_count(source_video_id, len(scenes))
+        except Exception:
+            # Clean up the partially-ingested source and any assets
+            self.db.delete_source_video(source_video_id, cascade=True)
+            raise
+
         return IngestResult(
             source_video_id=source_video_id, asset_ids=asset_ids,
             scene_count=len(scenes), skipped=False,
@@ -528,7 +534,8 @@ class AssetIngestor:
         logger.info("Deleted old source_video %s for re-ingestion from Drive", source_video_id)
         return self.ingest_from_drive(
             source.drive_file_id, scene_type=old_scene_type, tags=old_tags,
-            source=old_source_field, scene_threshold=scene_threshold, force=False,
+            source=old_source_field, scene_threshold=scene_threshold,
+            force=False,  # Old data already deleted above; no need to force-delete again
         )
 
     def reingest_source(

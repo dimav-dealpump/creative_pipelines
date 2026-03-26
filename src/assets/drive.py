@@ -130,6 +130,7 @@ class DriveConnector:
             if creds.expired and creds.refresh_token:
                 creds.refresh(Request())
                 token_path.write_text(creds.to_json())
+                token_path.chmod(0o600)
             else:
                 creds = None
 
@@ -138,6 +139,7 @@ class DriveConnector:
             flow = InstalledAppFlow.from_client_secrets_file(str(creds_path), _SCOPES)
             creds = flow.run_local_server(port=0)
             token_path.write_text(creds.to_json())
+            token_path.chmod(0o600)
 
         self.service = build("drive", "v3", credentials=creds)
         logger.info("Google Drive authenticated successfully")
@@ -160,8 +162,11 @@ class DriveConnector:
         no parents are returned, then joins the collected names in order.
         """
         parts: list[str] = []
-        current_id = folder_id
-        while True:
+        current_id: str | None = folder_id
+        seen: set[str] = set()
+        max_depth = 50
+        while current_id and current_id not in seen and len(parts) < max_depth:
+            seen.add(current_id)
             result = (
                 self.service.files()
                 .get(fileId=current_id, fields="id,name,parents")
@@ -176,19 +181,26 @@ class DriveConnector:
         return "/".join(parts)
 
     def _parse_drive_datetime(self, dt_str: str) -> datetime:
-        """Parse a Drive API ISO 8601 datetime string into a :class:`datetime`."""
+        """Parse a Drive API ISO 8601 datetime string into a timezone-aware :class:`datetime`."""
         # Drive returns strings like "2026-01-15T10:30:00.000Z"
-        dt_str = dt_str.rstrip("Z")
-        if "." in dt_str:
-            return datetime.strptime(dt_str, "%Y-%m-%dT%H:%M:%S.%f")
-        return datetime.strptime(dt_str, "%Y-%m-%dT%H:%M:%S")
+        # Replace Z with +00:00 so fromisoformat returns a timezone-aware datetime (UTC).
+        return datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
+
+    def _handle_api_error(self, exc: Exception, context: str = "") -> None:
+        """Convert Google API errors to custom exceptions."""
+        error_str = str(exc)
+        if "404" in error_str or "notFound" in error_str:
+            raise DriveNotFoundError(f"{context}: not found on Drive") from exc
+        if "403" in error_str or "rateLimitExceeded" in error_str:
+            raise DriveQuotaError(f"Drive API quota exceeded: {exc}") from exc
+        raise DriveDownloadError(f"{context}: {exc}") from exc
 
     def _file_to_video_info(
         self, file_data: dict[str, Any], folder_path: str
     ) -> DriveVideoInfo:
         """Convert a Drive API file dict to a :class:`DriveVideoInfo`."""
         folder_id = (file_data.get("parents") or [""])[0]
-        already_ingested = self.db.find_source_by_drive_id(file_data["id"]) is not None
+        already_ingested = self.db.get_source_by_drive_id(file_data["id"]) is not None
         return DriveVideoInfo(
             file_id=file_data["id"],
             name=file_data["name"],
@@ -239,7 +251,10 @@ class DriveConnector:
                 if page_token:
                     kwargs["pageToken"] = page_token
 
-                response = self.service.files().list(**kwargs).execute()
+                try:
+                    response = self.service.files().list(**kwargs).execute()
+                except Exception as exc:
+                    self._handle_api_error(exc, f"list_videos(folder={current_folder_id})")
                 for f in response.get("files", []):
                     videos.append(self._file_to_video_info(f, folder_path))
 
@@ -253,11 +268,14 @@ class DriveConnector:
                     "and mimeType = 'application/vnd.google-apps.folder' "
                     "and trashed = false"
                 )
-                sub_response = (
-                    self.service.files()
-                    .list(q=sub_query, fields="files(id,name)", pageSize=100)
-                    .execute()
-                )
+                try:
+                    sub_response = (
+                        self.service.files()
+                        .list(q=sub_query, fields="files(id,name)", pageSize=100)
+                        .execute()
+                    )
+                except Exception as exc:
+                    self._handle_api_error(exc, f"list_videos subfolders(folder={current_folder_id})")
                 for sub in sub_response.get("files", []):
                     sub_path = f"{folder_path}/{sub['name']}"
                     folders_to_scan.append((sub["id"], sub_path))
@@ -278,11 +296,14 @@ class DriveConnector:
             "and mimeType = 'application/vnd.google-apps.folder' "
             "and trashed = false"
         )
-        response = (
-            self.service.files()
-            .list(q=query, fields="files(id,name)", pageSize=100)
-            .execute()
-        )
+        try:
+            response = (
+                self.service.files()
+                .list(q=query, fields="files(id,name)", pageSize=100)
+                .execute()
+            )
+        except Exception as exc:
+            self._handle_api_error(exc, f"list_folders(parent={root})")
         folders = response.get("files", [])
 
         result: list[DriveFolderInfo] = []
@@ -290,34 +311,40 @@ class DriveConnector:
             fid = folder["id"]
             folder_path = f"{parent_path}/{folder['name']}"
 
-            video_resp = (
-                self.service.files()
-                .list(
-                    q=(
-                        f"'{fid}' in parents "
-                        "and mimeType contains 'video/' "
-                        "and trashed = false"
-                    ),
-                    fields="files(id)",
-                    pageSize=1000,
+            try:
+                video_resp = (
+                    self.service.files()
+                    .list(
+                        q=(
+                            f"'{fid}' in parents "
+                            "and mimeType contains 'video/' "
+                            "and trashed = false"
+                        ),
+                        fields="files(id)",
+                        pageSize=1000,
+                    )
+                    .execute()
                 )
-                .execute()
-            )
+            except Exception as exc:
+                self._handle_api_error(exc, f"list_folders video_count(folder={fid})")
             video_count = len(video_resp.get("files", []))
 
-            sub_resp = (
-                self.service.files()
-                .list(
-                    q=(
-                        f"'{fid}' in parents "
-                        "and mimeType = 'application/vnd.google-apps.folder' "
-                        "and trashed = false"
-                    ),
-                    fields="files(id)",
-                    pageSize=1000,
+            try:
+                sub_resp = (
+                    self.service.files()
+                    .list(
+                        q=(
+                            f"'{fid}' in parents "
+                            "and mimeType = 'application/vnd.google-apps.folder' "
+                            "and trashed = false"
+                        ),
+                        fields="files(id)",
+                        pageSize=1000,
+                    )
+                    .execute()
                 )
-                .execute()
-            )
+            except Exception as exc:
+                self._handle_api_error(exc, f"list_folders subfolder_count(folder={fid})")
             subfolder_count = len(sub_resp.get("files", []))
 
             result.append(
@@ -335,14 +362,17 @@ class DriveConnector:
     def get_file_info(self, file_id: str) -> DriveVideoInfo:
         """Fetch metadata for a single Drive file by *file_id*."""
         self._ensure_authenticated()
-        file_data = (
-            self.service.files()
-            .get(
-                fileId=file_id,
-                fields="id,name,mimeType,size,parents,modifiedTime",
+        try:
+            file_data = (
+                self.service.files()
+                .get(
+                    fileId=file_id,
+                    fields="id,name,mimeType,size,parents,modifiedTime",
+                )
+                .execute()
             )
-            .execute()
-        )
+        except Exception as exc:
+            self._handle_api_error(exc, f"get_file_info({file_id})")
         folder_id = (file_data.get("parents") or [""])[0]
         folder_path = self._resolve_folder_path(folder_id) if folder_id else ""
         return self._file_to_video_info(file_data, folder_path)
@@ -366,11 +396,14 @@ class DriveConnector:
         self._ensure_authenticated()
 
         # Size guard — fetch metadata first
-        meta = (
-            self.service.files()
-            .get(fileId=file_id, fields="size,name")
-            .execute()
-        )
+        try:
+            meta = (
+                self.service.files()
+                .get(fileId=file_id, fields="size,name")
+                .execute()
+            )
+        except Exception as exc:
+            self._handle_api_error(exc, f"download_to_temp({file_id})")
         size_bytes = int(meta.get("size", 0))
         max_bytes = self.config.google_drive_max_file_size_gb * 1024 ** 3
         if size_bytes > max_bytes:
