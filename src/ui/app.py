@@ -87,10 +87,10 @@ def main() -> None:
 
     # --- Route to page ---
     if page == "Generate Ad":
-        from src.ui.pages.generate import render_generate_page
+        from src.ui.views.generate import render_generate_page
         render_generate_page()
     elif page == "Asset Library":
-        from src.ui.pages.library import render_library_page
+        from src.ui.views.library import render_library_page
         render_library_page()
 
 
