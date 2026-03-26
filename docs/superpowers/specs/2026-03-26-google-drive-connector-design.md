@@ -6,7 +6,7 @@ Add Google Drive as the primary asset source. Videos live on Drive (read-only); 
 
 ## Architecture
 
-`DriveConnector` (`src/assets/drive.py`) is a stateless wrapper around the Google Drive v3 API. It handles OAuth2 authentication, file listing, and downloading to a temp directory. It depends on `Settings` for config paths and `AssetDatabase` for checking ingestion status (`already_ingested` flag).
+`DriveConnector` (`src/assets/drive.py`) is a stateless wrapper around the Google Drive v3 API. It handles OAuth2 authentication, file listing, and downloading to a temp directory. It depends on `Settings` for config paths and `AssetDatabase` for checking ingestion status (`already_ingested` flag). This coupling is a pragmatic trade-off: it keeps the `list_videos` API simple for callers at the cost of requiring a DB connection. If Drive needs to be used without a DB in the future, the `already_ingested` enrichment can be extracted to a separate utility.
 
 `AssetIngestor` gains three new methods that use `DriveConnector`: `ingest_from_drive()`, `ingest_drive_folder()`, and `reingest_from_drive()`. The flow is: download to temp -> run existing scene detection + embedding pipeline -> delete temp file (always, even on error). Existing `ingest_file()` and `ingest_directory()` are unchanged.
 
@@ -84,7 +84,9 @@ class DriveConnector:
         # List subfolders with video/subfolder counts.
 
     def download_to_temp(self, file_id: str, filename: str | None = None,
-                         progress_callback: callable | None = None) -> Path:
+                         progress_callback: Callable[[int, int], None] | None = None) -> Path:
+        # Check file size against config.google_drive_max_file_size_gb (default 10GB).
+        # Raise DriveDownloadError if file exceeds limit.
         # Create temp dir under config.google_drive_temp_dir.
         # Download with MediaIoBaseDownload, chunk_size=50MB.
         # Call progress_callback(bytes_downloaded, total_bytes) per chunk.
@@ -116,9 +118,11 @@ ALTER TABLE source_videos ADD COLUMN drive_size_bytes  BIGINT;
 CREATE INDEX IF NOT EXISTS idx_drive_file_id ON source_videos (drive_file_id);
 ```
 
-For Drive-sourced videos, `file_path` is set to `"drive://{drive_file_id}"` — an explicit synthetic value indicating no local original exists. Existing `file_path` UNIQUE constraint still works. Dedup for Drive files uses `drive_file_id` (not file_hash).
+For Drive-sourced videos, `file_path` is set to `"drive://{drive_file_id}"` — an explicit synthetic value indicating no local original exists. Existing `file_path` UNIQUE constraint still works. Primary dedup for Drive files uses `drive_file_id`. Additionally, `file_hash` is computed after download and stored in `metadata` JSONB (same as local ingestion), providing cross-method dedup protection if someone later ingests the same video locally.
 
 For local ingestion, all `drive_*` columns remain NULL. No behavioral change.
+
+**Migration strategy:** The `migrate()` method uses `CREATE TABLE IF NOT EXISTS`, which only runs on fresh DBs. For existing databases, add conditional `ALTER TABLE` logic that checks column existence via `information_schema.columns` before adding each new column. This is idempotent and safe to run multiple times.
 
 **Updated `SourceVideoRecord` dataclass:**
 
@@ -188,12 +192,13 @@ def ingest_from_drive(
 
 Steps:
 1. Check `self.drive` is not None (raise if missing).
-2. `db.get_source_by_drive_id(file_id)` — if exists and not `force`, skip (return `IngestResult(skipped=True)`).
+2. `db.get_source_by_drive_id(file_id)` — if exists and not `force`, skip (return `IngestResult(source_video_id=existing.id, skipped=True)`). If `force=True` and exists, delete existing source_videos row + cascade assets (same as `reingest_from_drive`), then proceed with fresh ingestion.
 3. `drive.get_file_info(file_id)` -> metadata (name, folder, size, modified_time).
 4. `drive.download_to_temp(file_id)` -> `temp_path`.
 5. `try`:
    - `_ffprobe_metadata(temp_path)` -> duration, resolution, fps.
-   - Build `SourceVideoRecord` with `file_path="drive://{file_id}"`, `filename=drive_info.name`, `drive_file_id=file_id`, `drive_folder_id=drive_info.folder_id`, `drive_folder_path=drive_info.folder_path`, `drive_filename=drive_info.name`, `drive_modified_at=drive_info.modified_time`, `drive_size_bytes=drive_info.size_bytes`.
+   - Compute `file_hash` (SHA-256, first 16 chars) of the downloaded temp file for cross-method dedup.
+   - Build `SourceVideoRecord` with `file_path="drive://{file_id}"`, `filename=drive_info.name`, `drive_file_id=file_id`, `drive_folder_id=drive_info.folder_id`, `drive_folder_path=drive_info.folder_path`, `drive_filename=drive_info.name`, `drive_modified_at=drive_info.modified_time`, `drive_size_bytes=drive_info.size_bytes`, `metadata={"file_hash": file_hash}`.
    - `db.insert_source_video(record)` -> `source_video_id`.
    - `_detect_scenes(temp_path, threshold)` -> scene boundaries.
    - For each scene: split to `scenes/{source_video_id}_scene_{i:03d}.mp4`, embed, auto-tag, insert asset.
@@ -231,9 +236,9 @@ Steps:
 1. `db.get_source_video(source_video_id)` -> get `drive_file_id`.
 2. Raise error if `drive_file_id` is None (local-only source, can't re-download).
 3. Preserve old metadata (scene_type, tags, source) from existing assets.
-4. Delete all scene clips + asset rows for this source.
+4. Delete source_videos row + cascade all scene clips and asset rows (matches existing `reingest_source` pattern via `db.delete_source_video(source_video_id, cascade=True)`).
 5. Re-download from Drive via `drive.download_to_temp(drive_file_id)`.
-6. `try`: re-process (same as `ingest_from_drive` steps 5). `finally`: delete temp.
+6. `try`: re-process — create new source_videos row + scenes (same as `ingest_from_drive` steps 5, using preserved metadata). `finally`: delete temp.
 
 ### 4. `src/config.py` — New Fields
 
@@ -244,11 +249,12 @@ class Settings(BaseSettings):
     google_drive_token_path: str = "token.json"
     google_drive_folder_id: str = ""
     google_drive_temp_dir: str = "/tmp/creative-pipeline"
+    google_drive_max_file_size_gb: float = 10.0  # reject downloads larger than this
 ```
 
 ### 5. `src/cli.py` — `drive` Subcommand Group
 
-Add a `drive` subcommand at the top level (alongside `render`, `generate`, `assets`):
+Add a `drive` subcommand at the top level (alongside `render`, `generate`, `assets`). Drive is top-level rather than under `assets` because `drive auth`, `drive ls`, and `drive folders` are Drive operations, not asset operations. Ingestion commands (`drive ingest`, `drive ingest-folder`, `drive reingest`) bridge both domains but live under `drive` for discoverability:
 
 ```
 python -m src drive auth
@@ -317,6 +323,7 @@ drive-ingest:
 - `test_download_to_temp_creates_and_returns_path` — mock MediaIoBaseDownload, verify file exists
 - `test_download_to_temp_cleans_up_on_error` — mock download to raise, verify temp cleaned
 - `test_list_folders_returns_folder_info` — mock files().list() for folders
+- `test_download_rejects_oversized_file` — mock file info with size > max_file_size_gb, verify DriveDownloadError
 
 **`tests/test_ingest.py`** (additions to existing):
 - `test_ingest_from_drive_full_flow` — mock DriveConnector.download_to_temp to return real dummy video, verify source_videos row has drive_file_id, assets rows exist, temp deleted
@@ -324,6 +331,8 @@ drive-ingest:
 - `test_ingest_from_drive_cleans_temp_on_error` — mock embedding to raise, verify temp still deleted
 - `test_reingest_from_drive_deletes_old_scenes` — create source with scenes, reingest, verify old clips deleted
 - `test_ingest_from_drive_with_force_reingests` — existing drive_file_id + force=True, verify re-ingestion
+- `test_ingest_drive_folder_partial_failure` — mock one file to fail embedding, verify other files still ingested
+- `test_list_source_videos_by_folder` — insert sources with different drive_folder_ids, verify filtering
 
 ## Not in Scope
 
@@ -334,3 +343,5 @@ drive-ingest:
 - Destructive schema migration (additive columns only)
 - Async/background processing
 - Watch/polling mode
+- Multi-folder file parents (Google Drive files assumed single-parent; multi-parent is rare in newer Drive model)
+- Windows support for temp dir (hardcoded /tmp default; configurable via env var)
