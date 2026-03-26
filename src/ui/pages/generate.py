@@ -6,8 +6,9 @@ from pathlib import Path
 
 import streamlit as st
 
-from src.pipeline.brief_processor import CreativeBrief, ScriptSegment, StyleConfig
-from src.ui.pipeline_runner import PipelineRunner, VOICE_OPTIONS
+from src.ui.pipeline_runner import (
+    CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig, VOICE_OPTIONS,
+)
 from src.ui.state import reset_to_step
 
 logger = logging.getLogger(__name__)
@@ -188,6 +189,13 @@ def _render_step2() -> None:
                 if e["duration"] <= 0:
                     st.error(f"Segment {i + 1} has invalid duration.")
                     return
+
+            runner = _get_runner()
+            if runner.asset_count() == 0:
+                st.warning(
+                    "No assets in database. Go to Asset Library to ingest videos first."
+                )
+                return
 
             try:
                 st.session_state["running"] = True
@@ -382,15 +390,16 @@ def _render_step4() -> None:
         })
     st.table(breakdown_rows)
 
-    # Download
+    # Download — cache the video bytes so they aren't re-read on every rerun
     if result.output_path.exists():
-        with open(result.output_path, "rb") as f:
-            st.download_button(
-                "Download Video",
-                data=f.read(),
-                file_name=result.output_path.name,
-                mime="video/mp4",
-            )
+        if "download_video_bytes" not in st.session_state:
+            st.session_state["download_video_bytes"] = result.output_path.read_bytes()
+        st.download_button(
+            "Download Video",
+            data=st.session_state["download_video_bytes"],
+            file_name=result.output_path.name,
+            mime="video/mp4",
+        )
 
     # Approve / Reject
     col1, col2, col3 = st.columns(3)

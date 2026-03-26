@@ -19,9 +19,10 @@ _DEFAULTS: dict[str, Any] = {
 
 # Keys to clear when resetting to a given step
 _CLEAR_FROM_STEP: dict[int, list[str]] = {
-    1: ["creative_brief", "processed_brief", "edited_segments", "selection_result", "render_result"],
-    2: ["selection_result", "render_result"],
-    3: ["render_result"],
+    1: ["creative_brief", "processed_brief", "edited_segments",
+        "selection_result", "render_result", "download_video_bytes"],
+    2: ["selection_result", "render_result", "download_video_bytes"],
+    3: ["render_result", "download_video_bytes"],
 }
 
 

@@ -12,10 +12,17 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
+class _ManagedRunner(PipelineRunner):
+    """PipelineRunner with __del__ for st.cache_resource cleanup."""
+
+    def __del__(self) -> None:
+        self.close()
+
+
 @st.cache_resource
-def get_runner() -> PipelineRunner:
-    """Create a singleton PipelineRunner (cached across reruns)."""
-    return PipelineRunner()
+def get_runner() -> _ManagedRunner:
+    """Create a singleton PipelineRunner (cached across reruns, auto-cleanup)."""
+    return _ManagedRunner()
 
 
 def main() -> None:

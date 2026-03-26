@@ -32,6 +32,18 @@ from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
 
 logger = logging.getLogger(__name__)
 
+# Re-export pipeline types for UI pages (so pages never import pipeline internals)
+__all__ = [
+    "PipelineRunner",
+    "VOICE_OPTIONS",
+    "CreativeBrief",
+    "ScriptSegment",
+    "StyleConfig",
+    "ProcessedBrief",
+    "SelectionResult",
+    "RenderResult",
+]
+
 VOICE_OPTIONS: dict[str, str] = {
     "Test Voice": "8PPRuSWFeWFHOif8A4dJ",
 }

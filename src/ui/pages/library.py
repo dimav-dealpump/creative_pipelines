@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -182,6 +183,7 @@ def _render_upload_section() -> None:
         )
 
         if uploaded and st.button("Ingest"):
+            tmp_path = None
             try:
                 with tempfile.NamedTemporaryFile(
                     suffix=f"_{uploaded.name}", delete=False,
@@ -203,6 +205,9 @@ def _render_upload_section() -> None:
                     )
             except Exception as e:
                 st.error(f"Ingest failed: {e}")
+            finally:
+                if tmp_path and tmp_path.exists():
+                    tmp_path.unlink()
 
     elif upload_mode == "Directory":
         dir_path = st.text_input(
@@ -245,6 +250,7 @@ def _render_upload_section() -> None:
         )
 
         if uploaded_files and st.button("Ingest Clips"):
+            tmp_dir = None
             try:
                 tmp_dir = Path(tempfile.mkdtemp(prefix="precut_"))
                 for f in uploaded_files:
@@ -256,6 +262,9 @@ def _render_upload_section() -> None:
                 st.success(f"Ingested {len(asset_ids)} clips")
             except Exception as e:
                 st.error(f"Pre-cut ingest failed: {e}")
+            finally:
+                if tmp_dir and tmp_dir.exists():
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _render_storage_stats() -> None:
