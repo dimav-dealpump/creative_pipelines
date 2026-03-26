@@ -1,0 +1,321 @@
+"""Thin orchestration layer for the Streamlit UI.
+
+Wraps pipeline components so Streamlit pages never import pipeline internals
+directly. Replicates Stage2Pipeline._prepare_clips and _build_render_brief
+logic for the UI render flow.
+"""
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from uuid import UUID
+
+from src.assets.database import AssetDatabase, AssetRecord, SourceVideoRecord
+from src.assets.embeddings import EmbeddingService
+from src.assets.ingest import AssetIngestor
+from src.captions.ass_generator import CAPTION_PRESETS
+from src.config import settings
+from src.ffmpeg.transitions import TransitionEffect, TransitionType, get_available_transitions
+from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult
+from src.pipeline.brief_processor import (
+    BriefProcessor,
+    CreativeBrief,
+    ProcessedBrief,
+    ScriptSegment,
+    StyleConfig,
+)
+from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
+
+logger = logging.getLogger(__name__)
+
+VOICE_OPTIONS: dict[str, str] = {
+    "Test Voice": "8PPRuSWFeWFHOif8A4dJ",
+}
+
+
+class PipelineRunner:
+    """Thin orchestration layer for the Streamlit UI.
+
+    All heavy dependencies are created once in __init__ and shared across
+    method calls.  Streamlit pages should interact with the pipeline
+    exclusively through this class.
+    """
+
+    def __init__(self) -> None:
+        self.database = AssetDatabase(settings.database_url)
+        self.embedding_service = EmbeddingService()
+        self.brief_processor = BriefProcessor()
+        self.asset_selector = AssetSelector()
+        self.stage1 = Stage1Pipeline()
+        self.ingestor = AssetIngestor(
+            db=self.database,
+            embedding_service=self.embedding_service,
+            assets_dir=settings.assets_dir,
+        )
+
+    def close(self) -> None:
+        """Release resources (database connections, etc.)."""
+        try:
+            self.database.close()
+        except Exception:
+            logger.debug("Error closing database", exc_info=True)
+
+    # ------------------------------------------------------------------
+    # Generate Ad steps
+    # ------------------------------------------------------------------
+
+    def process_brief(self, brief: CreativeBrief) -> ProcessedBrief:
+        """Parse and validate a creative brief."""
+        return self.brief_processor.process(brief)
+
+    def select_assets(
+        self,
+        segments: list[ScriptSegment],
+        style_config: StyleConfig,
+    ) -> SelectionResult:
+        """Select matching assets for each script segment."""
+        return self.asset_selector.select(
+            segments, style_config, self.database, self.embedding_service,
+        )
+
+    def prepare_and_render(
+        self,
+        processed: ProcessedBrief,
+        selection: SelectionResult,
+        brief: CreativeBrief,
+    ) -> RenderResult:
+        """Prepare clips (trim if needed) and render via Stage1Pipeline.
+
+        Auto-generates a unique output path as ``output/ad_{timestamp}.mp4``.
+        """
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        output_path = Path(f"output/ad_{timestamp}.mp4")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        temp_dir = Path(tempfile.mkdtemp(prefix="ui_render_"))
+        try:
+            clip_paths = self._prepare_clips(selection.segment_assets, temp_dir)
+
+            transition = None
+            if brief.transition:
+                try:
+                    tt = TransitionType(brief.transition.lower())
+                except ValueError:
+                    raise ValueError(
+                        f"Unknown transition '{brief.transition}'. "
+                        f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
+                    ) from None
+                transition = TransitionEffect(name=tt, duration=brief.transition_duration)
+
+            caption_style = CAPTION_PRESETS.get(brief.caption_style)
+            if caption_style is None:
+                raise ValueError(
+                    f"Unknown caption_style '{brief.caption_style}'. "
+                    f"Available: {', '.join(sorted(CAPTION_PRESETS))}"
+                )
+
+            render_brief = RenderBrief(
+                script_text=processed.full_script,
+                clip_paths=clip_paths,
+                voice_id=brief.voice_id,
+                caption_style=caption_style,
+                resolution=(processed.platform_specs.width, processed.platform_specs.height),
+                transition=transition,
+                output_path=output_path,
+            )
+
+            result = self.stage1.render(render_brief)
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return result
+        except Exception:
+            logger.warning("Render failed — temp files at %s", temp_dir)
+            raise
+
+    def _prepare_clips(
+        self,
+        segment_assets_list: list[SegmentAssets],
+        temp_dir: Path,
+    ) -> list[Path]:
+        """Collect and trim clips for all segments.
+
+        Mirrors ``Stage2Pipeline._prepare_clips`` logic: drops trailing clips
+        when overshoot >= their duration, then trims the last clip via ffmpeg.
+        """
+        all_clips: list[Path] = []
+
+        for seg_idx, sa in enumerate(segment_assets_list):
+            if not sa.assets:
+                raise ValueError(f"Segment {seg_idx} has no assets")
+
+            if not sa.needs_trimming:
+                for asset in sa.assets:
+                    clip_path = Path(asset.file_path)
+                    if not clip_path.exists():
+                        raise FileNotFoundError(
+                            f"Clip missing: {clip_path} (asset {asset.id})"
+                        )
+                    all_clips.append(clip_path)
+                continue
+
+            # Trimming needed — work with a mutable copy of assets
+            assets = list(sa.assets)
+            for asset in assets:
+                if asset.duration_seconds is None:
+                    raise ValueError(
+                        f"Cannot trim segment {seg_idx}: asset '{asset.filename}' "
+                        f"has no duration_seconds"
+                    )
+            overshoot = sa.total_duration - sa.segment.target_duration
+
+            # Drop clips from end while overshoot >= last clip duration
+            while len(assets) > 1 and overshoot >= assets[-1].duration_seconds:
+                overshoot -= assets[-1].duration_seconds
+                assets.pop()
+
+            # Add untrimmed clips
+            for asset in assets[:-1]:
+                clip_path = Path(asset.file_path)
+                if not clip_path.exists():
+                    raise FileNotFoundError(
+                        f"Clip missing: {clip_path} (asset {asset.id})"
+                    )
+                all_clips.append(clip_path)
+
+            # Trim the last clip
+            last = assets[-1]
+            last_path = Path(last.file_path)
+            if not last_path.exists():
+                raise FileNotFoundError(
+                    f"Clip missing: {last_path} (asset {last.id})"
+                )
+
+            if overshoot > 0:
+                trimmed_dur = last.duration_seconds - overshoot
+                if trimmed_dur <= 0:
+                    raise ValueError(
+                        f"Cannot trim segment {seg_idx}: overshoot ({overshoot:.2f}s) "
+                        f"exceeds remaining clip duration ({last.duration_seconds}s)"
+                    )
+                trimmed_path = temp_dir / f"seg{seg_idx}_trimmed_{last.filename}"
+                result = subprocess.run(
+                    [
+                        "ffmpeg", "-y",
+                        "-i", str(last_path),
+                        "-t", f"{trimmed_dur:.3f}",
+                        "-c", "copy",
+                        str(trimmed_path),
+                    ],
+                    capture_output=True, text=True,
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(
+                        f"ffmpeg trim failed for {last_path}: {result.stderr}"
+                    )
+                all_clips.append(trimmed_path)
+            else:
+                all_clips.append(last_path)
+
+        return all_clips
+
+    # ------------------------------------------------------------------
+    # Asset Library
+    # ------------------------------------------------------------------
+
+    def search_assets(
+        self,
+        query: str,
+        tags: list[str] | None = None,
+        limit: int = 20,
+    ) -> list[AssetRecord]:
+        """Semantic search over ingested assets."""
+        embedding = self.embedding_service.embed_text(query)
+        filters = {"tags": tags} if tags else None
+        return self.database.search_by_content(embedding, limit=limit, filters=filters)
+
+    def list_assets(self, page: int = 1, page_size: int = 20) -> list[AssetRecord]:
+        """Paginated listing of all assets."""
+        return self.database.list_assets(page=page, page_size=page_size)
+
+    def list_source_videos(self) -> list[SourceVideoRecord]:
+        """List all ingested source videos."""
+        return self.database.list_source_videos()
+
+    def get_scenes_for_source(self, source_id: UUID) -> list[AssetRecord]:
+        """Get all scene clips for a given source video."""
+        return self.database.get_scenes_for_source(source_id)
+
+    def ingest_file(
+        self,
+        video_path: Path,
+        scene_type: str | None = None,
+        tags: list[str] | None = None,
+        source: str | None = None,
+        threshold: float = 27.0,
+    ):
+        """Ingest a single video file (scene-detect + embed)."""
+        return self.ingestor.ingest_file(
+            video_path,
+            scene_type=scene_type,
+            tags=tags,
+            source=source,
+            scene_threshold=threshold,
+        )
+
+    def ingest_directory(
+        self,
+        dir_path: Path,
+        scene_type: str | None = None,
+        tags: list[str] | None = None,
+        source: str | None = None,
+        threshold: float = 27.0,
+    ):
+        """Ingest all videos in a directory."""
+        return self.ingestor.ingest_directory(
+            dir_path,
+            recursive=False,
+            scene_type=scene_type,
+            tags=tags,
+            source=source,
+            scene_threshold=threshold,
+        )
+
+    def ingest_precut_clips(
+        self,
+        dir_path: Path,
+        tags: list[str] | None = None,
+        source: str | None = None,
+    ):
+        """Ingest pre-cut clips (no scene detection)."""
+        return self.ingestor.ingest_precut_clips(dir_path, tags=tags, source=source)
+
+    def reingest_source(self, source_id: UUID, threshold: float = 27.0):
+        """Re-run scene detection on a previously ingested source."""
+        return self.ingestor.reingest_source(source_id, scene_threshold=threshold)
+
+    def get_storage_stats(self) -> dict:
+        """Get storage statistics from the ingestor."""
+        return self.ingestor.get_storage_stats()
+
+    # ------------------------------------------------------------------
+    # UI option lists
+    # ------------------------------------------------------------------
+
+    def get_caption_presets(self) -> list[str]:
+        """Available caption style preset names."""
+        return list(CAPTION_PRESETS.keys())
+
+    def get_transition_types(self) -> list[str]:
+        """Available transition type names."""
+        return get_available_transitions()
+
+    def get_voice_options(self) -> dict[str, str]:
+        """Available voice display-name → voice-id mapping."""
+        return dict(VOICE_OPTIONS)
+
+    def asset_count(self) -> int:
+        """Total number of assets in the database."""
+        return self.database.count()
