@@ -71,3 +71,17 @@ class TestResetToStep:
         init_state(state)
         reset_to_step(state, 2)
         assert state["running"] is False
+
+    def test_reset_clears_download_video_bytes(self):
+        state = {}
+        init_state(state)
+        state["download_video_bytes"] = b"video data"
+        reset_to_step(state, 1)
+        assert state["download_video_bytes"] is None
+
+    def test_reset_to_step3_clears_download_bytes(self):
+        state = {}
+        init_state(state)
+        state["download_video_bytes"] = b"video data"
+        reset_to_step(state, 3)
+        assert state["download_video_bytes"] is None

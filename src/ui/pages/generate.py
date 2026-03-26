@@ -392,7 +392,7 @@ def _render_step4() -> None:
 
     # Download — cache the video bytes so they aren't re-read on every rerun
     if result.output_path.exists():
-        if "download_video_bytes" not in st.session_state:
+        if not st.session_state.get("download_video_bytes"):
             st.session_state["download_video_bytes"] = result.output_path.read_bytes()
         st.download_button(
             "Download Video",
