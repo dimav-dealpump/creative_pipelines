@@ -11,10 +11,10 @@ _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent.parent)
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
-import streamlit as st
+import streamlit as st  # noqa: E402
 
-from src.ui.pipeline_runner import PipelineRunner
-from src.ui.state import init_state
+from src.ui.pipeline_runner import PipelineRunner  # noqa: E402
+from src.ui.state import init_state  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -94,5 +94,4 @@ def main() -> None:
         render_library_page()
 
 
-if __name__ == "__main__":
-    main()
+main()

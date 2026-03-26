@@ -62,31 +62,59 @@ def _build_brief() -> CreativeBrief:
     return CreativeBrief(**kwargs)
 
 
+def _save_form_values() -> None:
+    """Persist form widget values so they survive Streamlit's key cleanup."""
+    st.session_state["_form"] = {
+        "brief_mode": st.session_state.get("brief_mode", "Structured"),
+        "hook_text": st.session_state.get("hook_text", ""),
+        "body_text": st.session_state.get("body_text", ""),
+        "cta_text": st.session_state.get("cta_text", ""),
+        "brief_freeform": st.session_state.get("brief_freeform", ""),
+        "creative_direction": st.session_state.get("creative_direction", ""),
+    }
+
+
+def _form_val(key: str, default: str = "") -> str:
+    """Get a saved form value (survives widget key cleanup on step changes)."""
+    form = st.session_state.get("_form", {})
+    return form.get(key, default)
+
+
 def _render_step1() -> None:
     """Step 1: Brief Input."""
     st.header("Step 1: Creative Brief")
 
-    st.radio("Input mode", ["Structured", "Free-form"], key="brief_mode", horizontal=True)
+    modes = ["Structured", "Free-form"]
+    default_mode = _form_val("brief_mode", "Structured")
+    mode_idx = modes.index(default_mode) if default_mode in modes else 0
+    st.radio("Input mode", modes, index=mode_idx, key="brief_mode", horizontal=True)
 
     if st.session_state.get("brief_mode") == "Free-form":
         st.text_area(
             "Brief text",
+            value=_form_val("brief_freeform"),
             placeholder="Describe your ad concept in a few sentences...",
             key="brief_freeform",
             height=150,
         )
     else:
-        st.text_input("Hook", placeholder="Grab attention in 3 seconds", key="hook_text")
-        st.text_area(
-            "Body",
-            placeholder="Main message, benefits, proof points",
-            key="body_text",
-            height=100,
+        st.text_input(
+            "Hook", value=_form_val("hook_text"),
+            placeholder="Grab attention in 3 seconds", key="hook_text",
         )
-        st.text_input("CTA", placeholder="Shop now / Learn more / Download", key="cta_text")
+        st.text_area(
+            "Body", value=_form_val("body_text"),
+            placeholder="Main message, benefits, proof points",
+            key="body_text", height=100,
+        )
+        st.text_input(
+            "CTA", value=_form_val("cta_text"),
+            placeholder="Shop now / Learn more / Download", key="cta_text",
+        )
 
     st.text_area(
         "Creative Direction",
+        value=_form_val("creative_direction"),
         placeholder="e.g. Warm tones, fast cuts, lifestyle feel",
         key="creative_direction",
         height=80,
@@ -103,6 +131,7 @@ def _render_step1() -> None:
 
         try:
             st.session_state["running"] = True
+            _save_form_values()
             brief = _build_brief()
             with st.spinner("Processing brief..."):
                 processed = runner.process_brief(brief)
