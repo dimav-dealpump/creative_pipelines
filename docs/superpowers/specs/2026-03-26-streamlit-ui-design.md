@@ -19,9 +19,10 @@ The UI module (`src/ui/`) orchestrates the same pipeline building blocks (BriefP
 ### Orchestration layer
 
 `src/ui/pipeline_runner.py` is a thin wrapper that:
-- Instantiates and manages pipeline components (database, embedding service, brief processor, asset selector, stage1)
+- Instantiates and manages pipeline components (database, embedding service, brief processor, asset selector, stage1, asset ingestor)
 - Exposes methods for each pipeline step and asset library operations
-- Handles resource lifecycle (DB connections)
+- Handles resource lifecycle (DB connections via `st.cache_resource` with destructor for cleanup)
+- Exposes read-only accessors for UI option lists (caption presets, transition types) so pages never import pipeline internals
 
 The Streamlit pages call `PipelineRunner` methods — they never import pipeline internals directly.
 
@@ -62,7 +63,16 @@ src/ui/
 
 ### Main area — 4-step wizard
 
-Steps are tracked via `st.session_state["wizard_step"]` (1–4). Each step renders conditionally. "Back" buttons allow returning to previous steps (resetting downstream state).
+Steps are tracked via `st.session_state["wizard_step"]` (1–4). Each step renders conditionally. "Back" buttons allow returning to previous steps (resetting downstream state). Buttons are disabled during long operations to prevent double-clicks.
+
+**Back-button state reset rules:**
+- Back to step 1: clears `processed_brief`, `edited_segments`, `selection_result`, `render_result`
+- Back to step 2: clears `selection_result`, `render_result`
+- Back to step 3: clears `render_result`
+
+**Error handling:** All pipeline calls are wrapped in try/except. Errors are displayed via `st.error(str(e))`. The wizard step does NOT advance on failure.
+
+**Empty library guard:** Before step 2 (asset selection), check `database.count() == 0`. If empty, show `st.warning` directing user to the Asset Library page.
 
 #### Step 1: Brief Input
 
@@ -87,7 +97,7 @@ Steps are tracked via `st.session_state["wizard_step"]` (1–4). Each step rende
   - Target duration — `st.number_input` (editable)
   - Visual style hint — `st.text_input` (editable)
 - Full script preview (read-only, concatenated from segment texts)
-- "Select Assets" button → builds updated segments from edited fields, calls `PipelineRunner.select_assets()`
+- "Select Assets" button → builds updated segments from edited fields, validates (non-empty text, positive duration, at least one search query), calls `PipelineRunner.select_assets()`
 - "Back to Brief" button → return to step 1
 - On success: advance to step 3
 
@@ -169,10 +179,22 @@ During long operations (brief processing, asset selection, rendering), use `st.s
 
 ```python
 class PipelineRunner:
-    """Thin orchestration layer for the Streamlit UI."""
+    """Thin orchestration layer for the Streamlit UI.
+
+    Reuses clip preparation and render brief construction logic from
+    Stage2Pipeline (extracted as private methods or reimplemented).
+    The prepare_and_render method handles: clip trimming via ffmpeg,
+    temp directory management, transition/caption resolution, and
+    Stage1Pipeline.render() invocation — mirroring Stage2Pipeline._prepare_clips
+    and _build_render_brief.
+
+    Output paths are auto-generated as output/ad_{timestamp}.mp4 to prevent
+    overwriting between runs.
+    """
 
     def __init__(self) -> None:
-        # Lazy-init: database, embedding_service, brief_processor, asset_selector, stage1
+        # Lazy-init: database, embedding_service, brief_processor,
+        # asset_selector, stage1, asset_ingestor
 
     def close(self) -> None: ...
 
@@ -192,21 +214,36 @@ class PipelineRunner:
     def get_scenes_for_source(self, source_id: UUID) -> list[AssetRecord]: ...
     def ingest_file(self, video_path: Path, scene_type: str, tags: list[str], source: str, threshold: float) -> IngestResult: ...
     def ingest_directory(self, dir_path: Path, scene_type: str, tags: list[str], source: str, threshold: float) -> list[IngestResult]: ...
-    def ingest_precut_clips(self, clip_paths: list[Path], tags: list[str], source: str) -> list[UUID]: ...
+    def ingest_precut_clips(self, dir_path: Path, tags: list[str], source: str) -> list[UUID]: ...
     def reingest_source(self, source_id: UUID, threshold: float) -> IngestResult: ...
     def get_storage_stats(self) -> dict: ...
+
+    # --- UI option lists ---
+    def get_caption_presets(self) -> list[str]: ...
+    def get_transition_types(self) -> list[str]: ...
+    def get_voice_options(self) -> dict[str, str]: ...
+    def asset_count(self) -> int: ...
 ```
+
+**Note:** `list_assets` (paginated) and `list_source_videos` require new `AssetDatabase` methods — these will be added as part of this work.
+
+**Note:** `ingest_precut_clips` takes a directory path (matching the existing `AssetIngestor.ingest_precut_clips` API). For the file uploader UI, uploaded files are saved to a temp directory first, then the temp directory path is passed.
 
 ## state.py — Session State Keys
 
 | Key | Type | Description |
 |-----|------|-------------|
 | `wizard_step` | int | Current step (1–4) |
-| `processed_brief` | ProcessedBrief | None | Output of step 1 |
-| `edited_segments` | list[dict] | None | User-edited segment data from step 2 |
-| `selection_result` | SelectionResult | None | Output of step 2 |
-| `render_result` | RenderResult | None | Output of step 3 |
-| `pipeline_runner` | PipelineRunner | None | Singleton instance |
+| `creative_brief` | CreativeBrief ∣ None | Frozen at step 1 (sidebar values captured at "Process Brief" click) |
+| `processed_brief` | ProcessedBrief ∣ None | Output of step 1 |
+| `edited_segments` | list[dict] ∣ None | User-edited segment data from step 2 |
+| `selection_result` | SelectionResult ∣ None | Output of step 2 |
+| `render_result` | RenderResult ∣ None | Output of step 3 |
+| `pipeline_runner` | PipelineRunner ∣ None | Singleton instance |
+| `running` | bool | True while a pipeline operation is in progress (disables buttons) |
+| `lib_clips_page` | int | Current page for Scene Clips pagination |
+| `lib_search_query` | str | Current search query for Scene Clips |
+| `lib_search_tags` | str | Current tag filter for Scene Clips |
 
 ## Dependencies
 
@@ -232,3 +269,7 @@ Dropdown shows names, selected name maps to ElevenLabs voice ID.
 - **Authentication / multi-user:** Single-user local app.
 - **Thumbnail generation:** Clip previews in asset library show metadata only, no thumbnail extraction.
 - **Video preview in asset library:** Would require serving video files through Streamlit, deferred.
+- **Delete source video:** CLI has `delete_source_video` with cascade; can be added to UI later.
+- **Recursive directory ingest toggle:** CLI supports `--recursive`; UI uses flat directory for v1.
+- **Search result scores:** `search_by_content` does not return similarity scores. Content score display in search results is deferred — will require extending the DB method later.
+- **Large file upload:** Streamlit default upload limit is 200MB. For larger files, use the directory path input. `server.maxUploadSize` can be configured in `.streamlit/config.toml` if needed.
