@@ -286,6 +286,47 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_reingest_parser.add_argument("--threshold", type=float, default=27.0, help="New scene detection threshold (default: %(default)s).")
     ingest_reingest_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
 
+    # -- drive subcommand ---------------------------------------------------
+    drive_parser = subparsers.add_parser("drive", help="Google Drive integration.")
+    drive_sub = drive_parser.add_subparsers(dest="drive_command", metavar="SUBCOMMAND")
+    drive_sub.required = True
+
+    # drive auth
+    drive_sub.add_parser("auth", help="Authenticate with Google Drive.")
+
+    # drive ls
+    drive_ls_parser = drive_sub.add_parser("ls", help="List videos in Drive folder.")
+    drive_ls_parser.add_argument("--folder", default=None, help="Drive folder ID (default: config).")
+    drive_ls_parser.add_argument("--recursive", action="store_true", default=False, help="Recurse into subfolders.")
+
+    # drive folders
+    drive_folders_parser = drive_sub.add_parser("folders", help="List subfolders in Drive folder.")
+    drive_folders_parser.add_argument("--folder", default=None, help="Parent folder ID (default: config).")
+
+    # drive ingest
+    drive_ingest_parser = drive_sub.add_parser("ingest", help="Ingest a single video from Drive.")
+    drive_ingest_parser.add_argument("--file", required=True, help="Google Drive file ID.")
+    drive_ingest_parser.add_argument("--threshold", type=float, default=27.0, help="Scene detection threshold (default: %(default)s).")
+    drive_ingest_parser.add_argument("--force", action="store_true", default=False, help="Force re-ingest even if already ingested.")
+    drive_ingest_parser.add_argument("--tags", nargs="+", default=None, help="Tags for scenes.")
+    drive_ingest_parser.add_argument("--source", default=None, help="Source attribution.")
+    drive_ingest_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
+
+    # drive ingest-folder
+    drive_ingest_folder_parser = drive_sub.add_parser("ingest-folder", help="Ingest all new videos from Drive folder.")
+    drive_ingest_folder_parser.add_argument("--folder", default=None, help="Drive folder ID (default: config).")
+    drive_ingest_folder_parser.add_argument("--recursive", action="store_true", default=False, help="Recurse into subfolders.")
+    drive_ingest_folder_parser.add_argument("--threshold", type=float, default=27.0, help="Scene detection threshold (default: %(default)s).")
+    drive_ingest_folder_parser.add_argument("--tags", nargs="+", default=None, help="Tags for scenes.")
+    drive_ingest_folder_parser.add_argument("--source", default=None, help="Source attribution.")
+    drive_ingest_folder_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
+
+    # drive reingest
+    drive_reingest_parser = drive_sub.add_parser("reingest", help="Re-download and re-process a Drive-sourced video.")
+    drive_reingest_parser.add_argument("--source-id", required=True, help="UUID of the source video.")
+    drive_reingest_parser.add_argument("--threshold", type=float, default=27.0, help="New scene detection threshold (default: %(default)s).")
+    drive_reingest_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
+
     return parser
 
 
@@ -766,6 +807,196 @@ def cmd_ingest_reingest(args: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Drive command handlers
+# ---------------------------------------------------------------------------
+
+
+def _get_drive_connector():
+    """Create a DriveConnector with current config and database."""
+    from src.assets.database import AssetDatabase
+    from src.assets.drive import DriveConnector
+    from src.config import settings
+
+    database = AssetDatabase(settings.database_url)
+    database.migrate()
+    connector = DriveConnector(config=settings, db=database)
+    return connector, database
+
+
+def cmd_drive_auth() -> None:
+    """Authenticate with Google Drive via OAuth2."""
+    connector, database = _get_drive_connector()
+    try:
+        connector.authenticate()
+        about = connector.service.about().get(fields="user").execute()
+        email = about.get("user", {}).get("emailAddress", "unknown")
+        print(f"Connected as {email}")
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
+def cmd_drive_ls(args: argparse.Namespace) -> None:
+    """List videos in a Drive folder."""
+    connector, database = _get_drive_connector()
+    try:
+        connector.authenticate()
+        videos = connector.list_videos(folder_id=args.folder, recursive=args.recursive)
+        if not videos:
+            print("No videos found.")
+            return
+        print(f"{'Name':<40} {'Size':>10} {'Folder':<30} {'Ingested?':>10}")
+        print("-" * 95)
+        for v in videos:
+            size_mb = v.size_bytes / 1024**2
+            status = "Yes" if v.already_ingested else "No"
+            print(f"{v.name:<40} {size_mb:>8.1f}MB {v.folder_path:<30} {status:>10}")
+        print(f"\nTotal: {len(videos)} videos")
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
+def cmd_drive_folders(args: argparse.Namespace) -> None:
+    """List subfolders in a Drive folder."""
+    connector, database = _get_drive_connector()
+    try:
+        connector.authenticate()
+        folders = connector.list_folders(parent_folder_id=args.folder)
+        if not folders:
+            print("No subfolders found.")
+            return
+        print(f"{'Name':<30} {'Path':<40} {'Videos':>8} {'Subfolders':>12}")
+        print("-" * 95)
+        for f in folders:
+            print(f"{f.name:<30} {f.path:<40} {f.video_count:>8} {f.subfolder_count:>12}")
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
+def cmd_drive_ingest(args: argparse.Namespace) -> None:
+    """Ingest a single video from Google Drive."""
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO)
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    connector, database = _get_drive_connector()
+    try:
+        connector.authenticate()
+        embedding_service = EmbeddingService()
+        ingestor = AssetIngestor(
+            db=connector.db, embedding_service=embedding_service,
+            assets_dir=settings.assets_dir, drive_connector=connector,
+        )
+        result = ingestor.ingest_from_drive(
+            args.file, tags=args.tags, source=args.source,
+            scene_threshold=args.threshold, force=args.force,
+        )
+        if result.skipped:
+            print(f"Skipped (already ingested): {args.file}")
+            print(f"  Source video ID: {result.source_video_id}")
+        else:
+            print(f"Ingested from Drive: {args.file}")
+            print(f"  Source video ID: {result.source_video_id}")
+            print(f"  Scenes detected: {result.scene_count}")
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
+def cmd_drive_ingest_folder(args: argparse.Namespace) -> None:
+    """Ingest all new videos from a Drive folder."""
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO)
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    connector, database = _get_drive_connector()
+    try:
+        connector.authenticate()
+        embedding_service = EmbeddingService()
+        ingestor = AssetIngestor(
+            db=connector.db, embedding_service=embedding_service,
+            assets_dir=settings.assets_dir, drive_connector=connector,
+        )
+        results = ingestor.ingest_drive_folder(
+            folder_id=args.folder, recursive=args.recursive,
+            tags=args.tags, source=args.source, scene_threshold=args.threshold,
+        )
+        ingested = sum(1 for r in results if not r.skipped)
+        total_scenes = sum(r.scene_count for r in results)
+        skipped = sum(1 for r in results if r.skipped)
+        print(f"Ingested {ingested} files ({total_scenes} scenes, {skipped} skipped)")
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
+def cmd_drive_reingest(args: argparse.Namespace) -> None:
+    """Re-ingest a Drive-sourced video with a new threshold."""
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO)
+    import uuid as uuid_mod
+    try:
+        source_id = uuid_mod.UUID(args.source_id)
+    except ValueError:
+        print(f"Error: Invalid UUID: {args.source_id}", file=sys.stderr)
+        sys.exit(1)
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    connector, database = _get_drive_connector()
+    try:
+        connector.authenticate()
+        embedding_service = EmbeddingService()
+        ingestor = AssetIngestor(
+            db=connector.db, embedding_service=embedding_service,
+            assets_dir=settings.assets_dir, drive_connector=connector,
+        )
+        result = ingestor.reingest_from_drive(source_id, scene_threshold=args.threshold)
+        print(f"Re-ingested from Drive: source {result.source_video_id}")
+        print(f"  Scenes detected: {result.scene_count}")
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
@@ -793,6 +1024,19 @@ def main() -> None:
                 cmd_ingest_precut(args)
             elif args.ingest_command == "reingest":
                 cmd_ingest_reingest(args)
+    elif args.command == "drive":
+        if args.drive_command == "auth":
+            cmd_drive_auth()
+        elif args.drive_command == "ls":
+            cmd_drive_ls(args)
+        elif args.drive_command == "folders":
+            cmd_drive_folders(args)
+        elif args.drive_command == "ingest":
+            cmd_drive_ingest(args)
+        elif args.drive_command == "ingest-folder":
+            cmd_drive_ingest_folder(args)
+        elif args.drive_command == "reingest":
+            cmd_drive_reingest(args)
 
 
 if __name__ == "__main__":
