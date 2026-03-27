@@ -507,6 +507,16 @@ def _render_step3() -> None:
 
                 st.session_state["render_result"] = result
                 st.session_state["download_video_bytes"] = None
+                # Track the generated video
+                try:
+                    brief = st.session_state["creative_brief"]
+                    selection = st.session_state["selection_result"]
+                    tracking = runner.build_tracking_record(brief, selection, result)
+                    gv_id = runner.database.insert_generated_video(tracking)
+                    st.session_state["generated_video_id"] = gv_id
+                    logger.info("Tracked generated video: %s", gv_id)
+                except Exception:
+                    logger.exception("Failed to track generated video")
                 st.session_state["wizard_step"] = 4
                 st.rerun()
             except Exception as e:
@@ -559,6 +569,8 @@ def _render_step4() -> None:
             mime="video/mp4",
         )
 
+    runner = st.session_state["pipeline_runner"]
+
     # Approve / Reject
     col1, col2, col3 = st.columns(3)
     with col1:
@@ -566,9 +578,21 @@ def _render_step4() -> None:
             logger.info("Ad APPROVED: %s", result.output_path)
             st.session_state["_video_approved"] = True
             st.success(f"Ad approved! Saved at `{result.output_path}`")
+            gv_id = st.session_state.get("generated_video_id")
+            if gv_id:
+                try:
+                    runner.database.update_generated_video_status(gv_id, "approved")
+                except Exception:
+                    logger.exception("Failed to update tracking status")
     with col2:
         if st.button("Reject"):
             logger.info("Ad REJECTED: %s", result.output_path)
+            gv_id = st.session_state.get("generated_video_id")
+            if gv_id:
+                try:
+                    runner.database.update_generated_video_status(gv_id, "rejected")
+                except Exception:
+                    logger.exception("Failed to update tracking status")
             _cleanup_render()
             st.session_state["render_result"] = None
             st.session_state["download_video_bytes"] = None
