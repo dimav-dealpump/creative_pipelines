@@ -1,6 +1,7 @@
 """Tests for src/ui/pipeline_runner.py."""
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -311,3 +312,155 @@ class TestPrepareClips:
 
         with pytest.raises(ValueError, match="no duration_seconds"):
             runner._prepare_clips([sa], tmp_path)
+
+
+# ------------------------------------------------------------------
+# build_tracking_record
+# ------------------------------------------------------------------
+
+class TestBuildTrackingRecord:
+    """Tests for PipelineRunner.build_tracking_record()."""
+
+    def _make_brief(self):
+        from src.ui.pipeline_runner import CreativeBrief
+        return CreativeBrief(
+            hook_text="Stop scrolling!",
+            body_text="Our app saves time",
+            cta_text="Download now",
+            platform="meta",
+            duration_target=30,
+            style_consistency=0.4,
+            style_anchor_mode="first_clip",
+            caption_style="bold_white",
+            voice_id="test_voice",
+            transition="dissolve",
+            transition_duration=0.5,
+            tags=["fitness", "urban"],
+        )
+
+    def _make_selection(self):
+        from src.ui.pipeline_runner import SelectionResult
+        from src.pipeline.asset_selector import SegmentAssets
+        from src.pipeline.brief_processor import ScriptSegment
+
+        hook_asset = MagicMock()
+        hook_asset.id = uuid.uuid4()
+        hook_asset.source_video_id = uuid.uuid4()
+        hook_asset.scene_index = 0
+        hook_asset.duration_seconds = 5.0
+        hook_asset.tags = ["fitness"]
+        hook_asset.drive_file_id = None
+
+        body_asset = MagicMock()
+        body_asset.id = uuid.uuid4()
+        body_asset.source_video_id = uuid.uuid4()
+        body_asset.scene_index = 1
+        body_asset.duration_seconds = 15.0
+        body_asset.tags = ["urban"]
+        body_asset.drive_file_id = None
+
+        hook_seg = SegmentAssets(
+            segment=ScriptSegment(
+                segment_text="Stop scrolling!", segment_type="hook",
+                target_duration=5.0,
+                visual_search_queries=["energetic opener", "bright"],
+                visual_style_hint="fast cuts",
+            ),
+            assets=[hook_asset],
+            total_duration=5.0,
+            needs_trimming=False,
+            avg_content_score=0.8,
+            avg_style_score=0.7,
+            per_asset_content_scores=[0.8],
+            per_asset_style_scores=[0.7],
+        )
+        body_seg = SegmentAssets(
+            segment=ScriptSegment(
+                segment_text="Our app saves time", segment_type="body",
+                target_duration=20.0,
+                visual_search_queries=["productivity app"],
+                visual_style_hint="clean",
+            ),
+            assets=[body_asset],
+            total_duration=15.0,
+            needs_trimming=False,
+            avg_content_score=0.6,
+            avg_style_score=0.5,
+            per_asset_content_scores=[0.6],
+            per_asset_style_scores=[0.5],
+        )
+
+        return SelectionResult(
+            segment_assets=[hook_seg, body_seg],
+            style_anchor_asset_id=hook_asset.id,
+            style_coherence_score=0.75,
+            anchor_mode="first_clip",
+        )
+
+    def _make_render_result(self):
+        from src.ui.pipeline_runner import RenderResult
+        return RenderResult(
+            output_path=Path("output/ad_test.mp4"),
+            duration=29.5,
+            voiceover_cost=0.015,
+            render_time_seconds=8.1,
+        )
+
+    def test_build_tracking_record_fields(self):
+        runner, _ = _make_runner()
+        brief = self._make_brief()
+        selection = self._make_selection()
+        render_result = self._make_render_result()
+
+        record = runner.build_tracking_record(brief, selection, render_result)
+
+        assert record.platform == "meta"
+        assert record.status == "draft"
+        assert record.output_path == "output/ad_test.mp4"
+        assert record.actual_duration == 29.5
+        assert record.style_coherence == 0.75
+        assert record.total_cost == 0.015
+        assert record.settings["caption_style"] == "bold_white"
+        assert record.settings["duration_target"] == 30
+        assert record.settings["tags"] == ["fitness", "urban"]
+
+    def test_hook_asset_ids_extracted(self):
+        runner, _ = _make_runner()
+        brief = self._make_brief()
+        selection = self._make_selection()
+        render_result = self._make_render_result()
+
+        record = runner.build_tracking_record(brief, selection, render_result)
+
+        assert len(record.hook_asset_ids) == 1
+        hook_seg = [s for s in record.segments if s["type"] == "hook"][0]
+        assert hook_seg["asset_count"] == 1
+        assert len(hook_seg["assets"]) == 1
+
+    def test_segments_structure(self):
+        runner, _ = _make_runner()
+        brief = self._make_brief()
+        selection = self._make_selection()
+        render_result = self._make_render_result()
+
+        record = runner.build_tracking_record(brief, selection, render_result)
+
+        assert len(record.segments) == 2
+        hook = record.segments[0]
+        assert hook["type"] == "hook"
+        assert hook["search_queries"] == ["energetic opener", "bright"]
+        assert hook["style_hint"] == "fast cuts"
+        assert hook["avg_content_score"] == 0.8
+        body = record.segments[1]
+        assert body["type"] == "body"
+
+    def test_costs_structure(self):
+        runner, _ = _make_runner()
+        brief = self._make_brief()
+        selection = self._make_selection()
+        render_result = self._make_render_result()
+
+        record = runner.build_tracking_record(brief, selection, render_result)
+
+        assert record.costs["voiceover"] == 0.015
+        assert record.costs["render_time_seconds"] == 8.1

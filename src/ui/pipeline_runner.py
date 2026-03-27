@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
-from src.assets.database import AssetDatabase, AssetRecord, SourceVideoRecord
+from src.assets.database import AssetDatabase, AssetRecord, GeneratedVideoRecord, SourceVideoRecord
 from src.assets.embeddings import EmbeddingService
 from src.assets.ingest import AssetIngestor
 from src.captions.ass_generator import CAPTION_PRESETS
@@ -42,6 +42,7 @@ __all__ = [
     "ProcessedBrief",
     "SelectionResult",
     "RenderResult",
+    "GeneratedVideoRecord",
 ]
 
 VOICE_OPTIONS: dict[str, str] = {
@@ -146,6 +147,95 @@ class PipelineRunner:
         except Exception:
             logger.warning("Render failed — temp files at %s", temp_dir)
             raise
+
+    def build_tracking_record(
+        self,
+        brief: CreativeBrief,
+        selection: SelectionResult,
+        render_result: RenderResult,
+    ) -> GeneratedVideoRecord:
+        """Assemble a GeneratedVideoRecord from pipeline results.
+
+        Extracts structural/compositional data — no text bodies.
+        """
+        # Build settings snapshot from brief
+        settings = {
+            "caption_style": brief.caption_style,
+            "voice_id": brief.voice_id,
+            "duration_target": brief.duration_target,
+            "style_consistency": brief.style_consistency,
+            "anchor_mode": brief.style_anchor_mode,
+            "transition": brief.transition,
+            "transition_duration": brief.transition_duration,
+            "tags": brief.tags,
+        }
+
+        # Build per-segment breakdown
+        segments = []
+        hook_asset_ids: list[UUID] = []
+        for sa in selection.segment_assets:
+            seg_type = sa.segment.segment_type
+            if isinstance(seg_type, str):
+                seg_type_str = seg_type
+            else:
+                seg_type_str = seg_type.value if hasattr(seg_type, "value") else str(seg_type)
+
+            asset_details = []
+            for i, asset in enumerate(sa.assets):
+                content_score = (
+                    sa.per_asset_content_scores[i]
+                    if i < len(sa.per_asset_content_scores)
+                    else 0.0
+                )
+                style_score = (
+                    sa.per_asset_style_scores[i]
+                    if i < len(sa.per_asset_style_scores)
+                    else 0.0
+                )
+                asset_details.append({
+                    "asset_id": str(asset.id),
+                    "source_video_id": str(asset.source_video_id) if asset.source_video_id else None,
+                    "scene_index": asset.scene_index,
+                    "content_score": round(content_score, 4),
+                    "style_score": round(style_score, 4),
+                    "duration": asset.duration_seconds,
+                    "tags": asset.tags or [],
+                    "drive_file_id": getattr(asset, "drive_file_id", None),
+                })
+
+                if seg_type_str == "hook" and asset.id:
+                    hook_asset_ids.append(asset.id)
+
+            segments.append({
+                "type": seg_type_str,
+                "search_queries": sa.segment.visual_search_queries,
+                "style_hint": sa.segment.visual_style_hint,
+                "target_duration": sa.segment.target_duration,
+                "actual_duration": sa.total_duration,
+                "asset_count": len(sa.assets),
+                "avg_content_score": round(sa.avg_content_score, 4),
+                "avg_style_score": round(sa.avg_style_score, 4),
+                "needs_trimming": sa.needs_trimming,
+                "assets": asset_details,
+            })
+
+        # Build costs (brief_processing not available on RenderResult)
+        costs = {
+            "voiceover": render_result.voiceover_cost,
+            "render_time_seconds": render_result.render_time_seconds,
+        }
+
+        return GeneratedVideoRecord(
+            platform=brief.platform,
+            output_path=str(render_result.output_path),
+            actual_duration=render_result.duration,
+            style_coherence=selection.style_coherence_score,
+            total_cost=render_result.voiceover_cost,
+            hook_asset_ids=hook_asset_ids,
+            settings=settings,
+            segments=segments,
+            costs=costs,
+        )
 
     def _prepare_clips(
         self,
