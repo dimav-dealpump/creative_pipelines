@@ -604,9 +604,9 @@ def cmd_assets_generations(args: argparse.Namespace) -> None:
               f"{'Coherence':>9}  {'Cost':>6}  {'Created'}")
         print("-" * 110)
         for v in videos:
-            dur = f"{v.actual_duration:.1f}s" if v.actual_duration else "—"
-            coh = f"{v.style_coherence:.2f}" if v.style_coherence else "—"
-            cost = f"${v.total_cost:.3f}" if v.total_cost else "—"
+            dur = f"{v.actual_duration:.1f}s" if v.actual_duration is not None else "—"
+            coh = f"{v.style_coherence:.2f}" if v.style_coherence is not None else "—"
+            cost = f"${v.total_cost:.3f}" if v.total_cost is not None else "—"
             created = v.created_at.strftime("%Y-%m-%d %H:%M") if v.created_at else "—"
             print(f"{v.id}  {v.status:<10}  {v.platform:<10}  {dur:>8}  "
                   f"{coh:>9}  {cost:>6}  {created}")

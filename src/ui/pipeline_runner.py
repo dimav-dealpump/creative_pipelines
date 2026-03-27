@@ -159,7 +159,7 @@ class PipelineRunner:
         Extracts structural/compositional data — no text bodies.
         """
         # Build settings snapshot from brief
-        settings = {
+        settings_snapshot = {
             "caption_style": brief.caption_style,
             "voice_id": brief.voice_id,
             "duration_target": brief.duration_target,
@@ -232,7 +232,7 @@ class PipelineRunner:
             style_coherence=selection.style_coherence_score,
             total_cost=render_result.voiceover_cost,
             hook_asset_ids=hook_asset_ids,
-            settings=settings,
+            settings=settings_snapshot,
             segments=segments,
             costs=costs,
         )

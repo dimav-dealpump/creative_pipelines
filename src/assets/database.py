@@ -788,14 +788,20 @@ class AssetDatabase:
             row = cur.fetchone()
             return uuid.UUID(row[0]) if not isinstance(row[0], uuid.UUID) else row[0]
 
+    _VALID_GV_STATUSES = {"draft", "approved", "rejected"}
+
     def update_generated_video_status(self, video_id: uuid.UUID, status: str) -> None:
         """Update the status of a generated video. Also sets updated_at."""
+        if status not in self._VALID_GV_STATUSES:
+            raise ValueError(f"Invalid status '{status}'. Must be one of: {self._VALID_GV_STATUSES}")
         with self._conn() as conn:
             cur = conn.cursor()
             cur.execute(
                 "UPDATE generated_videos SET status = %s, updated_at = NOW() WHERE id = %s;",
                 (status, str(video_id)),
             )
+            if cur.rowcount == 0:
+                logger.warning("No generated video found with id=%s for status update", video_id)
 
     def get_generated_video(self, video_id: uuid.UUID) -> GeneratedVideoRecord | None:
         """Retrieve a generated video record by ID."""
