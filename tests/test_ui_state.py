@@ -85,3 +85,15 @@ class TestResetToStep:
         state["download_video_bytes"] = b"video data"
         reset_to_step(state, 3)
         assert state["download_video_bytes"] is None
+
+    def test_generated_video_id_default(self):
+        state = {}
+        init_state(state)
+        assert state["generated_video_id"] is None
+
+    def test_reset_clears_generated_video_id(self):
+        state = {}
+        init_state(state)
+        state["generated_video_id"] = "some-uuid"
+        reset_to_step(state, 1)
+        assert state["generated_video_id"] is None
