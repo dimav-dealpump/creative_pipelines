@@ -285,6 +285,7 @@ graph TD
   - `assets ingest directory <path>` — Batch ingest all video files in a directory. Options: `--recursive`, plus same as `file`. Uses tqdm progress bar. Prints ingested/skipped summary.
   - `assets ingest precut <path>` — Ingest pre-cut clips (no scene detection). Each file becomes one asset. Options: `--tags`, `--source`, `--verbose`.
   - `assets ingest reingest <uuid>` — Re-ingest a source video with a new scene detection threshold (`--threshold`). Deletes old scenes, re-runs detection and embedding.
+  - `assets generations` — List tracked video generations. Options: `--status` (draft/approved/rejected), `--platform`, `--limit`. Table output: ID, status, platform, duration, coherence, cost, created.
   - `test-ffmpeg` — Checks ffmpeg, ffprobe, and libass availability with platform-specific install hints (macOS and Linux).
 - **Entry points:** `python -m src.cli <command>` or `python -m src <command>`.
 - **Helpers:** `parse_resolution()`, `resolve_style()`, `resolve_transition()` — validate and map CLI args to domain types.
@@ -297,13 +298,13 @@ graph TD
 - **Architecture:** The UI does NOT import `Stage2Pipeline`. Instead, `PipelineRunner` orchestrates the same building blocks (BriefProcessor, AssetSelector, Stage1Pipeline, AssetIngestor) with human checkpoints between each step. Session state holds intermediate results.
 - **Files:**
   - `app.py` — Streamlit entry point: page config, sidebar settings (platform, caption style, voice, duration, style consistency, anchor mode, tags, transition), page routing via radio selector.
-  - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `select_assets`, `prepare_and_render`) and asset library operations (`search_assets`, `list_assets`, `ingest_file`, etc.). Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`).
+  - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `select_assets`, `prepare_and_render`) and asset library operations (`search_assets`, `list_assets`, `ingest_file`, etc.). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`).
   - `state.py` — Session state helpers: `init_state()` (set defaults), `reset_to_step()` (clear downstream state for "Start New").
   - `views/generate.py` — **Generate Ad** page: 4-step wizard with read-only navigation between steps.
     - Step 1 (Brief Input): structured (hook/body/CTA) or free-form mode + creative direction.
     - Step 2 (Review Segments): editable voiceover text, search queries, durations per segment. Validates before proceeding.
     - Step 3 (Review Assets): per-segment clip tables with content/style scores, style coherence indicator, asset reuse warning, re-selection controls (adjust consistency/tags).
-    - Step 4 (Results): video player, segment breakdown, download button, approve/reject.
+    - Step 4 (Results): video player, segment breakdown, download button, approve/reject. Each render is tracked in `generated_videos` table (draft on render, approved/rejected on button click).
     - **Navigation:** Completed steps are clickable buttons. Clicking just switches the view — no state clearing. State only changes on action buttons (Process Brief, Select Assets, Render, Start New).
     - **Form persistence:** Widget values are saved to `_form` / `_form_segments` dicts before switching steps, surviving Streamlit's widget key cleanup.
     - **Video cleanup:** Rendered videos are auto-deleted on Reject, Start New, re-render, or re-process. Only "Approve" keeps the file.
@@ -576,6 +577,11 @@ python -m src.cli generate \
 
 # View asset library stats:
 python -m src.cli assets stats
+
+# List tracked video generations:
+python -m src assets generations                        # all
+python -m src assets generations --status approved      # only approved
+python -m src assets generations --platform meta --limit 10
 
 # Google Drive integration:
 make drive-auth           # OAuth2 setup — opens browser, saves token.json
