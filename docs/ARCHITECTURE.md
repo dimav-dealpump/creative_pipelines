@@ -295,9 +295,10 @@ graph TD
 - **Path:** `src/ui/`
 - **Status:** Implemented (Streamlit)
 - **Purpose:** Web interface for the full pipeline with human-in-the-loop review between stages. Runs via `make ui` (Streamlit on `localhost:8501`).
+- **Authentication:** Google OAuth SSO via Streamlit's built-in `st.login("google")`. Access is restricted to `@dealpump.co` domain — non-domain users are logged out immediately. Requires `authlib` and Streamlit secrets (`.streamlit/secrets.toml`) with Google OAuth client credentials.
 - **Architecture:** The UI does NOT import `Stage2Pipeline`. Instead, `PipelineRunner` orchestrates the same building blocks (BriefProcessor, AssetSelector, Stage1Pipeline, AssetIngestor) with human checkpoints between each step. Session state holds intermediate results.
 - **Files:**
-  - `app.py` — Streamlit entry point: page config, sidebar settings (platform, caption style, voice, duration, style consistency, anchor mode, tags, transition), page routing via radio selector.
+  - `app.py` — Streamlit entry point: Google SSO gate (`_require_auth`), page config, sidebar settings (platform, caption style, voice, duration, style consistency, anchor mode, tags, transition), page routing via radio selector.
   - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `select_assets`, `prepare_and_render`) and asset library operations (`search_assets`, `list_assets`, `ingest_file`, etc.). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`).
   - `state.py` — Session state helpers: `init_state()` (set defaults), `reset_to_step()` (clear downstream state for "Start New").
   - `views/generate.py` — **Generate Ad** page: 4-step wizard with read-only navigation between steps.
@@ -379,6 +380,7 @@ flowchart LR
 | scenedetect | >=0.6.0 | Video scene detection (ContentDetector) for automatic scene splitting |
 | tqdm | >=4.60.0 | Progress bars for batch ingestion |
 | streamlit | >=1.30.0 | Web UI framework |
+| authlib | >=1.3.2 | OAuth/OpenID Connect library (required by Streamlit Google SSO) |
 | pytest | ^8.0.0 | Test runner (dev) |
 | ruff | ^0.4.0 | Linter and formatter (dev) |
 

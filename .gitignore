@@ -45,3 +45,7 @@ output/
 # Google Drive OAuth
 credentials.json
 token.json
+*googleusercontent*
+
+# Streamlit secrets
+.streamlit/secrets.toml

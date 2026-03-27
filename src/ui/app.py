@@ -33,12 +33,32 @@ def get_runner() -> _ManagedRunner:
     return _ManagedRunner()
 
 
+ALLOWED_DOMAIN = "dealpump.co"
+
+
+def _require_auth() -> None:
+    """Block access for unauthenticated or non-domain users."""
+    if not st.user.is_logged_in:
+        st.title("Creative Pipeline")
+        st.markdown("Sign in with your **@dealpump.co** Google account to continue.")
+        st.login("google")
+        st.stop()
+
+    email = st.user.get("email", "")
+    if not email.endswith(f"@{ALLOWED_DOMAIN}"):
+        st.error(f"Access restricted to @{ALLOWED_DOMAIN} accounts.")
+        st.logout()
+        st.stop()
+
+
 def main() -> None:
     st.set_page_config(
         page_title="Creative Pipeline",
         page_icon="🎬",
         layout="wide",
     )
+
+    _require_auth()
 
     # Initialize session state
     init_state(st.session_state)
