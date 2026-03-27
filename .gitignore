@@ -41,3 +41,7 @@ output/
 !assets/.gitkeep
 !output/.gitkeep
 !src/assets/
+
+# Google Drive OAuth
+credentials.json
+token.json
