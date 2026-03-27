@@ -118,8 +118,9 @@ graph TD
   - `SourceVideoRecord` — Dataclass mirroring `source_videos` table (original files before scene splitting).
   - `AssetRecord` — Dataclass mirroring `assets` table (scene clips with embeddings and metadata).
 - **Schema:**
-  - `source_videos` — tracks original source videos with metadata (duration, resolution, fps, file_size, scene_count, scene_threshold).
+  - `source_videos` — tracks original source videos with metadata (duration, resolution, fps, file_size, scene_count, scene_threshold). Includes 6 Drive columns (drive_file_id, drive_folder_id, etc.).
   - `assets` — scene clips with dual pgvector columns: `content_embedding vector(1152)` (SigLIP semantic) and `style_embedding vector(149)` (HSV histogram + color stats).
+  - `generated_videos` — tracks every rendered video ad. Stable columns for filtering (status, platform, actual_duration, style_coherence, total_cost, hook_asset_ids UUID[]). JSONB columns for flexible data (settings, segments with per-asset scores, costs). Status lifecycle: draft → approved/rejected. CHECK constraint on status. External ID field for future ad platform matching.
 - **Search paths:**
   1. **Content search** — cosine similarity on SigLIP 1152d, with optional filters (scene_type, tags ANY match, min/max duration).
   2. **Style search** — cosine similarity on HSV 149d, with optional min_similarity threshold.
@@ -520,6 +521,7 @@ make lint          # or: poetry run ruff check src tests
   - Unit: dataclass defaults and required fields.
   - Integration: connection, migration idempotency, insert/retrieve source videos and assets, embedding round-trip (shape + values), FK relationships, scenes for source, count, tags aggregation, content search ordering and filters (scene_type, tags, duration), style search with min_similarity, two-stage blended search (verifies ranking order flips with different style_weight), text search with mocked EmbeddingService, delete asset, delete source video (cascade and no-cascade with FK nulling).
   - Drive columns (TestDriveColumns): insert with drive fields roundtrip, get_source_by_drive_id lookup (found + not found), list_source_videos_by_folder filtering, local source has NULL drive fields.
+  - Generated videos (TestGeneratedVideoDataclass + TestGeneratedVideoCRUD): dataclass defaults, insert/retrieve with JSONB roundtrip (nested segments with assets arrays), update status (sets updated_at), list with filters (status, platform), external_id uniqueness, nonexistent ID returns None.
   - Integration tests require PostgreSQL with pgvector (marked with `@requires_db`, skipped when `DATABASE_URL` not set).
 - `src/assets/drive.py` — covered by `tests/test_drive.py`:
   - Dataclasses: DriveVideoInfo field construction, DriveFolderInfo field construction.
@@ -535,12 +537,13 @@ make lint          # or: poetry run ruff check src tests
   - ffmpeg-dependent tests marked with `@requires_ffmpeg`.
 - `src/ui/state.py` — covered by `tests/test_ui_state.py`:
   - Init: default values set, existing values preserved.
-  - Reset: step 1 clears all downstream, step 2 keeps brief, step 3 keeps selection, running flag cleared, download_video_bytes cleared.
+  - Reset: step 1 clears all downstream, step 2 keeps brief, step 3 keeps selection, running flag cleared, download_video_bytes cleared, generated_video_id cleared.
 - `src/ui/pipeline_runner.py` — covered by `tests/test_pipeline_runner.py`:
   - Init/close: creation, DB close delegation, close error swallowing.
   - Option accessors: caption presets, transition types, voice options (returns copy), asset count delegation.
   - Delegation: process_brief, select_assets, list_assets, list_source_videos, get_scenes_for_source, search_assets (with/without tags), ingest_file, ingest_directory, ingest_precut_clips, reingest_source, get_storage_stats.
   - _prepare_clips: no-trimming passthrough, empty assets error, missing clip error, drop excess clips, trim last clip via ffmpeg, ffmpeg failure, missing duration.
+  - build_tracking_record (TestBuildTrackingRecord): field mapping from brief/selection/render_result, hook asset IDs extracted from hook segment, segments structure with per-asset scores, costs structure.
 
 **Manual testing:**
 
