@@ -388,12 +388,104 @@ External system dependencies:
 - **ffmpeg** (and **ffprobe**) must be installed on the host. For subtitle burning, ffmpeg must be compiled with **libass** support. On macOS: `brew install homebrew-ffmpeg/ffmpeg/ffmpeg` (the default Homebrew formula lacks libass).
 - **PostgreSQL** with the **pgvector** extension must be running for the asset database. On macOS: `brew install postgresql@16 pgvector`. The database URL is configured via `DATABASE_URL` env var.
 
+## Deployment
+
+### Docker Architecture
+
+The application runs as three Docker services defined in `docker-compose.yml`:
+
+| Service | Image | Purpose |
+|---|---|---|
+| `db` | `pgvector/pgvector:pg17` | PostgreSQL with pgvector extension |
+| `ui` | Built from `Dockerfile` | Streamlit web UI (port 8501) |
+| `cli` | Built from `Dockerfile` | One-off CLI commands (on-demand via `--profile cli`) |
+
+### Auto-Migration
+
+`docker-entrypoint.sh` runs database migrations automatically before any command. This handles:
+- Creating the pgvector extension (done before `register_vector` to avoid the chicken-and-egg problem)
+- Creating all tables (`source_videos`, `assets`, `generated_videos`)
+- Adding columns for additive migrations (Drive columns)
+- Creating indexes (IVFFlat indexes when enough rows exist)
+
+### Quick Deploy
+
+```bash
+# 1. Clone and configure
+cp .env.example .env
+nano .env                    # Set API keys
+
+# 2. Create required directories
+mkdir -p assets/originals assets/scenes output .streamlit drive-creds
+chmod 777 assets assets/originals assets/scenes output drive-creds
+
+# 3. Build and start (migrations run automatically)
+docker compose up -d --build
+
+# 4. Access UI at http://<host>:8501
+```
+
+### Volume Mounts
+
+| Host Path | Container Path | Purpose |
+|---|---|---|
+| `./assets/` | `/app/assets/` | Video assets (originals + scenes) |
+| `./output/` | `/app/output/` | Generated videos |
+| `./.streamlit/` | `/app/.streamlit/` | Streamlit auth secrets (read-only) |
+| `./drive-creds/` | `/app/drive-creds/` | Google Drive OAuth credentials |
+| `model_cache` (named) | `/app/.cache/huggingface/` | SigLIP model cache (persists across rebuilds) |
+
+### CLI Commands via Docker
+
+```bash
+# Drive integration
+make docker-drive-ls                       # List Drive videos
+make docker-drive-ingest                   # Ingest from Drive folder
+
+# Any CLI command
+make docker-cli CMD="assets list"
+make docker-cli CMD="assets stats"
+make docker-cli CMD="drive ingest --file FILE_ID"
+
+# Tests (builds with dev deps)
+make docker-test
+
+# Logs
+docker compose logs -f ui
+```
+
+### Streamlit Auth Setup
+
+The UI uses Google OAuth for access control (restricted to `@dealpump.co` accounts). Requires `.streamlit/secrets.toml`:
+
+```toml
+[auth]
+redirect_uri = "http://<domain-or-nip.io>:8501/oauth2callback"
+cookie_secret = "<random-secret>"
+
+[auth.google]
+client_id = "<google-oauth-client-id>"
+client_secret = "<google-oauth-client-secret>"
+server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+```
+
+Note: Google OAuth requires a domain name (not a raw IP). Use `nip.io` for quick setup: `<ip-with-dashes>.nip.io` (e.g. `45-159-220-17.nip.io`).
+
+### Google Drive Setup
+
+1. Auth locally first (requires browser): `make drive-auth`
+2. Copy `credentials.json` and `token.json` into `drive-creds/` on the server
+3. Set `GOOGLE_DRIVE_CREDENTIALS_PATH=drive-creds/credentials.json` and `GOOGLE_DRIVE_TOKEN_PATH=drive-creds/token.json` in `.env`
+
 ## Key Files
 
 | File | Description |
 |---|---|
 | `pyproject.toml` | Project metadata, dependencies, tool configuration (Poetry) |
-| `Makefile` | Shortcuts for install, test, lint, clean, ui, drive-auth/ls/ingest |
+| `Dockerfile` | Multi-stage build: Poetry deps → runtime with ffmpeg + libass |
+| `docker-compose.yml` | Services: db (pgvector), ui (Streamlit), cli (on-demand) |
+| `docker-entrypoint.sh` | Auto-runs DB migrations before any command |
+| `Makefile` | Shortcuts for install, test, lint, ui, docker-*, drive-* |
 | `src/config.py` | Application settings (env vars, `.env`) |
 | `src/ffmpeg/composer.py` | VideoComposer -- clip normalization and concatenation |
 | `src/ffmpeg/transitions.py` | TransitionType enum, TransitionEffect dataclass |
@@ -551,7 +643,11 @@ make lint          # or: poetry run ruff check src tests
 **Manual testing:**
 
 ```bash
-# Launch the Streamlit UI:
+# Launch via Docker (recommended for server):
+docker compose up -d --build    # DB + UI with auto-migration
+# Access at http://<host>:8501
+
+# Launch the Streamlit UI (local dev):
 make ui
 # Opens at http://localhost:8501 with Generate Ad and Asset Library pages.
 
