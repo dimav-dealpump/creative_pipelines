@@ -13,14 +13,14 @@ services:
       timeout: 5s
       retries: 5
 
-  app:
+  ui:
     build:
       context: .
-      args:
-        DEV: "${DEV:-false}"
     depends_on:
       db:
         condition: service_healthy
+    ports:
+      - "8501:8501"
     volumes:
       - ./assets:/app/assets
       - ./output:/app/output
@@ -31,6 +31,25 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/creative_pipeline
       ASSETS_DIR: /app/assets
+    command: ["streamlit", "run", "src/ui/app.py", "--server.address", "0.0.0.0"]
+
+  cli:
+    build:
+      context: .
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./assets:/app/assets
+      - ./output:/app/output
+      - ./drive-creds:/app/drive-creds
+      - model_cache:/app/.cache/huggingface
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/creative_pipeline
+      ASSETS_DIR: /app/assets
+    profiles:
+      - cli
 
 volumes:
   pg_data:

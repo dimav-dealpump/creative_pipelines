@@ -31,6 +31,7 @@ COPY pyproject.toml ./
 COPY src/ /app/src/
 COPY prompts/ /app/prompts/
 COPY tests/ /app/tests/
+COPY docker-entrypoint.sh /app/
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
@@ -41,4 +42,5 @@ RUN mkdir -p /app/.cache/huggingface /app/assets /app/output && \
 
 USER appuser
 
-ENTRYPOINT ["python", "-m", "src"]
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
+CMD ["python", "-m", "src"]

@@ -160,9 +160,17 @@ class AssetDatabase:
 
     def migrate(self) -> None:
         """Create pgvector extension and tables if they don't exist."""
+        # Create extension using a raw connection (before register_vector).
+        raw_conn = self._pool.getconn()
+        try:
+            raw_conn.autocommit = True
+            raw_conn.cursor().execute("CREATE EXTENSION IF NOT EXISTS vector;")
+            raw_conn.autocommit = False
+        finally:
+            self._pool.putconn(raw_conn)
+
         with self._conn() as conn:
             cur = conn.cursor()
-            cur.execute("CREATE EXTENSION IF NOT EXISTS vector;")
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS source_videos (
                     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

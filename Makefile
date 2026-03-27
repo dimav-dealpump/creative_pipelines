@@ -1,4 +1,4 @@
-.PHONY: install test lint clean ui docker-build docker-build-dev docker-test docker-up docker-down
+.PHONY: install test lint clean ui docker-build docker-build-dev docker-test docker-up docker-down docker-cli
 
 install:
 	poetry install
@@ -17,17 +17,9 @@ clean:
 ui:
 	poetry run streamlit run src/ui/app.py
 
-# Docker
-.PHONY: docker-build docker-build-dev docker-test docker-up docker-down
-
+# Docker — deploy
 docker-build:
 	docker compose build
-
-docker-build-dev:
-	DEV=true docker compose build
-
-docker-test: docker-build-dev
-	docker compose run --rm --entrypoint pytest app
 
 docker-up:
 	docker compose up -d
@@ -35,7 +27,21 @@ docker-up:
 docker-down:
 	docker compose down
 
-# Google Drive
+docker-logs:
+	docker compose logs -f ui
+
+# Docker — CLI (one-off commands)
+docker-cli:
+	docker compose run --rm --profile cli cli $(CMD)
+
+# Docker — dev/test
+docker-build-dev:
+	DEV=true docker compose build
+
+docker-test: docker-build-dev
+	docker compose run --rm --profile cli --entrypoint pytest cli
+
+# Google Drive (local)
 drive-auth:
 	poetry run python -m src drive auth
 
@@ -44,3 +50,10 @@ drive-ls:
 
 drive-ingest:
 	poetry run python -m src drive ingest-folder --recursive
+
+# Google Drive (docker)
+docker-drive-ls:
+	docker compose run --rm --profile cli cli python -m src drive ls
+
+docker-drive-ingest:
+	docker compose run --rm --profile cli cli python -m src drive ingest-folder
