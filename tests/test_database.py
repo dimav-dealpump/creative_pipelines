@@ -7,7 +7,7 @@ import uuid
 import numpy as np
 import pytest
 
-from src.assets.database import AssetRecord, SourceVideoRecord
+from src.assets.database import AssetRecord, GeneratedVideoRecord, SourceVideoRecord
 
 # ---------------------------------------------------------------------------
 # Skip marker
@@ -76,6 +76,7 @@ def db():
     # Clean up
     with database._conn() as conn:
         cur = conn.cursor()
+        cur.execute("DELETE FROM generated_videos;")
         cur.execute("DELETE FROM assets;")
         cur.execute("DELETE FROM source_videos;")
     database.close()
@@ -773,3 +774,134 @@ class TestDriveColumns:
         fetched = db.get_source_video(vid)
         assert fetched.drive_file_id is None
         assert fetched.drive_folder_id is None
+
+
+class TestGeneratedVideoDataclass:
+    """Tests for GeneratedVideoRecord (no DB required)."""
+
+    def test_defaults(self):
+        record = GeneratedVideoRecord()
+        assert record.status == "draft"
+        assert record.platform == "meta"
+        assert record.total_cost == 0.0
+        assert record.hook_asset_ids == []
+        assert record.settings == {}
+        assert record.segments == []
+        assert record.costs == {}
+        assert record.metadata == {}
+
+    def test_custom_fields(self):
+        record = GeneratedVideoRecord(
+            platform="tiktok",
+            actual_duration=28.5,
+            style_coherence=0.85,
+            total_cost=0.02,
+            hook_asset_ids=[uuid.uuid4()],
+            settings={"caption_style": "bold_white"},
+            segments=[{"type": "hook", "asset_count": 2}],
+            costs={"brief_processing": 0.01, "voiceover": 0.01},
+        )
+        assert record.platform == "tiktok"
+        assert record.actual_duration == 28.5
+        assert len(record.hook_asset_ids) == 1
+
+
+@requires_db
+class TestGeneratedVideoCRUD:
+    """Tests for generated_videos DB operations."""
+
+    def test_insert_and_retrieve(self, db):
+        hook_id = uuid.uuid4()
+        record = GeneratedVideoRecord(
+            platform="meta",
+            output_path="output/ad_test.mp4",
+            actual_duration=29.5,
+            style_coherence=0.78,
+            total_cost=0.017,
+            hook_asset_ids=[hook_id],
+            settings={
+                "caption_style": "bold_white",
+                "voice_id": "test123",
+                "duration_target": 30,
+                "style_consistency": 0.4,
+                "anchor_mode": "first_clip",
+            },
+            segments=[
+                {
+                    "type": "hook",
+                    "search_queries": ["energetic opener"],
+                    "target_duration": 5.0,
+                    "actual_duration": 5.2,
+                    "asset_count": 1,
+                    "avg_content_score": 0.73,
+                    "avg_style_score": 0.61,
+                    "assets": [
+                        {
+                            "asset_id": str(uuid.uuid4()),
+                            "content_score": 0.73,
+                            "style_score": 0.61,
+                            "duration": 5.2,
+                            "tags": ["fitness"],
+                        }
+                    ],
+                }
+            ],
+            costs={"brief_processing": 0.002, "voiceover": 0.015, "render_time_seconds": 8.1},
+        )
+        vid = db.insert_generated_video(record)
+        assert vid is not None
+
+        fetched = db.get_generated_video(vid)
+        assert fetched is not None
+        assert fetched.status == "draft"
+        assert fetched.platform == "meta"
+        assert fetched.actual_duration == 29.5
+        assert fetched.style_coherence == 0.78
+        assert abs(fetched.total_cost - 0.017) < 0.001
+        assert len(fetched.hook_asset_ids) == 1
+        assert fetched.hook_asset_ids[0] == hook_id
+        # JSONB roundtrip
+        assert fetched.settings["caption_style"] == "bold_white"
+        assert len(fetched.segments) == 1
+        assert fetched.segments[0]["type"] == "hook"
+        assert fetched.segments[0]["assets"][0]["tags"] == ["fitness"]
+        assert fetched.costs["render_time_seconds"] == 8.1
+
+    def test_update_status(self, db):
+        record = GeneratedVideoRecord(platform="meta")
+        vid = db.insert_generated_video(record)
+        fetched = db.get_generated_video(vid)
+        assert fetched.status == "draft"
+        assert fetched.updated_at is None
+
+        db.update_generated_video_status(vid, "approved")
+        fetched = db.get_generated_video(vid)
+        assert fetched.status == "approved"
+        assert fetched.updated_at is not None
+
+    def test_list_filters(self, db):
+        r1 = GeneratedVideoRecord(platform="meta", status="draft")
+        r2 = GeneratedVideoRecord(platform="meta", status="approved")
+        r3 = GeneratedVideoRecord(platform="tiktok", status="approved")
+        db.insert_generated_video(r1)
+        db.insert_generated_video(r2)
+        db.insert_generated_video(r3)
+
+        all_vids = db.list_generated_videos()
+        assert len(all_vids) >= 3
+
+        approved = db.list_generated_videos(status="approved")
+        assert all(v.status == "approved" for v in approved)
+
+        meta_approved = db.list_generated_videos(status="approved", platform="meta")
+        assert all(v.platform == "meta" and v.status == "approved" for v in meta_approved)
+
+    def test_external_id_unique(self, db):
+        r1 = GeneratedVideoRecord(platform="meta", external_id="ext_001")
+        r2 = GeneratedVideoRecord(platform="meta", external_id="ext_001")
+        db.insert_generated_video(r1)
+        with pytest.raises(Exception):
+            db.insert_generated_video(r2)
+
+    def test_get_nonexistent_returns_none(self, db):
+        assert db.get_generated_video(uuid.uuid4()) is None

@@ -57,6 +57,27 @@ class SourceVideoRecord:
 
 
 @dataclass
+class GeneratedVideoRecord:
+    """Tracking record for a generated video ad."""
+
+    id: uuid.UUID | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    status: str = "draft"
+    output_path: str | None = None
+    external_id: str | None = None
+    platform: str = "meta"
+    actual_duration: float | None = None
+    style_coherence: float | None = None
+    total_cost: float = 0.0
+    hook_asset_ids: list[uuid.UUID] = field(default_factory=list)
+    settings: dict[str, Any] = field(default_factory=dict)
+    segments: list[dict[str, Any]] = field(default_factory=list)
+    costs: dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
 class AssetRecord:
     """A single video asset (scene clip) with embeddings and metadata."""
 
@@ -102,6 +123,12 @@ class AssetDatabase:
         "id, file_path, filename, source_video_id, scene_index, start_sec, end_sec, "
         "duration_seconds, resolution_w, resolution_h, fps, file_size_bytes, "
         "content_embedding, style_embedding, scene_type, tags, source, created_at, metadata"
+    )
+
+    _GENERATED_VIDEO_COLS = (
+        "id, created_at, status, updated_at, output_path, external_id, "
+        "platform, actual_duration, style_coherence, total_cost, hook_asset_ids, "
+        "settings, segments, costs, metadata"
     )
 
     def __init__(self, database_url: str, min_conn: int = 1, max_conn: int = 5) -> None:
@@ -231,6 +258,35 @@ class AssetDatabase:
                 CREATE INDEX IF NOT EXISTS idx_drive_file_id
                 ON source_videos (drive_file_id);
             """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS generated_videos (
+                    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    created_at      TIMESTAMPTZ DEFAULT NOW(),
+                    status          TEXT NOT NULL DEFAULT 'draft'
+                                    CHECK (status IN ('draft', 'approved', 'rejected')),
+                    updated_at      TIMESTAMPTZ,
+                    output_path     TEXT,
+                    external_id     TEXT UNIQUE,
+                    platform        TEXT NOT NULL,
+                    actual_duration FLOAT,
+                    style_coherence FLOAT,
+                    total_cost      FLOAT DEFAULT 0,
+                    hook_asset_ids  UUID[],
+                    settings        JSONB DEFAULT '{}',
+                    segments        JSONB DEFAULT '[]',
+                    costs           JSONB DEFAULT '{}',
+                    metadata        JSONB DEFAULT '{}'
+                );
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_gv_status ON generated_videos (status);
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_gv_platform ON generated_videos (platform);
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_gv_created ON generated_videos (created_at DESC);
+            """)
         logger.info("Database migration complete")
 
     # -----------------------------------------------------------------------
@@ -258,6 +314,32 @@ class AssetDatabase:
             drive_filename=row[15],
             drive_modified_at=row[16],
             drive_size_bytes=row[17],
+        )
+
+    @staticmethod
+    def _row_to_generated_video(row: tuple) -> GeneratedVideoRecord:
+        hook_ids = []
+        if row[10]:
+            hook_ids = [
+                uuid.UUID(h) if not isinstance(h, uuid.UUID) else h
+                for h in row[10]
+            ]
+        return GeneratedVideoRecord(
+            id=uuid.UUID(row[0]) if row[0] and not isinstance(row[0], uuid.UUID) else row[0],
+            created_at=row[1],
+            status=row[2],
+            updated_at=row[3],
+            output_path=row[4],
+            external_id=row[5],
+            platform=row[6],
+            actual_duration=row[7],
+            style_coherence=row[8],
+            total_cost=row[9],
+            hook_asset_ids=hook_ids,
+            settings=row[11] or {},
+            segments=row[12] or [],
+            costs=row[13] or {},
+            metadata=row[14] or {},
         )
 
     @staticmethod
@@ -670,3 +752,87 @@ class AssetDatabase:
         return self.search_two_stage(
             content_emb, style_anchor=style_anchor, limit=limit,
         )
+
+    # -----------------------------------------------------------------------
+    # CRUD — generated videos
+    # -----------------------------------------------------------------------
+
+    def insert_generated_video(self, record: GeneratedVideoRecord) -> uuid.UUID:
+        """Insert a generated video tracking record. Returns the generated UUID."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO generated_videos
+                    (status, output_path, external_id, platform, actual_duration,
+                     style_coherence, total_cost, hook_asset_ids,
+                     settings, segments, costs, metadata)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id;
+                """,
+                (
+                    record.status,
+                    record.output_path,
+                    record.external_id,
+                    record.platform,
+                    record.actual_duration,
+                    record.style_coherence,
+                    record.total_cost,
+                    [str(h) for h in record.hook_asset_ids] if record.hook_asset_ids else None,
+                    json.dumps(record.settings),
+                    json.dumps(record.segments),
+                    json.dumps(record.costs),
+                    json.dumps(record.metadata),
+                ),
+            )
+            row = cur.fetchone()
+            return uuid.UUID(row[0]) if not isinstance(row[0], uuid.UUID) else row[0]
+
+    def update_generated_video_status(self, video_id: uuid.UUID, status: str) -> None:
+        """Update the status of a generated video. Also sets updated_at."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE generated_videos SET status = %s, updated_at = NOW() WHERE id = %s;",
+                (status, str(video_id)),
+            )
+
+    def get_generated_video(self, video_id: uuid.UUID) -> GeneratedVideoRecord | None:
+        """Retrieve a generated video record by ID."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._GENERATED_VIDEO_COLS} FROM generated_videos WHERE id = %s;",
+                (str(video_id),),
+            )
+            row = cur.fetchone()
+            return self._row_to_generated_video(row) if row else None
+
+    def list_generated_videos(
+        self,
+        status: str | None = None,
+        platform: str | None = None,
+        limit: int = 50,
+    ) -> list[GeneratedVideoRecord]:
+        """List generated videos with optional filtering."""
+        where_clauses: list[str] = []
+        params: list[Any] = []
+
+        if status is not None:
+            where_clauses.append("status = %s")
+            params.append(status)
+        if platform is not None:
+            where_clauses.append("platform = %s")
+            params.append(platform)
+
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        params.append(limit)
+
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._GENERATED_VIDEO_COLS} FROM generated_videos "
+                f"{where_sql} ORDER BY created_at DESC LIMIT %s;",
+                params,
+            )
+            return [self._row_to_generated_video(row) for row in cur.fetchall()]
