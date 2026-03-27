@@ -24,6 +24,9 @@ services:
     volumes:
       - ./assets:/app/assets
       - ./output:/app/output
+      - ./.streamlit:/app/.streamlit:ro
+      - ./credentials.json:/app/credentials.json:ro
+      - ./token.json:/app/token.json:ro
       - model_cache:/app/.cache/huggingface
     env_file: .env
     environment:
