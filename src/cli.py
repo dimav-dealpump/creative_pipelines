@@ -249,6 +249,12 @@ def build_parser() -> argparse.ArgumentParser:
     assets_sub.required = True
     assets_sub.add_parser("stats", help="Show asset library statistics.")
 
+    # assets generations
+    gen_parser = assets_sub.add_parser("generations", help="List tracked video generations.")
+    gen_parser.add_argument("--status", default=None, help="Filter by status (draft/approved/rejected).")
+    gen_parser.add_argument("--platform", default=None, help="Filter by platform.")
+    gen_parser.add_argument("--limit", type=int, default=20, help="Max results (default: %(default)s).")
+
     # -- assets ingest subcommand --------------------------------------------
     ingest_parser = assets_sub.add_parser("ingest", help="Ingest video assets.")
     ingest_sub = ingest_parser.add_subparsers(dest="ingest_command", metavar="SUBCOMMAND")
@@ -577,6 +583,40 @@ def cmd_generate(args: argparse.Namespace) -> None:
     print(f"  Voiceover: ${result.voiceover_cost:.3f}")
     print(f"  Total: ${result.total_cost:.3f}")
     print(f"\nRender time: {result.render_time_seconds:.1f}s")
+
+
+def cmd_assets_generations(args: argparse.Namespace) -> None:
+    """List tracked video generations."""
+    from src.assets.database import AssetDatabase
+    from src.config import settings
+
+    database = AssetDatabase(settings.database_url)
+    try:
+        database.migrate()
+        videos = database.list_generated_videos(
+            status=args.status, platform=args.platform, limit=args.limit,
+        )
+        if not videos:
+            print("No generations found.")
+            return
+
+        print(f"{'ID':<36}  {'Status':<10}  {'Platform':<10}  {'Duration':>8}  "
+              f"{'Coherence':>9}  {'Cost':>6}  {'Created'}")
+        print("-" * 110)
+        for v in videos:
+            dur = f"{v.actual_duration:.1f}s" if v.actual_duration else "—"
+            coh = f"{v.style_coherence:.2f}" if v.style_coherence else "—"
+            cost = f"${v.total_cost:.3f}" if v.total_cost else "—"
+            created = v.created_at.strftime("%Y-%m-%d %H:%M") if v.created_at else "—"
+            print(f"{v.id}  {v.status:<10}  {v.platform:<10}  {dur:>8}  "
+                  f"{coh:>9}  {cost:>6}  {created}")
+
+        print(f"\nTotal: {len(videos)} generation(s)")
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
 
 
 def cmd_assets_stats() -> None:
@@ -1018,6 +1058,8 @@ def main() -> None:
     elif args.command == "assets":
         if args.assets_command == "stats":
             cmd_assets_stats()
+        elif args.assets_command == "generations":
+            cmd_assets_generations(args)
         elif args.assets_command == "ingest":
             if args.ingest_command == "file":
                 cmd_ingest_file(args)
