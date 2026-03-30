@@ -19,3 +19,4 @@ Each ADR follows a fixed format:
 | [001](001-subprocess-over-ffmpeg-python.md) | Use raw subprocess over ffmpeg-python | Accepted |
 | [ADR-002](002-xfade-two-pass.md) | Two-pass approach for xfade transitions | Accepted |
 | [ADR-003](003-transition-overlap-compensation.md) | Compensate for video/voiceover duration mismatch | Accepted |
+| [ADR-004](004-per-transition-selection.md) | Per-transition type selection | Accepted |
