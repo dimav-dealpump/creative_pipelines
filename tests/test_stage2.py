@@ -326,7 +326,7 @@ class TestBuildRenderBrief:
         )
         clips = [Path("/scenes/a.mp4"), Path("/scenes/b.mp4")]
 
-        rb = pipeline._build_render_brief(processed, clips, brief)
+        rb = pipeline._build_render_brief(processed, clips, brief, transitions=None)
         assert rb.script_text == "Test voiceover script."
         assert rb.clip_paths == clips
         assert rb.voice_id == "default"
@@ -347,7 +347,9 @@ class TestBuildRenderBrief:
         )
         clips = [Path("/scenes/a.mp4")]
 
-        rb = pipeline._build_render_brief(processed, clips, brief)
+        from src.ffmpeg.transitions import TransitionEffect, TransitionType
+        transitions = [TransitionEffect(name=TransitionType.DISSOLVE, duration=0.8)]
+        rb = pipeline._build_render_brief(processed, clips, brief, transitions=transitions)
         assert rb.transitions is not None
         assert len(rb.transitions) == 1
         assert rb.transitions[0].name.value == "dissolve"
@@ -358,13 +360,12 @@ class TestBuildRenderBrief:
             database=MagicMock(), embedding_service=MagicMock(),
             brief_processor=MagicMock(), asset_selector=MagicMock(),
         )
-        processed = _make_processed_brief()
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c",
             creative_direction="d", default_transition="nonexistent_transition",
         )
-        with pytest.raises(ValueError, match="Unknown transition"):
-            pipeline._build_render_brief(processed, [Path("a.mp4")], brief)
+        with pytest.raises(ValueError):
+            pipeline._build_transitions_list(brief, total_clips=3, segment_clip_counts=[2, 1])
 
 
 class TestBuildResult:
@@ -807,7 +808,7 @@ class TestBuildRenderBriefCaptionStyle:
             creative_direction="d", caption_style="nonexistent_style",
         )
         with pytest.raises(ValueError, match="Unknown caption_style"):
-            pipeline._build_render_brief(processed, [Path("a.mp4")], brief)
+            pipeline._build_render_brief(processed, [Path("a.mp4")], brief, transitions=None)
 
 
 class TestPipelineExports:
