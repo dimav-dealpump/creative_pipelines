@@ -21,7 +21,7 @@ class TestRenderBrief:
         assert brief.voice_id == "default"
         assert brief.caption_style.font_name == "Montserrat Bold"
         assert brief.resolution == (1080, 1920)
-        assert brief.transition is None
+        assert brief.transitions is None
         assert brief.output_path == Path("output/final.mp4")
 
     def test_custom_values(self) -> None:
@@ -31,12 +31,12 @@ class TestRenderBrief:
             voice_id="abc123",
             caption_style=CaptionStyle.YELLOW_HIGHLIGHT,
             resolution=(720, 1280),
-            transition=TransitionEffect(name=TransitionType.FADE, duration=1.0),
+            transitions=[TransitionEffect(name=TransitionType.FADE, duration=1.0)],
             output_path=Path("out/test.mp4"),
         )
         assert brief.voice_id == "abc123"
         assert brief.resolution == (720, 1280)
-        assert brief.transition.name == TransitionType.FADE
+        assert brief.transitions[0].name == TransitionType.FADE
 
 
 class TestRenderResult:
@@ -158,7 +158,7 @@ class TestRenderIntegration:
         brief = RenderBrief(
             script_text="hello world",
             clip_paths=[clip1, clip2],
-            transition=TransitionEffect(name=TransitionType.FADE, duration=0.5),
+            transitions=[TransitionEffect(name=TransitionType.FADE, duration=0.5)],
             output_path=output,
         )
         result = pipeline.render(brief)
@@ -216,6 +216,25 @@ class TestRenderBriefNewFields:
         )
         assert brief.sfx_paths == [Path("whoosh.mp3")]
         assert brief.keep_clip_audio is True
+
+
+class TestRenderBriefTransitions:
+    def test_transitions_field_is_list(self):
+        brief = RenderBrief(
+            script_text="test",
+            clip_paths=[],
+            transitions=[
+                TransitionEffect(name=TransitionType.DISSOLVE, duration=0.3),
+                TransitionEffect(name=TransitionType.FADE, duration=0.3),
+            ],
+        )
+        assert len(brief.transitions) == 2
+        assert brief.transitions[0].name == TransitionType.DISSOLVE
+        assert brief.transitions[1].name == TransitionType.FADE
+
+    def test_transitions_default_is_none(self):
+        brief = RenderBrief(script_text="test", clip_paths=[])
+        assert brief.transitions is None
 
 
 class TestAudioMixerIntegration:

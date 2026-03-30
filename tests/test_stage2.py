@@ -331,7 +331,7 @@ class TestBuildRenderBrief:
         assert rb.clip_paths == clips
         assert rb.voice_id == "default"
         assert rb.resolution == (1080, 1920)
-        assert rb.transition is None
+        assert rb.transitions is None
         assert rb.output_path == Path("output/final.mp4")
 
     def test_with_transition(self):
@@ -348,9 +348,10 @@ class TestBuildRenderBrief:
         clips = [Path("/scenes/a.mp4")]
 
         rb = pipeline._build_render_brief(processed, clips, brief)
-        assert rb.transition is not None
-        assert rb.transition.name.value == "dissolve"
-        assert rb.transition.duration == 0.8
+        assert rb.transitions is not None
+        assert len(rb.transitions) == 1
+        assert rb.transitions[0].name.value == "dissolve"
+        assert rb.transitions[0].duration == 0.8
 
     def test_invalid_transition_raises(self):
         pipeline = Stage2Pipeline(

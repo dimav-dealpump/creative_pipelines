@@ -145,7 +145,7 @@ class PipelineRunner:
                 voice_id=brief.voice_id,
                 caption_style=caption_style,
                 resolution=(processed.platform_specs.width, processed.platform_specs.height),
-                transition=transition,
+                transitions=[transition] if transition else None,
                 output_path=output_path,
             )
 

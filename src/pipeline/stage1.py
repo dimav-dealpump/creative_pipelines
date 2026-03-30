@@ -23,7 +23,7 @@ class RenderBrief:
     voice_id: str = "default"
     caption_style: CaptionStyle = field(default_factory=CaptionStyle)
     resolution: tuple[int, int] = (1080, 1920)
-    transition: TransitionEffect | None = None
+    transitions: list[TransitionEffect] | None = None
     output_path: Path = Path("output/final.mp4")
     sfx_paths: list[Path] | None = None
     keep_clip_audio: bool = False
@@ -157,19 +157,14 @@ class Stage1Pipeline:
             self._run_step("compose", lambda: self.composer.compose(
                 brief.clip_paths, tmp_composed,
                 resolution=brief.resolution,
-                transitions=brief.transition,
+                transitions=brief.transitions,
             ))
 
             # Transition audio (SFX + optional clip audio crossfade)
             has_transition_audio = (
                 brief.sfx_paths is not None or brief.keep_clip_audio
             )
-            if has_transition_audio and brief.transition is not None:
-                # Broadcast single transition to list
-                n_transitions = len(brief.clip_paths) - 1
-                transitions_list = [brief.transition] * n_transitions
-
-                # Get clip durations via ffprobe
+            if has_transition_audio and brief.transitions is not None:
                 clip_durations = [
                     _probe_duration(clip) for clip in brief.clip_paths
                 ]
@@ -177,7 +172,7 @@ class Stage1Pipeline:
                 self._run_step("transition_audio", lambda: self.audio_mixer.mix_transition_audio(
                     video=tmp_composed,
                     clip_paths=brief.clip_paths,
-                    transitions=transitions_list,
+                    transitions=brief.transitions,
                     clip_durations=clip_durations,
                     output=tmp_transition_audio,
                     sfx_paths=brief.sfx_paths,
@@ -198,7 +193,7 @@ class Stage1Pipeline:
                 tmp_ass,
             ))
 
-            if has_transition_audio and brief.transition is not None:
+            if has_transition_audio and brief.transitions is not None:
                 # Video already has transition audio — mix voiceover on top
                 self._run_step("mix_audio", lambda: self._mix_audio_with_existing(
                     video_for_mix, vo_result.audio_path, tmp_mixed,
