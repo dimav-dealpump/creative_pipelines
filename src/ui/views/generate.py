@@ -6,6 +6,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from src.ffmpeg.transitions import CURATED_TRANSITIONS
 from src.ui.pipeline_runner import (
     CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig, VOICE_OPTIONS,
 )
@@ -52,6 +53,8 @@ def _save_step1_form() -> None:
         "cta_text": st.session_state.get("cta_text", ""),
         "brief_freeform": st.session_state.get("brief_freeform", ""),
         "creative_direction": st.session_state.get("creative_direction", ""),
+        "default_transition": st.session_state.get("default_transition", "dissolve"),
+        "transition_duration": st.session_state.get("transition_duration", 0.3),
     }
 
 
@@ -109,9 +112,9 @@ def _build_brief() -> CreativeBrief:
     voice_name = st.session_state.get("voice_name", "Test Voice")
     voice_id = VOICE_OPTIONS.get(voice_name, "8PPRuSWFeWFHOif8A4dJ")
 
-    transition = st.session_state.get("transition", "None")
-    if transition == "None":
-        transition = None
+    default_transition = st.session_state.get("default_transition", "None")
+    if default_transition == "None":
+        default_transition = None
 
     ref_path = st.session_state.get("reference_path", "")
     reference_path = Path(ref_path) if ref_path else None
@@ -124,7 +127,7 @@ def _build_brief() -> CreativeBrief:
         style_consistency=st.session_state.get("style_consistency", 0.4),
         style_anchor_mode=st.session_state.get("anchor_mode", "first_clip"),
         style_reference_path=reference_path,
-        default_transition=transition,
+        default_transition=default_transition,
         default_transition_duration=st.session_state.get("transition_duration", 0.3),
         transition_overrides=st.session_state.get("transition_overrides"),
         voice_id=voice_id,
@@ -187,6 +190,26 @@ def _render_step1() -> None:
         height=80,
     )
 
+    # Default transition
+    transition_options = ["None"] + CURATED_TRANSITIONS
+    saved_transition = _form_val("default_transition", "dissolve")
+    default_idx = transition_options.index(saved_transition) if saved_transition in transition_options else 0
+    st.selectbox(
+        "Default Transition",
+        transition_options,
+        index=default_idx,
+        key="default_transition",
+    )
+
+    if st.session_state.get("default_transition", "None") != "None":
+        st.slider(
+            "Transition Duration (s)",
+            0.1, 2.0,
+            value=float(_form_val("transition_duration", 0.3)),
+            step=0.1,
+            key="transition_duration",
+        )
+
     if st.button("Process Brief", disabled=st.session_state.get("running", False)):
         runner = _get_runner()
 
@@ -212,11 +235,13 @@ def _render_step1() -> None:
             st.session_state["render_result"] = None
             st.session_state["download_video_bytes"] = None
             st.session_state["_form_segments"] = None
-            # Also purge stale step 2 widget keys so they don't
+            st.session_state["transition_overrides"] = None
+            # Also purge stale step 2/3 widget keys so they don't
             # conflict with the new segment count
             for key in list(st.session_state.keys()):
                 if key.startswith(("seg_text_", "seg_queries_",
-                                   "seg_duration_", "seg_style_")):
+                                   "seg_duration_", "seg_style_",
+                                   "trans_sel_", "trans_more_", "trans_grid_")):
                     del st.session_state[key]
             st.session_state["wizard_step"] = 2
             st.rerun()

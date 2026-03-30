@@ -97,14 +97,6 @@ def main() -> None:
 
     st.sidebar.text_input("Tags (comma-separated)", key="tags_input")
 
-    transition_options = ["None"] + runner.get_transition_types()
-    st.sidebar.selectbox("Transition", transition_options, key="transition")
-
-    if st.session_state.get("transition", "None") != "None":
-        st.sidebar.slider(
-            "Transition Duration (s)", 0.1, 2.0, 0.5, step=0.1, key="transition_duration",
-        )
-
     # --- Route to page ---
     if page == "Generate Ad":
         from src.ui.views.generate import render_generate_page
