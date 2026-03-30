@@ -11,7 +11,7 @@ from src.captions.ass_generator import CaptionGenerator, CaptionStyle
 from src.ffmpeg.audio_mixer import AudioMixer
 from src.ffmpeg.composer import VideoComposer
 from src.ffmpeg.transitions import TransitionEffect
-from src.voiceover.elevenlabs_tts import VoiceoverGenerator
+from src.voiceover.elevenlabs_tts import VoiceoverGenerator, WordTimestamp
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,8 @@ class RenderBrief:
     output_path: Path = Path("output/final.mp4")
     sfx_paths: list[Path] | None = None
     keep_clip_audio: bool = False
+    voiceover_path: Path | None = None
+    word_timestamps: list[WordTimestamp] | None = None
 
 
 @dataclass

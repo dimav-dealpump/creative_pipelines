@@ -253,3 +253,24 @@ class TestAudioMixerIntegration:
         brief = RenderBrief(script_text="Hi", clip_paths=[Path("a.mp4")])
         assert brief.sfx_paths is None
         assert brief.keep_clip_audio is False
+
+
+class TestRenderBriefVoiceoverFields:
+    def test_voiceover_fields_default_none(self):
+        from src.pipeline.stage1 import RenderBrief
+        brief = RenderBrief(script_text="test", clip_paths=[])
+        assert brief.voiceover_path is None
+        assert brief.word_timestamps is None
+
+    def test_voiceover_fields_set(self):
+        from src.pipeline.stage1 import RenderBrief
+        from src.voiceover.elevenlabs_tts import WordTimestamp
+        from pathlib import Path
+        brief = RenderBrief(
+            script_text="test",
+            clip_paths=[],
+            voiceover_path=Path("/tmp/vo.mp3"),
+            word_timestamps=[WordTimestamp(word="test", start_ms=0, end_ms=500)],
+        )
+        assert brief.voiceover_path == Path("/tmp/vo.mp3")
+        assert len(brief.word_timestamps) == 1
