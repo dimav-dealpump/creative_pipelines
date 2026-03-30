@@ -11,7 +11,7 @@ from src.captions.ass_generator import CaptionGenerator, CaptionStyle
 from src.ffmpeg.audio_mixer import AudioMixer
 from src.ffmpeg.composer import VideoComposer
 from src.ffmpeg.transitions import TransitionEffect
-from src.voiceover.elevenlabs_tts import VoiceoverGenerator, WordTimestamp
+from src.voiceover.elevenlabs_tts import VoiceoverGenerator, VoiceoverResult, WordTimestamp
 
 logger = logging.getLogger(__name__)
 
@@ -188,11 +188,11 @@ class Stage1Pipeline:
             if brief.voiceover_path is not None and brief.word_timestamps is not None:
                 logger.info("Using pre-generated voiceover: %s", brief.voiceover_path)
 
-                class _PregenVO:
-                    audio_path = brief.voiceover_path
-                    word_timestamps = brief.word_timestamps
-
-                vo_result = _PregenVO()
+                vo_result = VoiceoverResult(
+                    audio_path=brief.voiceover_path,
+                    duration_seconds=0.0,
+                    word_timestamps=brief.word_timestamps,
+                )
             else:
                 vo_result = self._run_step("voiceover", lambda: self.voiceover.generate(
                     text=brief.script_text,

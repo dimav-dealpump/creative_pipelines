@@ -25,7 +25,12 @@ class SegmentVoiceover:
 
 
 def _normalize(text: str) -> str:
-    """Lowercase and strip punctuation for fuzzy word matching."""
+    """Lowercase and strip punctuation for fuzzy word matching.
+
+    Assumes TTS returns contractions as single tokens (e.g. "don't" not
+    "do" + "n't"). If TTS splits them, word counts diverge and we fall
+    back to proportional split.
+    """
     return re.sub(r"[^\w\s]", "", text.lower()).strip()
 
 

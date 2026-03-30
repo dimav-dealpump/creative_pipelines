@@ -123,38 +123,37 @@ class Stage2Pipeline:
         logger.info("Processing brief...")
         processed = self.brief_processor.process(brief)
 
-        # Generate voiceover early to get real per-segment durations
-        logger.info("Generating voiceover...")
-        vo_result = self.stage1.voiceover.generate(
-            text=processed.full_script,
-            voice_id=brief.voice_id,
-            output_path=Path(tempfile.mkdtemp(prefix="stage2_vo_")) / "voiceover.mp3",
-        )
-
-        # Override segment durations with real voiceover durations
-        segment_texts = [s.segment_text for s in processed.segments]
-        segment_voiceovers = map_words_to_segments(
-            vo_result.word_timestamps,
-            segment_texts,
-            vo_result.duration_seconds,
-        )
-        for seg, sv in zip(processed.segments, segment_voiceovers):
-            logger.info(
-                "Segment '%s': LLM estimate %.1fs -> voiceover %.1fs",
-                seg.segment_type, seg.target_duration, sv.duration_seconds,
-            )
-            seg.target_duration = sv.duration_seconds
-
-        logger.info("Selecting assets...")
-        selection = self.asset_selector.select(
-            processed.segments,
-            processed.style_config,
-            self.database,
-            self.embedding_service,
-        )
-
         temp_dir = Path(tempfile.mkdtemp(prefix="stage2_"))
         try:
+            # Generate voiceover early to get real per-segment durations
+            logger.info("Generating voiceover...")
+            vo_result = self.stage1.voiceover.generate(
+                text=processed.full_script,
+                voice_id=brief.voice_id,
+                output_path=temp_dir / "voiceover.mp3",
+            )
+
+            # Override segment durations with real voiceover durations
+            segment_texts = [s.segment_text for s in processed.segments]
+            segment_voiceovers = map_words_to_segments(
+                vo_result.word_timestamps,
+                segment_texts,
+                vo_result.duration_seconds,
+            )
+            for seg, sv in zip(processed.segments, segment_voiceovers):
+                logger.info(
+                    "Segment '%s': LLM estimate %.1fs -> voiceover %.1fs",
+                    seg.segment_type, seg.target_duration, sv.duration_seconds,
+                )
+                seg.target_duration = sv.duration_seconds
+
+            logger.info("Selecting assets...")
+            selection = self.asset_selector.select(
+                processed.segments,
+                processed.style_config,
+                self.database,
+                self.embedding_service,
+            )
             logger.info("Preparing clips...")
             segment_clip_counts = [len(sa.assets) for sa in selection.segment_assets]
             total_clips = sum(segment_clip_counts)
