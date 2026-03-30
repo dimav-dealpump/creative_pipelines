@@ -245,3 +245,27 @@ class TestTransitionIntegration:
         info = ffprobe_info(output)
         stream_types = {s["codec_type"] for s in info["streams"]}
         assert "audio" not in stream_types
+
+
+class TestPerTransitionIntegration:
+    @requires_ffmpeg
+    def test_three_different_transitions(self, tmp_path):
+        """4 clips with 3 different transitions between them."""
+        clips = [
+            make_clip(tmp_path / f"clip_{c}.mp4", c)
+            for c in ["red", "green", "blue", "yellow"]
+        ]
+        output = tmp_path / "out.mp4"
+        result = composer.compose(
+            clips, output,
+            transitions=[
+                TransitionEffect(name=TransitionType.DISSOLVE, duration=0.3),
+                TransitionEffect(name=TransitionType.WIPELEFT, duration=0.5),
+                TransitionEffect(name=TransitionType.NONE, duration=0.3),
+            ],
+        )
+        assert result.exists()
+        info = ffprobe_info(result)
+        duration = float(info["format"]["duration"])
+        # 4*2 - 0.3 - 0.5 - 0 (NONE) = 7.2s, allow +/- 0.5s
+        assert 6.7 <= duration <= 7.7, f"Expected ~7.2s, got {duration}s"
