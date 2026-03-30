@@ -184,11 +184,21 @@ class Stage1Pipeline:
             else:
                 video_for_mix = tmp_composed
 
-            vo_result = self._run_step("voiceover", lambda: self.voiceover.generate(
-                text=brief.script_text,
-                voice_id=brief.voice_id,
-                output_path=tmp_voiceover,
-            ))
+            # Voiceover — use pre-generated if provided, otherwise generate
+            if brief.voiceover_path is not None and brief.word_timestamps is not None:
+                logger.info("Using pre-generated voiceover: %s", brief.voiceover_path)
+
+                class _PregenVO:
+                    audio_path = brief.voiceover_path
+                    word_timestamps = brief.word_timestamps
+
+                vo_result = _PregenVO()
+            else:
+                vo_result = self._run_step("voiceover", lambda: self.voiceover.generate(
+                    text=brief.script_text,
+                    voice_id=brief.voice_id,
+                    output_path=tmp_voiceover,
+                ))
 
             self._run_step("captions", lambda: self.captions.save(
                 self.captions.generate(vo_result.word_timestamps, style=brief.caption_style),
