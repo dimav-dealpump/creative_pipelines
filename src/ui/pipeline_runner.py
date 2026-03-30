@@ -33,6 +33,8 @@ from src.pipeline.brief_processor import (
     StyleConfig,
 )
 from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
+from src.voiceover.elevenlabs_tts import VoiceoverResult, WordTimestamp
+from src.voiceover.segment_mapper import map_words_to_segments
 
 logger = logging.getLogger(__name__)
 
@@ -99,11 +101,29 @@ class PipelineRunner:
             segments, style_config, self.database, self.embedding_service,
         )
 
+    def generate_voiceover(
+        self,
+        full_script: str,
+        voice_id: str,
+        output_dir: Path,
+    ) -> VoiceoverResult:
+        """Generate voiceover audio for the full script.
+
+        Called before asset selection so real durations can drive clip selection.
+        """
+        output_path = output_dir / "voiceover.mp3"
+        return self.stage1.voiceover.generate(
+            text=full_script,
+            voice_id=voice_id,
+            output_path=output_path,
+        )
+
     def prepare_and_render(
         self,
         processed: ProcessedBrief,
         selection: SelectionResult,
         brief: CreativeBrief,
+        voiceover_result: VoiceoverResult | None = None,
     ) -> RenderResult:
         """Prepare clips (trim if needed) and render via Stage1Pipeline.
 
@@ -145,6 +165,8 @@ class PipelineRunner:
                 resolution=(processed.platform_specs.width, processed.platform_specs.height),
                 transitions=transitions_list,
                 output_path=output_path,
+                voiceover_path=voiceover_result.audio_path if voiceover_result else None,
+                word_timestamps=voiceover_result.word_timestamps if voiceover_result else None,
             )
 
             result = self.stage1.render(render_brief)

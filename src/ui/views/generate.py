@@ -11,6 +11,7 @@ from src.ui.pipeline_runner import (
     CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig, VOICE_OPTIONS,
 )
 from src.ui.state import reset_to_step
+from src.voiceover.segment_mapper import map_words_to_segments
 
 _TRANSITION_GIF_DIR = Path(__file__).resolve().parent.parent / "static" / "transitions"
 
@@ -238,6 +239,7 @@ def _render_step1() -> None:
             st.session_state["download_video_bytes"] = None
             st.session_state["_form_segments"] = None
             st.session_state["transition_overrides"] = None
+            st.session_state["voiceover_result"] = None
             # Also purge stale step 2/3 widget keys so they don't
             # conflict with the new segment count
             for key in list(st.session_state.keys()):
@@ -365,9 +367,31 @@ def _render_step2() -> None:
                     tags=brief.tags,
                 )
 
+                with st.spinner("Generating voiceover..."):
+                    vo_result = runner.generate_voiceover(
+                        full_script=" ".join(e["text"] for e in edited),
+                        voice_id=brief.voice_id,
+                        output_dir=Path("output"),
+                    )
+
+                # Override segment durations with real voiceover durations
+                segment_texts = [e["text"] for e in edited]
+                segment_voiceovers = map_words_to_segments(
+                    vo_result.word_timestamps,
+                    segment_texts,
+                    vo_result.duration_seconds,
+                )
+                for seg, sv in zip(updated_segments, segment_voiceovers):
+                    logger.info(
+                        "Segment '%s': LLM estimate %.1fs -> voiceover %.1fs",
+                        seg.segment_type, seg.target_duration, sv.duration_seconds,
+                    )
+                    seg.target_duration = sv.duration_seconds
+
                 with st.spinner("Selecting assets..."):
                     selection = runner.select_assets(updated_segments, style_config)
 
+                st.session_state["voiceover_result"] = vo_result
                 st.session_state["edited_segments"] = edited
                 st.session_state["selection_result"] = selection
                 # Update processed brief with edited segments
@@ -653,7 +677,10 @@ def _render_step3() -> None:
                     st.write("Generating voiceover...")
                     st.write("Creating captions...")
                     st.write("Mixing audio...")
-                    result = runner.prepare_and_render(processed, selection, brief)
+                    vo_result = st.session_state.get("voiceover_result")
+                    result = runner.prepare_and_render(
+                        processed, selection, brief, voiceover_result=vo_result,
+                    )
                     status.update(label="Render complete!", state="complete")
 
                 st.session_state["render_result"] = result
