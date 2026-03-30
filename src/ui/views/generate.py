@@ -448,6 +448,8 @@ def _render_transition_selector(
     if show_all:
         grid_selection = _render_all_transitions_grid(index, current)
         if grid_selection is not None:
+            # Persist grid selection so it survives Streamlit reruns
+            st.session_state[f"trans_sel_{index}"] = grid_selection
             selected = grid_selection
 
     # Resolve selection

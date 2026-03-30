@@ -356,16 +356,12 @@ class TestBuildRenderBrief:
         assert rb.transitions[0].duration == 0.8
 
     def test_invalid_transition_raises(self):
-        pipeline = Stage2Pipeline(
-            database=MagicMock(), embedding_service=MagicMock(),
-            brief_processor=MagicMock(), asset_selector=MagicMock(),
-        )
-        brief = CreativeBrief(
-            hook_text="h", body_text="b", cta_text="c",
-            creative_direction="d", default_transition="nonexistent_transition",
-        )
+        from src.pipeline.transition_utils import build_transitions_list
         with pytest.raises(ValueError):
-            pipeline._build_transitions_list(brief, total_clips=3, segment_clip_counts=[2, 1])
+            build_transitions_list(
+                "nonexistent_transition", 0.3, None,
+                total_clips=3, segment_clip_counts=[2, 1],
+            )
 
 
 class TestBuildResult:

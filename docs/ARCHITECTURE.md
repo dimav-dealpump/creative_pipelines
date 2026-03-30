@@ -215,8 +215,8 @@ graph TD
   5. `_build_transitions_list(brief, total_clips, segment_clip_counts)` → `list[TransitionEffect] | None` (default + per-segment-boundary overrides, see [ADR-004](adr/004-per-transition-selection.md))
   6. `_prepare_clips(segment_assets, temp_dir, transition_overlap)` → trimmed clip paths
   7. `_build_render_brief(processed, clip_paths, brief, transitions)` → `RenderBrief` for Stage1
-  7. `Stage1Pipeline.render(render_brief)` → `RenderResult`
-  8. `_build_result(...)` → `Stage2RenderResult` with costs, traceability, breakdown
+  8. `Stage1Pipeline.render(render_brief)` → `RenderResult`
+  9. `_build_result(...)` → `Stage2RenderResult` with costs, traceability, breakdown
 - **Clip trimming (`_prepare_clips`):** For overfilled segments (`needs_trimming=True`), drops trailing clips while overshoot exceeds their duration, then trims the last remaining clip via `ffmpeg -t <duration> -c copy`. Accepts `transition_overlap` — total seconds lost to xfade overlaps — and distributes it proportionally across segments as extra trim budget, so the composed video matches the target duration after transitions are applied. Validates: no empty asset lists, no None `duration_seconds` during trimming, no negative trimmed duration. Trimmed clips saved to temp directory; originals referenced directly from `scenes/`.
 - **Temp files:** Trimmed clips in `tempfile.mkdtemp(prefix="stage2_")`. Cleaned up on success (`shutil.rmtree`), retained on failure for debugging.
 - **Cost tracking:** `ProcessedBrief.processing_cost` (from LLM provider — each provider calculates cost from its own token pricing) + `RenderResult.voiceover_cost` (ElevenLabs: 0.0003/char).
