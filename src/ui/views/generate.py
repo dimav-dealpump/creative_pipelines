@@ -388,12 +388,18 @@ def _render_step2() -> None:
 # Step 3: Transition selector helpers
 # ---------------------------------------------------------------------------
 
-def _load_transition_gif(name: str) -> bytes | None:
-    """Load transition preview GIF as bytes, or None if not found."""
+def _show_transition_gif(name: str, width: int = 80) -> None:
+    """Display an animated transition GIF using base64-encoded HTML."""
+    import base64
     gif = _TRANSITION_GIF_DIR / f"{name}.gif"
     if gif.exists():
-        return gif.read_bytes()
-    return None
+        b64 = base64.b64encode(gif.read_bytes()).decode()
+        st.markdown(
+            f'<img src="data:image/gif;base64,{b64}" width="{width}">',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.caption(f"[{name}]")
 
 
 def _render_transition_selector(
@@ -417,11 +423,7 @@ def _render_transition_selector(
     col_gif, col_select, col_more = st.columns([1, 2, 1])
 
     with col_gif:
-        gif_data = _load_transition_gif(current)
-        if gif_data:
-            st.image(gif_data, width=80)
-        else:
-            st.caption(f"[{current}]")
+        _show_transition_gif(current, width=80)
 
     with col_select:
         options = ["(default)"] + CURATED_TRANSITIONS + ["none"]
@@ -472,9 +474,7 @@ def _render_all_transitions_grid(index: int, current: str) -> str | None:
         for j, name in enumerate(names):
             col = cols[j % min(len(names), 5)]
             with col:
-                gif_data = _load_transition_gif(name)
-                if gif_data:
-                    st.image(gif_data, width=60, caption=name)
+                _show_transition_gif(name, width=60)
                 is_current = name == current
                 if st.button(
                     name,
