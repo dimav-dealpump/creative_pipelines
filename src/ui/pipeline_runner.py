@@ -111,23 +111,13 @@ class PipelineRunner:
 
         temp_dir = Path(tempfile.mkdtemp(prefix="ui_render_"))
         try:
-            # Build transition early so we can calculate overlap compensation
-            transition = None
-            if brief.default_transition:
-                try:
-                    tt = TransitionType(brief.default_transition.lower())
-                except ValueError:
-                    raise ValueError(
-                        f"Unknown transition '{brief.default_transition}'. "
-                        f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
-                    ) from None
-                transition = TransitionEffect(name=tt, duration=brief.default_transition_duration)
-
-            # Calculate total transition overlap so clips compensate for duration
-            # lost to xfade overlaps (each transition shortens video by transition_duration)
-            total_clips = sum(len(sa.assets) for sa in selection.segment_assets)
-            n_transitions = max(total_clips - 1, 0) if transition else 0
-            transition_overlap = n_transitions * brief.default_transition_duration
+            # Build per-transition list from default + overrides
+            segment_clip_counts = [len(sa.assets) for sa in selection.segment_assets]
+            total_clips = sum(segment_clip_counts)
+            transitions_list = self._build_transitions_list(
+                brief, total_clips, segment_clip_counts,
+            )
+            transition_overlap = self._calculate_transition_overlap(transitions_list)
             clip_paths = self._prepare_clips(
                 selection.segment_assets, temp_dir, transition_overlap,
             )
@@ -145,7 +135,7 @@ class PipelineRunner:
                 voice_id=brief.voice_id,
                 caption_style=caption_style,
                 resolution=(processed.platform_specs.width, processed.platform_specs.height),
-                transitions=[transition] if transition else None,
+                transitions=transitions_list,
                 output_path=output_path,
             )
 
@@ -244,6 +234,74 @@ class PipelineRunner:
             settings=settings_snapshot,
             segments=segments,
             costs=costs,
+        )
+
+    def _build_transitions_list(
+        self,
+        brief: CreativeBrief,
+        total_clips: int,
+        segment_clip_counts: list[int],
+    ) -> list[TransitionEffect] | None:
+        """Build the full transitions list from default + overrides.
+
+        Returns None if no default transition is set.
+        Each segment boundary override maps to the clip boundary between
+        the last clip of segment N and the first clip of segment N+1.
+        """
+        if not brief.default_transition:
+            return None
+
+        n_transitions = max(total_clips - 1, 0)
+        if n_transitions == 0:
+            return None
+
+        tt = TransitionType(brief.default_transition.lower())
+        transitions = [
+            TransitionEffect(name=tt, duration=brief.default_transition_duration)
+            for _ in range(n_transitions)
+        ]
+
+        if brief.transition_overrides:
+            for ov in brief.transition_overrides:
+                seg_boundary_idx = ov["index"]
+                clip_idx = self._segment_boundary_to_clip_index(
+                    segment_clip_counts, seg_boundary_idx,
+                )
+                if 0 <= clip_idx < len(transitions):
+                    ov_tt = TransitionType(ov["transition"].lower())
+                    transitions[clip_idx] = TransitionEffect(
+                        name=ov_tt, duration=brief.default_transition_duration,
+                    )
+
+        return transitions
+
+    @staticmethod
+    def _segment_boundary_to_clip_index(
+        segment_clip_counts: list[int],
+        seg_boundary_idx: int,
+    ) -> int:
+        """Convert segment boundary index to clip boundary index.
+
+        Segment boundary 0 = between segment 0 and segment 1.
+        If segment 0 has 3 clips, that maps to clip boundary index 2
+        (between clip 2 and clip 3).
+        """
+        clip_idx = 0
+        for i in range(seg_boundary_idx + 1):
+            if i < len(segment_clip_counts):
+                clip_idx += segment_clip_counts[i]
+        return clip_idx - 1
+
+    @staticmethod
+    def _calculate_transition_overlap(
+        transitions: list[TransitionEffect] | None,
+    ) -> float:
+        """Sum durations of non-NONE transitions."""
+        if not transitions:
+            return 0.0
+        return sum(
+            t.duration for t in transitions
+            if t.name != TransitionType.NONE
         )
 
     def _prepare_clips(
