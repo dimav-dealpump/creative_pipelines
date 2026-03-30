@@ -1,6 +1,6 @@
 # tests/test_transitions.py
 import pytest
-from src.ffmpeg.transitions import TransitionType, TransitionEffect, get_available_transitions
+from src.ffmpeg.transitions import TransitionType, TransitionEffect, get_available_transitions, CURATED_TRANSITIONS, TRANSITION_CATEGORIES
 
 
 class TestTransitionType:
@@ -69,6 +69,46 @@ class TestGetAvailableTransitions:
         result = get_available_transitions()
         for name in ["dissolve", "fade", "wipeleft", "circleopen", "radial"]:
             assert name in result
+
+
+class TestCuratedTransitions:
+    def test_is_list_of_strings(self):
+        assert isinstance(CURATED_TRANSITIONS, list)
+        assert all(isinstance(t, str) for t in CURATED_TRANSITIONS)
+
+    def test_all_are_valid_transition_types(self):
+        for name in CURATED_TRANSITIONS:
+            assert TransitionType(name), f"{name} is not a valid TransitionType"
+
+    def test_excludes_none(self):
+        assert "none" not in CURATED_TRANSITIONS
+
+    def test_has_reasonable_count(self):
+        assert 10 <= len(CURATED_TRANSITIONS) <= 20
+
+
+class TestTransitionCategories:
+    def test_is_dict(self):
+        assert isinstance(TRANSITION_CATEGORIES, dict)
+
+    def test_all_values_are_valid(self):
+        all_names = []
+        for category, names in TRANSITION_CATEGORIES.items():
+            assert isinstance(category, str)
+            assert isinstance(names, list)
+            for name in names:
+                assert TransitionType(name), f"{name} in {category} is invalid"
+                all_names.append(name)
+        # Every non-NONE transition should appear in exactly one category
+        available = set(get_available_transitions())
+        assert set(all_names) == available
+
+    def test_no_duplicates_across_categories(self):
+        seen = set()
+        for names in TRANSITION_CATEGORIES.values():
+            for name in names:
+                assert name not in seen, f"{name} appears in multiple categories"
+                seen.add(name)
 
 
 from pathlib import Path
