@@ -342,8 +342,8 @@ class TestBuildRenderBrief:
         processed = _make_processed_brief()
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c",
-            creative_direction="d", transition="dissolve",
-            transition_duration=0.8,
+            creative_direction="d", default_transition="dissolve",
+            default_transition_duration=0.8,
         )
         clips = [Path("/scenes/a.mp4")]
 
@@ -360,7 +360,7 @@ class TestBuildRenderBrief:
         processed = _make_processed_brief()
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c",
-            creative_direction="d", transition="nonexistent_transition",
+            creative_direction="d", default_transition="nonexistent_transition",
         )
         with pytest.raises(ValueError, match="Unknown transition"):
             pipeline._build_render_brief(processed, [Path("a.mp4")], brief)
@@ -745,7 +745,7 @@ class TestRenderEarlyValidation:
         )
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c",
-            creative_direction="d", transition="bogus_transition",
+            creative_direction="d", default_transition="bogus_transition",
         )
         with pytest.raises(ValueError, match="Unknown transition"):
             pipeline.render(brief)

@@ -113,21 +113,21 @@ class PipelineRunner:
         try:
             # Build transition early so we can calculate overlap compensation
             transition = None
-            if brief.transition:
+            if brief.default_transition:
                 try:
-                    tt = TransitionType(brief.transition.lower())
+                    tt = TransitionType(brief.default_transition.lower())
                 except ValueError:
                     raise ValueError(
-                        f"Unknown transition '{brief.transition}'. "
+                        f"Unknown transition '{brief.default_transition}'. "
                         f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
                     ) from None
-                transition = TransitionEffect(name=tt, duration=brief.transition_duration)
+                transition = TransitionEffect(name=tt, duration=brief.default_transition_duration)
 
             # Calculate total transition overlap so clips compensate for duration
             # lost to xfade overlaps (each transition shortens video by transition_duration)
             total_clips = sum(len(sa.assets) for sa in selection.segment_assets)
             n_transitions = max(total_clips - 1, 0) if transition else 0
-            transition_overlap = n_transitions * brief.transition_duration
+            transition_overlap = n_transitions * brief.default_transition_duration
             clip_paths = self._prepare_clips(
                 selection.segment_assets, temp_dir, transition_overlap,
             )
@@ -173,8 +173,9 @@ class PipelineRunner:
             "duration_target": brief.duration_target,
             "style_consistency": brief.style_consistency,
             "anchor_mode": brief.style_anchor_mode,
-            "transition": brief.transition,
-            "transition_duration": brief.transition_duration,
+            "default_transition": brief.default_transition,
+            "default_transition_duration": brief.default_transition_duration,
+            "transition_overrides": brief.transition_overrides,
             "tags": brief.tags,
         }
 

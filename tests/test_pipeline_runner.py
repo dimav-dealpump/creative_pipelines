@@ -333,8 +333,8 @@ class TestBuildTrackingRecord:
             style_anchor_mode="first_clip",
             caption_style="bold_white",
             voice_id="test_voice",
-            transition="dissolve",
-            transition_duration=0.5,
+            default_transition="dissolve",
+            default_transition_duration=0.5,
             tags=["fitness", "urban"],
         )
 

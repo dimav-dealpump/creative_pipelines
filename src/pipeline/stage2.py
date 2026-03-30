@@ -102,12 +102,12 @@ class Stage2Pipeline:
                 f"Unknown caption_style '{brief.caption_style}'. "
                 f"Available: {', '.join(sorted(CAPTION_PRESETS))}"
             )
-        if brief.transition:
+        if brief.default_transition:
             try:
-                TransitionType(brief.transition.lower())
+                TransitionType(brief.default_transition.lower())
             except ValueError:
                 raise ValueError(
-                    f"Unknown transition '{brief.transition}'. "
+                    f"Unknown transition '{brief.default_transition}'. "
                     f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
                 ) from None
 
@@ -131,8 +131,8 @@ class Stage2Pipeline:
             # Calculate total transition overlap so clips compensate for duration
             # lost to xfade overlaps (each transition shortens video by transition_duration)
             total_clips = sum(len(sa.assets) for sa in selection.segment_assets)
-            n_transitions = max(total_clips - 1, 0) if brief.transition else 0
-            transition_overlap = n_transitions * brief.transition_duration
+            n_transitions = max(total_clips - 1, 0) if brief.default_transition else 0
+            transition_overlap = n_transitions * brief.default_transition_duration
             clip_paths = self._prepare_clips(
                 selection.segment_assets, temp_dir, transition_overlap,
             )
@@ -264,15 +264,15 @@ class Stage2Pipeline:
     ) -> RenderBrief:
         """Convert Stage2 types into a Stage1 RenderBrief."""
         transition = None
-        if brief.transition:
+        if brief.default_transition:
             try:
-                tt = TransitionType(brief.transition.lower())
+                tt = TransitionType(brief.default_transition.lower())
             except ValueError:
                 raise ValueError(
-                    f"Unknown transition '{brief.transition}'. "
+                    f"Unknown transition '{brief.default_transition}'. "
                     f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
                 ) from None
-            transition = TransitionEffect(name=tt, duration=brief.transition_duration)
+            transition = TransitionEffect(name=tt, duration=brief.default_transition_duration)
 
         caption_style = CAPTION_PRESETS.get(brief.caption_style)
         if caption_style is None:

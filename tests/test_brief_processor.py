@@ -86,28 +86,28 @@ class TestCreativeBriefValidation:
             )
 
     def test_transition_duration_too_low_raises(self):
-        with pytest.raises(ValueError, match="transition_duration"):
+        with pytest.raises(ValueError, match="default_transition_duration"):
             CreativeBrief(
                 hook_text="h", body_text="b", cta_text="c",
-                creative_direction="d", transition="dissolve",
-                transition_duration=0.05,
+                creative_direction="d", default_transition="dissolve",
+                default_transition_duration=0.05,
             )
 
     def test_transition_duration_too_high_raises(self):
-        with pytest.raises(ValueError, match="transition_duration"):
+        with pytest.raises(ValueError, match="default_transition_duration"):
             CreativeBrief(
                 hook_text="h", body_text="b", cta_text="c",
-                creative_direction="d", transition="dissolve",
-                transition_duration=3.0,
+                creative_direction="d", default_transition="dissolve",
+                default_transition_duration=3.0,
             )
 
     def test_transition_duration_not_validated_without_transition(self):
-        """When transition is None, transition_duration is not validated."""
+        """When default_transition is None, default_transition_duration is not validated."""
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c",
-            creative_direction="d", transition_duration=5.0,
+            creative_direction="d", default_transition_duration=5.0,
         )
-        assert brief.transition_duration == 5.0  # allowed when no transition set
+        assert brief.default_transition_duration == 5.0  # allowed when no transition set
 
 
 class TestStyleConfig:
@@ -400,8 +400,9 @@ class TestCreativeBriefNewFields:
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c", creative_direction="d"
         )
-        assert brief.transition is None
-        assert brief.transition_duration == 0.5
+        assert brief.default_transition is None
+        assert brief.default_transition_duration == 0.3
+        assert brief.transition_overrides is None
         assert brief.voice_id == "default"
         assert brief.caption_style == "bold_white"
         assert brief.output_path == Path("output/final.mp4")
@@ -409,14 +410,14 @@ class TestCreativeBriefNewFields:
     def test_new_fields_can_be_set(self):
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c", creative_direction="d",
-            transition="fade",
-            transition_duration=1.0,
+            default_transition="fade",
+            default_transition_duration=1.0,
             voice_id="en_us_001",
             caption_style="minimal",
             output_path=Path("out/custom.mp4"),
         )
-        assert brief.transition == "fade"
-        assert brief.transition_duration == 1.0
+        assert brief.default_transition == "fade"
+        assert brief.default_transition_duration == 1.0
         assert brief.voice_id == "en_us_001"
         assert brief.caption_style == "minimal"
         assert brief.output_path == Path("out/custom.mp4")
@@ -565,3 +566,28 @@ class TestTagsField:
         brief = CreativeBrief(hook_text="h", body_text="b", cta_text="c", creative_direction="d", duration_target=5, tags=["fashion", "beauty"])
         result = processor.process(brief)
         assert result.style_config.tags == ["fashion", "beauty"]
+
+
+class TestCreativeBriefTransitionFields:
+    def test_default_transition_fields(self):
+        brief = CreativeBrief(hook_text="test")
+        assert brief.default_transition is None
+        assert brief.default_transition_duration == 0.3
+        assert brief.transition_overrides is None
+
+    def test_default_transition_with_override(self):
+        brief = CreativeBrief(
+            hook_text="test",
+            default_transition="dissolve",
+            transition_overrides=[{"index": 0, "transition": "fade"}],
+        )
+        assert brief.default_transition == "dissolve"
+        assert brief.transition_overrides == [{"index": 0, "transition": "fade"}]
+
+    def test_default_transition_duration_validation(self):
+        with pytest.raises(ValueError, match="default_transition_duration"):
+            CreativeBrief(
+                hook_text="test",
+                default_transition="dissolve",
+                default_transition_duration=5.0,
+            )
