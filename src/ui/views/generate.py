@@ -388,10 +388,12 @@ def _render_step2() -> None:
 # Step 3: Transition selector helpers
 # ---------------------------------------------------------------------------
 
-def _transition_gif_path(name: str) -> Path | None:
-    """Return path to transition preview GIF, or None if not found."""
+def _load_transition_gif(name: str) -> bytes | None:
+    """Load transition preview GIF as bytes, or None if not found."""
     gif = _TRANSITION_GIF_DIR / f"{name}.gif"
-    return gif if gif.exists() else None
+    if gif.exists():
+        return gif.read_bytes()
+    return None
 
 
 def _render_transition_selector(
@@ -415,9 +417,9 @@ def _render_transition_selector(
     col_gif, col_select, col_more = st.columns([1, 2, 1])
 
     with col_gif:
-        gif_path = _transition_gif_path(current)
-        if gif_path:
-            st.image(str(gif_path), width=80)
+        gif_data = _load_transition_gif(current)
+        if gif_data:
+            st.image(gif_data, width=80)
         else:
             st.caption(f"[{current}]")
 
@@ -470,9 +472,9 @@ def _render_all_transitions_grid(index: int, current: str) -> str | None:
         for j, name in enumerate(names):
             col = cols[j % min(len(names), 5)]
             with col:
-                gif_path = _transition_gif_path(name)
-                if gif_path:
-                    st.image(str(gif_path), width=60, caption=name)
+                gif_data = _load_transition_gif(name)
+                if gif_data:
+                    st.image(gif_data, width=60, caption=name)
                 is_current = name == current
                 if st.button(
                     name,
@@ -530,9 +532,10 @@ def _render_step3() -> None:
 
     # Per-segment assets with transition selectors between segments
     segment_assets = selection.segment_assets
-    default_transition = st.session_state.get("default_transition", "None")
-    if default_transition == "None":
-        default_transition = None
+    # Read default transition from the saved brief (Step 1 widget keys are
+    # removed when Step 1 is not rendered, so we can't rely on session_state)
+    brief = st.session_state.get("creative_brief")
+    default_transition = brief.default_transition if brief else None
 
     transition_selections: list[dict | None] = []
 
