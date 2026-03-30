@@ -463,8 +463,9 @@ def _make_selection_result():
     )
 
 
+@patch("src.pipeline.stage2.map_words_to_segments")
 class TestRender:
-    def _make_pipeline(self):
+    def _make_pipeline(self, mock_map_words=None):
         mock_db = MagicMock()
         mock_db.count.return_value = 10  # non-empty
 
@@ -480,7 +481,7 @@ class TestRender:
             brief_processor=mock_bp,
             asset_selector=mock_as,
         )
-        # Mock stage1.render
+        # Mock stage1.render and stage1.voiceover.generate
         pipeline.stage1 = MagicMock()
         pipeline.stage1.render.return_value = RenderResult(
             output_path=Path("output/test.mp4"),
@@ -492,10 +493,20 @@ class TestRender:
         pipeline._prepare_clips = MagicMock(
             return_value=[Path("/scenes/hook.mp4"), Path("/scenes/body.mp4")]
         )
+
+        # Configure map_words_to_segments mock to return segment voiceovers
+        # matching the 2 segments in _make_processed_brief
+        if mock_map_words is not None:
+            sv1 = MagicMock()
+            sv1.duration_seconds = 3.0
+            sv2 = MagicMock()
+            sv2.duration_seconds = 7.0
+            mock_map_words.return_value = [sv1, sv2]
+
         return pipeline
 
-    def test_happy_path(self):
-        pipeline = self._make_pipeline()
+    def test_happy_path(self, mock_map_words):
+        pipeline = self._make_pipeline(mock_map_words)
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c",
             creative_direction="d",
@@ -512,8 +523,8 @@ class TestRender:
         assert len(result.selected_assets) == 2
         assert len(result.segment_breakdown) == 2
 
-    def test_empty_database_raises(self):
-        pipeline = self._make_pipeline()
+    def test_empty_database_raises(self, mock_map_words):
+        pipeline = self._make_pipeline(mock_map_words)
         pipeline.database.count.return_value = 0
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c",
@@ -524,8 +535,8 @@ class TestRender:
         # BriefProcessor should NOT have been called
         pipeline.brief_processor.process.assert_not_called()
 
-    def test_calls_pipeline_steps_in_order(self):
-        pipeline = self._make_pipeline()
+    def test_calls_pipeline_steps_in_order(self, mock_map_words):
+        pipeline = self._make_pipeline(mock_map_words)
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c",
             creative_direction="d",
@@ -540,8 +551,8 @@ class TestRender:
 
     @patch("src.pipeline.stage2.shutil.rmtree")
     @patch("src.pipeline.stage2.tempfile.mkdtemp", return_value="/tmp/stage2_test")
-    def test_temp_cleanup_on_success(self, mock_mkdtemp, mock_rmtree):
-        pipeline = self._make_pipeline()
+    def test_temp_cleanup_on_success(self, mock_mkdtemp, mock_rmtree, mock_map_words):
+        pipeline = self._make_pipeline(mock_map_words)
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c",
             creative_direction="d",
@@ -551,8 +562,8 @@ class TestRender:
 
     @patch("src.pipeline.stage2.shutil.rmtree")
     @patch("src.pipeline.stage2.tempfile.mkdtemp", return_value="/tmp/stage2_test")
-    def test_temp_retained_on_failure(self, mock_mkdtemp, mock_rmtree):
-        pipeline = self._make_pipeline()
+    def test_temp_retained_on_failure(self, mock_mkdtemp, mock_rmtree, mock_map_words):
+        pipeline = self._make_pipeline(mock_map_words)
         pipeline.stage1.render.side_effect = RuntimeError("render failed")
         brief = CreativeBrief(
             hook_text="h", body_text="b", cta_text="c",

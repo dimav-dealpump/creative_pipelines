@@ -32,6 +32,8 @@ from src.pipeline.brief_processor import (
     SegmentType,
 )
 from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
+from src.voiceover.elevenlabs_tts import VoiceoverResult
+from src.voiceover.segment_mapper import map_words_to_segments
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +123,28 @@ class Stage2Pipeline:
         logger.info("Processing brief...")
         processed = self.brief_processor.process(brief)
 
+        # Generate voiceover early to get real per-segment durations
+        logger.info("Generating voiceover...")
+        vo_result = self.stage1.voiceover.generate(
+            text=processed.full_script,
+            voice_id=brief.voice_id,
+            output_path=Path(tempfile.mkdtemp(prefix="stage2_vo_")) / "voiceover.mp3",
+        )
+
+        # Override segment durations with real voiceover durations
+        segment_texts = [s.segment_text for s in processed.segments]
+        segment_voiceovers = map_words_to_segments(
+            vo_result.word_timestamps,
+            segment_texts,
+            vo_result.duration_seconds,
+        )
+        for seg, sv in zip(processed.segments, segment_voiceovers):
+            logger.info(
+                "Segment '%s': LLM estimate %.1fs -> voiceover %.1fs",
+                seg.segment_type, seg.target_duration, sv.duration_seconds,
+            )
+            seg.target_duration = sv.duration_seconds
+
         logger.info("Selecting assets...")
         selection = self.asset_selector.select(
             processed.segments,
@@ -147,7 +171,9 @@ class Stage2Pipeline:
             )
 
             logger.info("Building render brief...")
-            render_brief = self._build_render_brief(processed, clip_paths, brief, transitions_list)
+            render_brief = self._build_render_brief(
+                processed, clip_paths, brief, transitions_list, vo_result,
+            )
 
             logger.info("Rendering via Stage1...")
             render_result = self.stage1.render(render_brief)
@@ -271,6 +297,7 @@ class Stage2Pipeline:
         clip_paths: list[Path],
         brief: CreativeBrief,
         transitions: list[TransitionEffect] | None,
+        voiceover: VoiceoverResult | None = None,
     ) -> RenderBrief:
         """Convert Stage2 types into a Stage1 RenderBrief."""
         caption_style = CAPTION_PRESETS.get(brief.caption_style)
@@ -288,6 +315,8 @@ class Stage2Pipeline:
             resolution=(processed.platform_specs.width, processed.platform_specs.height),
             transitions=transitions,
             output_path=brief.output_path,
+            voiceover_path=voiceover.audio_path if voiceover else None,
+            word_timestamps=voiceover.word_timestamps if voiceover else None,
         )
 
     def _build_result(
