@@ -411,7 +411,7 @@ def cmd_render(args: argparse.Namespace) -> None:
         voice_id=args.voice_id,
         caption_style=style,
         resolution=resolution,
-        transitions=[transition] * max(len(clip_paths) - 1, 1) if transition else None,
+        transitions=[transition] * (len(clip_paths) - 1) if transition and len(clip_paths) > 1 else None,
         output_path=Path(args.output),
         sfx_paths=sfx_paths,
         keep_clip_audio=keep_clip_audio,
