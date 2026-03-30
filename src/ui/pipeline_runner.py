@@ -111,8 +111,7 @@ class PipelineRunner:
 
         temp_dir = Path(tempfile.mkdtemp(prefix="ui_render_"))
         try:
-            clip_paths = self._prepare_clips(selection.segment_assets, temp_dir)
-
+            # Build transition early so we can calculate overlap compensation
             transition = None
             if brief.transition:
                 try:
@@ -123,6 +122,15 @@ class PipelineRunner:
                         f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
                     ) from None
                 transition = TransitionEffect(name=tt, duration=brief.transition_duration)
+
+            # Calculate total transition overlap so clips compensate for duration
+            # lost to xfade overlaps (each transition shortens video by transition_duration)
+            total_clips = sum(len(sa.assets) for sa in selection.segment_assets)
+            n_transitions = max(total_clips - 1, 0) if transition else 0
+            transition_overlap = n_transitions * brief.transition_duration
+            clip_paths = self._prepare_clips(
+                selection.segment_assets, temp_dir, transition_overlap,
+            )
 
             caption_style = CAPTION_PRESETS.get(brief.caption_style)
             if caption_style is None:
@@ -241,13 +249,26 @@ class PipelineRunner:
         self,
         segment_assets_list: list[SegmentAssets],
         temp_dir: Path,
+        transition_overlap: float = 0.0,
     ) -> list[Path]:
         """Collect and trim clips for all segments.
 
         Mirrors ``Stage2Pipeline._prepare_clips`` logic: drops trailing clips
         when overshoot >= their duration, then trims the last clip via ffmpeg.
+        ``transition_overlap`` adds extra budget so clips compensate for xfade.
         """
         all_clips: list[Path] = []
+
+        # Distribute the transition overlap budget across segments proportionally
+        total_target = sum(sa.segment.target_duration for sa in segment_assets_list)
+        overlap_budgets: list[float] = []
+        for sa in segment_assets_list:
+            if total_target > 0 and transition_overlap > 0:
+                overlap_budgets.append(
+                    transition_overlap * sa.segment.target_duration / total_target
+                )
+            else:
+                overlap_budgets.append(0.0)
 
         for seg_idx, sa in enumerate(segment_assets_list):
             if not sa.assets:
@@ -271,7 +292,9 @@ class PipelineRunner:
                         f"Cannot trim segment {seg_idx}: asset '{asset.filename}' "
                         f"has no duration_seconds"
                     )
-            overshoot = sa.total_duration - sa.segment.target_duration
+            # Allow extra clip duration to compensate for transition overlap
+            effective_target = sa.segment.target_duration + overlap_budgets[seg_idx]
+            overshoot = sa.total_duration - effective_target
 
             # Drop clips from end while overshoot >= last clip duration
             while len(assets) > 1 and overshoot >= assets[-1].duration_seconds:

@@ -46,7 +46,7 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Video composition — normalizing clips to a target resolution and frame rate, then combining them via hard-cut concatenation or xfade transitions.
 - **Key classes:**
-  - `VideoComposer` — Main class. `compose(clips, output, resolution, transitions)` normalizes each clip, then either concatenates (hard cuts) or applies xfade transitions between them. Also provides `mix_audio(video, audio, output)` for overlaying audio and `burn_subtitles(video, ass_file, output)` for burning ASS subtitles.
+  - `VideoComposer` — Main class. `compose(clips, output, resolution, transitions)` normalizes each clip, then either concatenates (hard cuts) or applies xfade transitions between them. Also provides `mix_audio(video, audio, output)` for overlaying audio (pads video with `tpad` when audio is longer — see [ADR-003](adr/003-transition-overlap-compensation.md)) and `burn_subtitles(video, ass_file, output)` for burning ASS subtitles.
   - `TransitionType` — Enum of all 58 built-in ffmpeg xfade transitions plus `NONE` (hard cut).
   - `TransitionEffect` — Dataclass: `name` (TransitionType) + `duration` (0.1–2.0s).
   - `get_available_transitions()` — Returns list of xfade transition name strings (for UI dropdowns).
@@ -71,7 +71,7 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Generate voiceover audio from text via the ElevenLabs API, with word-level timestamps.
 - **Key classes:**
-  - `VoiceoverGenerator` — Main class. `generate(text, voice_id, output_path, voice_settings)` calls ElevenLabs `convert_with_timestamps`, writes mp3, returns `VoiceoverResult` with word timestamps. Falls back to even distribution if alignment unavailable.
+  - `VoiceoverGenerator` — Main class. `generate(text, voice_id, output_path, voice_settings)` calls ElevenLabs `convert_with_timestamps`, writes mp3, returns `VoiceoverResult` with word timestamps. Falls back to even distribution if alignment unavailable. **Note:** TTS has no duration target — it speaks the text at the voice model's natural pace. The per-segment `target_duration` only controls video clip selection, not voiceover timing. Actual voiceover duration may differ from the video target; the composer handles the mismatch via `tpad` (see [ADR-003](adr/003-transition-overlap-compensation.md)).
   - `VoiceoverResult` — Dataclass: `audio_path` (Path), `duration_seconds` (float), `word_timestamps` (list[WordTimestamp]).
   - `WordTimestamp` — Dataclass: `word` (str), `start_ms` (int), `end_ms` (int).
   - `estimate_cost(text)` — Estimates API cost based on character count.
@@ -210,11 +210,11 @@ graph TD
   2. Empty database check (`database.count() == 0` → fail fast)
   3. `BriefProcessor.process(brief)` → `ProcessedBrief` (LLM call, returns processing_cost)
   4. `AssetSelector.select(segments, style_config, database, embedding_service)` → `SelectionResult`
-  5. `_prepare_clips(segment_assets, temp_dir)` → trimmed clip paths
+  5. `_prepare_clips(segment_assets, temp_dir, transition_overlap)` → trimmed clip paths
   6. `_build_render_brief(processed, clip_paths, brief)` → `RenderBrief` for Stage1
   7. `Stage1Pipeline.render(render_brief)` → `RenderResult`
   8. `_build_result(...)` → `Stage2RenderResult` with costs, traceability, breakdown
-- **Clip trimming (`_prepare_clips`):** For overfilled segments (`needs_trimming=True`), drops trailing clips while overshoot exceeds their duration, then trims the last remaining clip via `ffmpeg -t <duration> -c copy`. Validates: no empty asset lists, no None `duration_seconds` during trimming, no negative trimmed duration. Trimmed clips saved to temp directory; originals referenced directly from `scenes/`.
+- **Clip trimming (`_prepare_clips`):** For overfilled segments (`needs_trimming=True`), drops trailing clips while overshoot exceeds their duration, then trims the last remaining clip via `ffmpeg -t <duration> -c copy`. Accepts `transition_overlap` — total seconds lost to xfade overlaps — and distributes it proportionally across segments as extra trim budget, so the composed video matches the target duration after transitions are applied. Validates: no empty asset lists, no None `duration_seconds` during trimming, no negative trimmed duration. Trimmed clips saved to temp directory; originals referenced directly from `scenes/`.
 - **Temp files:** Trimmed clips in `tempfile.mkdtemp(prefix="stage2_")`. Cleaned up on success (`shutil.rmtree`), retained on failure for debugging.
 - **Cost tracking:** `ProcessedBrief.processing_cost` (from LLM provider — each provider calculates cost from its own token pricing) + `RenderResult.voiceover_cost` (ElevenLabs: 0.0003/char).
 - **Dependencies:** All pipeline modules (brief_processor, asset_selector, stage1), assets modules (database, embeddings), captions (CAPTION_PRESETS).

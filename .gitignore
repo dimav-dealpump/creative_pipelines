@@ -43,8 +43,8 @@ output/
 !src/assets/
 
 # Google Drive OAuth
-credentials.json
-token.json
+drive-creds/credentials.json
+drive-creds/token.json
 *googleusercontent*
 
 # Streamlit secrets

@@ -247,11 +247,41 @@ class VideoComposer:
             raise RuntimeError(f"ffmpeg xfade failed: {result.stderr}")
 
     def mix_audio(self, video: Path, audio: Path, output: Path) -> Path:
-        """Overlay audio onto video, replacing any existing audio."""
+        """Overlay audio onto video, replacing any existing audio.
+
+        When audio is longer than video (e.g. voiceover extends past the last
+        clip), the last video frame is held via ``tpad`` so the full voiceover
+        plays instead of being truncated.
+        """
         self._check_ffmpeg()
         output.parent.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run(
-            [
+
+        video_dur = self._probe_duration(video)
+        audio_dur = self._probe_duration(audio)
+
+        if audio_dur > video_dur:
+            # Pad video with last frame so it matches audio length.
+            # Add 0.5s buffer — ffprobe durations can be slightly off (VBR, container overhead)
+            pad_dur = audio_dur - video_dur + 0.5
+            logger.info(
+                "Audio (%.1fs) longer than video (%.1fs) — padding video by %.1fs",
+                audio_dur, video_dur, pad_dur,
+            )
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", str(video),
+                "-i", str(audio),
+                "-filter_complex",
+                f"[0:v]tpad=stop_mode=clone:stop_duration={pad_dur:.3f}[vpad]",
+                "-map", "[vpad]",
+                "-map", "1:a",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "44100",
+                str(output),
+            ]
+        else:
+            cmd = [
                 "ffmpeg", "-y",
                 "-i", str(video),
                 "-i", str(audio),
@@ -261,9 +291,9 @@ class VideoComposer:
                 "-c:a", "aac", "-ar", "44100",
                 "-shortest",
                 str(output),
-            ],
-            capture_output=True, text=True,
-        )
+            ]
+
+        result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError(f"Audio mix failed: {result.stderr}")
         logger.info("Mixed audio -> %s", output)

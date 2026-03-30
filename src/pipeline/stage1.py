@@ -72,10 +72,37 @@ class Stage1Pipeline:
         """Mix voiceover audio with video that already has an audio track.
 
         Uses amix to combine the existing audio (transition SFX / clip audio)
-        with the voiceover, then maps the result onto the video.
+        with the voiceover, then maps the result onto the video.  When the
+        voiceover is longer than the video, the last frame is held via tpad.
         """
-        result = subprocess.run(
-            [
+        video_dur = _probe_duration(video)
+        vo_dur = _probe_duration(voiceover)
+
+        if vo_dur > video_dur:
+            # Add 0.5s buffer — ffprobe durations can be slightly off
+            pad_dur = vo_dur - video_dur + 0.5
+            logger.info(
+                "Voiceover (%.1fs) longer than video (%.1fs) — padding video by %.1fs",
+                vo_dur, video_dur, pad_dur,
+            )
+            filter_complex = (
+                f"[0:v]tpad=stop_mode=clone:stop_duration={pad_dur:.3f}[vpad];"
+                f"[0:a][1:a]amix=inputs=2:duration=longest[aout]"
+            )
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", str(video),
+                "-i", str(voiceover),
+                "-filter_complex", filter_complex,
+                "-map", "[vpad]",
+                "-map", "[aout]",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "44100",
+                str(output),
+            ]
+        else:
+            cmd = [
                 "ffmpeg", "-y",
                 "-i", str(video),
                 "-i", str(voiceover),
@@ -85,9 +112,9 @@ class Stage1Pipeline:
                 "-c:v", "copy",
                 "-c:a", "aac", "-ar", "44100",
                 str(output),
-            ],
-            capture_output=True, text=True,
-        )
+            ]
+
+        result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError(f"Audio mix with existing failed: {result.stderr}")
         logger.info("Mixed voiceover with transition audio -> %s", output)
