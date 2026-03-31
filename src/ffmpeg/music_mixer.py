@@ -14,8 +14,8 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# Default music directory
-DEFAULT_MUSIC_DIR = Path("assets/music")
+# Default music directory — resolved relative to project root
+DEFAULT_MUSIC_DIR = Path(__file__).resolve().parent.parent.parent / "assets" / "music"
 
 
 def discover_music(music_dir: Path = DEFAULT_MUSIC_DIR) -> list[Path]:
@@ -91,12 +91,23 @@ class BackgroundMusicMixer:
         # Volume scaling
         music_filters.append(f"volume={volume:.3f}")
 
-        # Fade in/out
-        if fade_in > 0:
-            music_filters.append(f"afade=t=in:d={fade_in:.3f}")
-        if fade_out > 0:
-            fade_out_start = max(0, vo_dur - fade_out)
-            music_filters.append(f"afade=t=out:st={fade_out_start:.3f}:d={fade_out:.3f}")
+        # Fade in/out — scale proportionally if they overlap
+        eff_fade_in = fade_in
+        eff_fade_out = fade_out
+        if fade_in + fade_out > vo_dur and fade_in + fade_out > 0:
+            ratio = vo_dur / (fade_in + fade_out)
+            eff_fade_in = fade_in * ratio
+            eff_fade_out = fade_out * ratio
+            logger.info(
+                "Fades (%.1f+%.1f) exceed duration (%.1f) — scaled to %.1f+%.1f",
+                fade_in, fade_out, vo_dur, eff_fade_in, eff_fade_out,
+            )
+
+        if eff_fade_in > 0:
+            music_filters.append(f"afade=t=in:d={eff_fade_in:.3f}")
+        if eff_fade_out > 0:
+            fade_out_start = max(0, vo_dur - eff_fade_out)
+            music_filters.append(f"afade=t=out:st={fade_out_start:.3f}:d={eff_fade_out:.3f}")
 
         music_chain = ",".join(music_filters)
 
@@ -106,13 +117,13 @@ class BackgroundMusicMixer:
                 f"[1:a]{music_chain}[music];"
                 f"[0:a]asplit=2[vo][sc];"
                 f"[music][sc]sidechaincompress="
-                f"threshold=0.02:ratio=6:attack=200:release=1000[ducked];"
-                f"[vo][ducked]amix=inputs=2:duration=first:dropout_transition=0[out]"
+                f"threshold=0.02:ratio=6:attack=20:release=1000[ducked];"
+                f"[vo][ducked]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[out]"
             )
         else:
             filter_complex = (
                 f"[1:a]{music_chain}[music];"
-                f"[0:a][music]amix=inputs=2:duration=first:dropout_transition=0[out]"
+                f"[0:a][music]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[out]"
             )
 
         cmd = [

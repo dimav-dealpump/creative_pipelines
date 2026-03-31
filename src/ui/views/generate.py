@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from src.ffmpeg.music_mixer import discover_music
+from src.ffmpeg.music_mixer import DEFAULT_MUSIC_DIR, discover_music
 from src.ffmpeg.transitions import CURATED_TRANSITIONS, TRANSITION_CATEGORIES
 from src.ui.pipeline_runner import (
     CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig, VOICE_OPTIONS,
@@ -150,7 +150,7 @@ def _build_brief() -> CreativeBrief:
         if available:
             music_path = random.choice(available)
     elif music_track not in ("None", None):
-        music_path = Path("assets/music") / f"{music_track}.mp3"
+        music_path = DEFAULT_MUSIC_DIR / f"{music_track}.mp3"
         if not music_path.exists():
             music_path = None
 
@@ -272,7 +272,7 @@ def _render_step1() -> None:
     if current_music not in ("None", None):
         # Show audio preview for specific tracks (not "Random")
         if current_music != "Random":
-            preview_path = Path("assets/music") / f"{current_music}.mp3"
+            preview_path = DEFAULT_MUSIC_DIR / f"{current_music}.mp3"
             if preview_path.exists():
                 st.audio(str(preview_path))
 
