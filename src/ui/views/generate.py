@@ -197,12 +197,19 @@ def _render_step1() -> None:
     transition_options = ["None"] + CURATED_TRANSITIONS
     saved_transition = _form_val("default_transition", "dissolve")
     default_idx = transition_options.index(saved_transition) if saved_transition in transition_options else 0
-    st.selectbox(
-        "Default Transition",
-        transition_options,
-        index=default_idx,
-        key="default_transition",
-    )
+
+    col_trans, col_gif = st.columns([3, 1])
+    with col_trans:
+        st.selectbox(
+            "Default Transition",
+            transition_options,
+            index=default_idx,
+            key="default_transition",
+        )
+    with col_gif:
+        current_trans = st.session_state.get("default_transition", "None")
+        if current_trans != "None":
+            _show_transition_gif(current_trans, width=80)
 
     if st.session_state.get("default_transition", "None") != "None":
         st.slider(
@@ -212,6 +219,12 @@ def _render_step1() -> None:
             step=0.1,
             key="transition_duration",
         )
+
+        if st.checkbox("Browse all transitions", key="step1_show_all_transitions"):
+            grid_pick = _render_all_transitions_grid("step1", current_trans)
+            if grid_pick is not None:
+                st.session_state["default_transition"] = grid_pick
+                st.rerun()
 
     if st.button("Process Brief", disabled=st.session_state.get("running", False)):
         runner = _get_runner()
@@ -486,7 +499,7 @@ def _render_transition_selector(
     return selected
 
 
-def _render_all_transitions_grid(index: int, current: str) -> str | None:
+def _render_all_transitions_grid(index: int | str, current: str) -> str | None:
     """Show full categorized transition grid with GIF previews.
 
     Returns the selected transition name if a button was clicked, else None.
