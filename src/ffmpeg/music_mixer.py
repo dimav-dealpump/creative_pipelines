@@ -7,7 +7,12 @@ Provides:
 """
 from __future__ import annotations
 
+import json
+import logging
+import subprocess
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # Default music directory
 DEFAULT_MUSIC_DIR = Path("assets/music")
@@ -18,3 +23,110 @@ def discover_music(music_dir: Path = DEFAULT_MUSIC_DIR) -> list[Path]:
     if not music_dir.exists():
         return []
     return sorted(music_dir.glob("*.mp3"))
+
+
+def _probe_duration(path: Path) -> float:
+    """Get audio/video duration in seconds via ffprobe."""
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "json",
+        str(path),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"ffprobe failed for {path}: {result.stderr}")
+    data = json.loads(result.stdout)
+    return float(data["format"]["duration"])
+
+
+class BackgroundMusicMixer:
+    """Mix background music with voiceover audio.
+
+    Applies volume scaling, optional sidechain ducking, looping, and
+    fade in/out. Outputs a single audio file combining both tracks.
+    """
+
+    def mix_music_with_voiceover(
+        self,
+        voiceover: Path,
+        music: Path,
+        output: Path,
+        volume: float = 0.2,
+        duck: bool = True,
+        loop: bool = True,
+        fade_in: float = 2.0,
+        fade_out: float = 2.0,
+    ) -> Path:
+        """Mix background music with voiceover, return path to output file."""
+        output.parent.mkdir(parents=True, exist_ok=True)
+
+        vo_dur = _probe_duration(voiceover)
+        music_dur = _probe_duration(music)
+
+        logger.info(
+            "Mixing music: vo=%.1fs, music=%.1fs, volume=%.2f, duck=%s, loop=%s",
+            vo_dur, music_dur, volume, duck, loop,
+        )
+
+        # Build input args
+        input_args: list[str] = ["-y"]
+
+        # Input 0: voiceover (always)
+        input_args += ["-i", str(voiceover)]
+
+        # Input 1: music (with optional looping)
+        if loop and music_dur < vo_dur:
+            input_args += ["-stream_loop", "-1", "-i", str(music)]
+        else:
+            input_args += ["-i", str(music)]
+
+        # Build filter chain for music track [1:a]
+        music_filters: list[str] = []
+
+        # Trim music to voiceover length
+        music_filters.append(f"atrim=0:{vo_dur:.3f}")
+        music_filters.append("asetpts=PTS-STARTPTS")
+
+        # Volume scaling
+        music_filters.append(f"volume={volume:.3f}")
+
+        # Fade in/out
+        if fade_in > 0:
+            music_filters.append(f"afade=t=in:d={fade_in:.3f}")
+        if fade_out > 0:
+            fade_out_start = max(0, vo_dur - fade_out)
+            music_filters.append(f"afade=t=out:st={fade_out_start:.3f}:d={fade_out:.3f}")
+
+        music_chain = ",".join(music_filters)
+
+        if duck:
+            # Sidechain compression: voiceover triggers compression on music
+            filter_complex = (
+                f"[1:a]{music_chain}[music];"
+                f"[0:a]asplit=2[vo][sc];"
+                f"[music][sc]sidechaincompress="
+                f"threshold=0.02:ratio=6:attack=200:release=1000[ducked];"
+                f"[vo][ducked]amix=inputs=2:duration=first:dropout_transition=0[out]"
+            )
+        else:
+            filter_complex = (
+                f"[1:a]{music_chain}[music];"
+                f"[0:a][music]amix=inputs=2:duration=first:dropout_transition=0[out]"
+            )
+
+        cmd = [
+            "ffmpeg", *input_args,
+            "-filter_complex", filter_complex,
+            "-map", "[out]",
+            "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "44100",
+            str(output),
+        ]
+
+        logger.debug("Music mix command: %s", " ".join(cmd))
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"Music mix failed: {result.stderr}")
+
+        logger.info("Mixed music with voiceover -> %s", output)
+        return output
