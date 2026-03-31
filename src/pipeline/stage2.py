@@ -316,6 +316,12 @@ class Stage2Pipeline:
             output_path=brief.output_path,
             voiceover_path=voiceover.audio_path if voiceover else None,
             word_timestamps=voiceover.word_timestamps if voiceover else None,
+            background_music_path=brief.background_music_path,
+            music_volume=brief.music_volume,
+            music_fade_in=brief.music_fade_in,
+            music_fade_out=brief.music_fade_out,
+            music_loop=brief.music_loop,
+            music_duck=brief.music_duck,
         )
 
     def _build_result(

@@ -829,4 +829,46 @@ class TestPipelineExports:
         assert Stage2Pipeline is not None
         assert Stage2RenderResult is not None
         assert SegmentBreakdown is not None
+
+
+class TestStage2MusicPassthrough:
+    def test_build_render_brief_passes_music_fields(self):
+        from src.pipeline.stage2 import Stage2Pipeline
+        from src.pipeline.brief_processor import CreativeBrief, ProcessedBrief, PlatformSpecs, ScriptSegment, StyleConfig
+
+        brief = CreativeBrief(
+            hook_text="Buy now",
+            background_music_path=Path("/music/track.mp3"),
+            music_volume=0.4,
+            music_fade_in=1.5,
+            music_fade_out=2.5,
+            music_loop=False,
+            music_duck=False,
+        )
+
+        processed = ProcessedBrief(
+            segments=[ScriptSegment(
+                segment_text="test",
+                segment_type="hook",
+                target_duration=5.0,
+                visual_search_queries=["test"],
+                visual_style_hint="energetic",
+            )],
+            full_script="test",
+            platform_specs=PlatformSpecs.for_platform("meta"),
+            style_config=StyleConfig(consistency=0.5, anchor_mode="first_clip", reference_path=None),
+            processing_cost=0.01,
+        )
+
+        pipeline = Stage2Pipeline.__new__(Stage2Pipeline)
+        render_brief = pipeline._build_render_brief(
+            processed, [Path("clip.mp4")], brief, None,
+        )
+
+        assert render_brief.background_music_path == Path("/music/track.mp3")
+        assert render_brief.music_volume == 0.4
+        assert render_brief.music_fade_in == 1.5
+        assert render_brief.music_fade_out == 2.5
+        assert render_brief.music_loop is False
+        assert render_brief.music_duck is False
         assert SelectedAssetInfo is not None
