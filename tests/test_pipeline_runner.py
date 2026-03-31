@@ -539,3 +539,105 @@ class TestCalculateTransitionOverlap:
             TransitionEffect(name=TransitionType.NONE, duration=0.3),
         ]
         assert calculate_transition_overlap(transitions) == 0.0
+
+
+# ------------------------------------------------------------------
+# Music passthrough
+# ------------------------------------------------------------------
+
+class TestPipelineRunnerMusicPassthrough:
+    """Verify music fields are forwarded from CreativeBrief to RenderBrief."""
+
+    def _make_brief_with_music(self):
+        from src.ui.pipeline_runner import CreativeBrief
+        return CreativeBrief(
+            hook_text="Buy now",
+            background_music_path=Path("/music/track.mp3"),
+            music_volume=0.4,
+            music_fade_in=1.5,
+            music_fade_out=2.5,
+            music_loop=False,
+            music_duck=False,
+        )
+
+    def test_prepare_and_render_passes_music_fields(self, tmp_path):
+        from unittest.mock import call, patch, MagicMock
+        from pathlib import Path
+
+        runner, mocks = _make_runner()
+
+        # Stub process_brief
+        from src.pipeline.brief_processor import ProcessedBrief, PlatformSpecs, ScriptSegment, StyleConfig
+        processed = ProcessedBrief(
+            segments=[ScriptSegment(
+                segment_text="Buy now",
+                segment_type="hook",
+                target_duration=5.0,
+                visual_search_queries=["buy now"],
+                visual_style_hint="energetic",
+            )],
+            full_script="Buy now",
+            platform_specs=PlatformSpecs.for_platform("meta"),
+            style_config=StyleConfig(consistency=0.5, anchor_mode="first_clip", reference_path=None),
+            processing_cost=0.01,
+        )
+        mocks["bp"].process.return_value = processed
+
+        # Stub select_assets
+        from src.pipeline.asset_selector import SegmentAssets, SelectionResult
+        clip_file = tmp_path / "clip.mp4"
+        clip_file.write_text("fake")
+
+        asset = MagicMock()
+        asset.file_path = str(clip_file)
+        asset.duration_seconds = 5.0
+        asset.filename = "clip.mp4"
+        asset.id = "fake-id"
+        asset.source_video_id = "fake-src-id"
+
+        seg_assets = SegmentAssets(
+            segment=processed.segments[0],  # already has visual_style_hint via ProcessedBrief
+            assets=[asset],
+            total_duration=5.0,
+            needs_trimming=False,
+            avg_content_score=0.8,
+            avg_style_score=0.7,
+            per_asset_content_scores=[0.8],
+            per_asset_style_scores=[0.7],
+        )
+        selection = SelectionResult(
+            segment_assets=[seg_assets],
+            style_anchor_asset_id=None,
+            style_coherence_score=0.8,
+            anchor_mode="first_clip",
+        )
+        mocks["selector"].select.return_value = selection
+
+        # Stub voiceover (no voiceover)
+        runner.voiceover = None
+
+        # Capture the RenderBrief passed to stage1.render
+        captured_brief = {}
+
+        def capture_render(render_brief):
+            captured_brief["value"] = render_brief
+            from src.pipeline.stage1 import RenderResult
+            return RenderResult(
+                output_path=Path("out.mp4"),
+                duration=5.0,
+                voiceover_cost=0.0,
+                render_time_seconds=1.0,
+            )
+
+        mocks["stage1"].render.side_effect = capture_render
+
+        brief = self._make_brief_with_music()
+        runner.prepare_and_render(processed, selection, brief)
+
+        rb = captured_brief["value"]
+        assert rb.background_music_path == Path("/music/track.mp3")
+        assert rb.music_volume == 0.4
+        assert rb.music_fade_in == 1.5
+        assert rb.music_fade_out == 2.5
+        assert rb.music_loop is False
+        assert rb.music_duck is False

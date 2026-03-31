@@ -167,6 +167,12 @@ class PipelineRunner:
                 output_path=output_path,
                 voiceover_path=voiceover_result.audio_path if voiceover_result else None,
                 word_timestamps=voiceover_result.word_timestamps if voiceover_result else None,
+                background_music_path=brief.background_music_path,
+                music_volume=brief.music_volume,
+                music_fade_in=brief.music_fade_in,
+                music_fade_out=brief.music_fade_out,
+                music_loop=brief.music_loop,
+                music_duck=brief.music_duck,
             )
 
             result = self.stage1.render(render_brief)
