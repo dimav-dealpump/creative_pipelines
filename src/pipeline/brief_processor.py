@@ -68,6 +68,14 @@ class CreativeBrief:
                 f"default_transition_duration must be between 0.1 and 2.0, "
                 f"got {self.default_transition_duration}"
             )
+        if not 0.0 <= self.music_volume <= 1.0:
+            raise ValueError(
+                f"music_volume must be between 0.0 and 1.0, got {self.music_volume}"
+            )
+        if self.music_fade_in < 0:
+            raise ValueError(f"music_fade_in must be non-negative, got {self.music_fade_in}")
+        if self.music_fade_out < 0:
+            raise ValueError(f"music_fade_out must be non-negative, got {self.music_fade_out}")
 
 
 @dataclass

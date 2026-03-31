@@ -117,6 +117,32 @@ def resolve_style(name: str) -> CaptionStyle:
     return style
 
 
+def resolve_music_path(raw: str) -> Path | None:
+    """Resolve a --background-music argument to a file path.
+
+    Accepts a file path or "random" (picks from assets/music/).
+    Returns None if random and no files available.
+    Calls sys.exit(1) if explicit path doesn't exist.
+    """
+    import random as _random
+    from src.ffmpeg.music_mixer import discover_music
+
+    if raw.lower() == "random":
+        available = discover_music()
+        if not available:
+            print("Warning: --background-music random but no MP3 files in assets/music/", file=sys.stderr)
+            return None
+        choice = _random.choice(available)
+        print(f"Selected random music: {choice.name}")
+        return choice
+
+    path = Path(raw)
+    if not path.exists():
+        print(f"Error: background music not found: {path}", file=sys.stderr)
+        sys.exit(1)
+    return path
+
+
 def resolve_transition(name: str) -> TransitionType:
     """Return the TransitionType enum member for *name*.
 
@@ -445,23 +471,7 @@ def cmd_render(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     # Resolve background music
-    from src.ffmpeg.music_mixer import discover_music
-    import random as _random
-
-    music_path = None
-    if args.background_music is not None:
-        if args.background_music.lower() == "random":
-            available = discover_music()
-            if not available:
-                print("Warning: --background-music random but no MP3 files in assets/music/", file=sys.stderr)
-            else:
-                music_path = _random.choice(available)
-                print(f"Selected random music: {music_path.name}")
-        else:
-            music_path = Path(args.background_music)
-            if not music_path.exists():
-                print(f"Error: background music not found: {music_path}", file=sys.stderr)
-                sys.exit(1)
+    music_path = resolve_music_path(args.background_music) if args.background_music else None
 
     # Build brief and run pipeline
     from src.pipeline.stage1 import RenderBrief, Stage1Pipeline
@@ -596,21 +606,7 @@ def cmd_generate(args: argparse.Namespace) -> None:
         tag_list = [t.strip() for t in args.tags.split(",") if t.strip()]
 
     # Resolve background music
-    from src.ffmpeg.music_mixer import discover_music
-    import random as _random
-
-    music_path = None
-    if args.background_music is not None:
-        if args.background_music.lower() == "random":
-            available = discover_music()
-            if available:
-                music_path = _random.choice(available)
-                print(f"Selected random music: {music_path.name}")
-        else:
-            music_path = Path(args.background_music)
-            if not music_path.exists():
-                print(f"Error: background music not found: {music_path}", file=sys.stderr)
-                sys.exit(1)
+    music_path = resolve_music_path(args.background_music) if args.background_music else None
 
     brief = CreativeBrief(
         brief_text=args.brief,
