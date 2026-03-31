@@ -36,6 +36,12 @@ class CreativeBrief:
     transition_overrides: list[dict] | None = None
     voice_id: str = "default"
     caption_style: str = "bold_white"
+    background_music_path: Path | None = None
+    music_volume: float = 0.2
+    music_fade_in: float = 2.0
+    music_fade_out: float = 2.0
+    music_loop: bool = True
+    music_duck: bool = True
     output_path: Path = Path("output/final.mp4")
     tags: list[str] = field(default_factory=list)
 

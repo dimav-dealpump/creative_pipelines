@@ -568,6 +568,34 @@ class TestTagsField:
         assert result.style_config.tags == ["fashion", "beauty"]
 
 
+class TestCreativeBriefMusicFields:
+    def test_music_defaults(self) -> None:
+        brief = CreativeBrief(hook_text="Buy now")
+        assert brief.background_music_path is None
+        assert brief.music_volume == 0.2
+        assert brief.music_fade_in == 2.0
+        assert brief.music_fade_out == 2.0
+        assert brief.music_loop is True
+        assert brief.music_duck is True
+
+    def test_music_custom_values(self) -> None:
+        brief = CreativeBrief(
+            hook_text="Buy now",
+            background_music_path=Path("/music/track.mp3"),
+            music_volume=0.5,
+            music_fade_in=1.0,
+            music_fade_out=3.0,
+            music_loop=False,
+            music_duck=False,
+        )
+        assert brief.background_music_path == Path("/music/track.mp3")
+        assert brief.music_volume == 0.5
+        assert brief.music_fade_in == 1.0
+        assert brief.music_fade_out == 3.0
+        assert brief.music_loop is False
+        assert brief.music_duck is False
+
+
 class TestCreativeBriefTransitionFields:
     def test_default_transition_fields(self):
         brief = CreativeBrief(hook_text="test")
