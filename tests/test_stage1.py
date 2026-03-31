@@ -330,6 +330,35 @@ class TestStage1SkipsVoiceover:
         mock_voiceover.generate.assert_called_once()
 
 
+class TestRenderBriefMusicFields:
+    def test_music_defaults(self) -> None:
+        brief = RenderBrief(
+            script_text="Hello world",
+            clip_paths=[Path("a.mp4")],
+        )
+        assert brief.background_music_path is None
+        assert brief.music_volume == 0.2
+        assert brief.music_fade_in == 2.0
+        assert brief.music_fade_out == 2.0
+        assert brief.music_loop is True
+        assert brief.music_duck is True
+
+    def test_music_custom_values(self) -> None:
+        brief = RenderBrief(
+            script_text="Hello world",
+            clip_paths=[Path("a.mp4")],
+            background_music_path=Path("/music/track.mp3"),
+            music_volume=0.5,
+            music_fade_in=1.0,
+            music_fade_out=3.0,
+            music_loop=False,
+            music_duck=False,
+        )
+        assert brief.background_music_path == Path("/music/track.mp3")
+        assert brief.music_volume == 0.5
+        assert brief.music_loop is False
+
+
 class TestRenderBriefVoiceoverFields:
     def test_voiceover_fields_default_none(self):
         from src.pipeline.stage1 import RenderBrief

@@ -29,6 +29,12 @@ class RenderBrief:
     keep_clip_audio: bool = False
     voiceover_path: Path | None = None
     word_timestamps: list[WordTimestamp] | None = None
+    background_music_path: Path | None = None
+    music_volume: float = 0.2
+    music_fade_in: float = 2.0
+    music_fade_out: float = 2.0
+    music_loop: bool = True
+    music_duck: bool = True
 
 
 @dataclass
