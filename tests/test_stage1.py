@@ -6,6 +6,7 @@ import pytest
 
 from src.captions.ass_generator import CaptionStyle
 from src.ffmpeg.composer import VideoComposer
+from src.ffmpeg.music_mixer import BackgroundMusicMixer
 from src.ffmpeg.transitions import TransitionEffect, TransitionType
 from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
 from src.voiceover.elevenlabs_tts import VoiceoverGenerator, VoiceoverResult, WordTimestamp
@@ -328,6 +329,103 @@ class TestStage1SkipsVoiceover:
 
         # Voiceover.generate SHOULD have been called
         mock_voiceover.generate.assert_called_once()
+
+
+class TestStage1MusicMixing:
+    @patch("src.pipeline.stage1._probe_duration", return_value=10.0)
+    @patch("src.pipeline.stage1.VoiceoverGenerator")
+    def test_render_calls_music_mixer_when_path_set(self, mock_vo_cls, mock_probe, tmp_path):
+        """When background_music_path is set, render() should call music mixer."""
+        mock_vo = mock_vo_cls.return_value
+        mock_vo.generate.return_value = VoiceoverResult(
+            audio_path=tmp_path / "vo.mp3",
+            duration_seconds=5.0,
+            word_timestamps=[WordTimestamp(word="test", start_ms=0, end_ms=500)],
+        )
+        mock_vo.estimate_cost.return_value = 0.01
+
+        mock_composer = MagicMock(spec=VideoComposer)
+        mock_composer.compose.return_value = None
+        mock_composer.mix_audio.return_value = tmp_path / "mixed.mp4"
+        mock_composer.burn_subtitles.return_value = tmp_path / "final.mp4"
+
+        mock_captions = MagicMock()
+
+        mock_music_mixer = MagicMock(spec=BackgroundMusicMixer)
+        mock_music_mixer.mix_music_with_voiceover.return_value = tmp_path / "music_mixed.mp3"
+
+        pipeline = Stage1Pipeline(
+            composer=mock_composer,
+            voiceover=mock_vo,
+            captions=mock_captions,
+            music_mixer=mock_music_mixer,
+        )
+
+        clip = tmp_path / "clip.mp4"
+        clip.write_bytes(b"fake")
+        output = tmp_path / "out.mp4"
+        output.write_bytes(b"fake")
+
+        brief = RenderBrief(
+            script_text="test",
+            clip_paths=[clip],
+            output_path=output,
+            background_music_path=Path("/music/track.mp3"),
+            music_volume=0.3,
+            music_duck=True,
+            music_loop=True,
+            music_fade_in=1.5,
+            music_fade_out=2.5,
+        )
+
+        pipeline.render(brief)
+
+        mock_music_mixer.mix_music_with_voiceover.assert_called_once()
+        call_kwargs = mock_music_mixer.mix_music_with_voiceover.call_args
+        # Verify the music mixer was called with correct parameters
+        assert call_kwargs[1]["volume"] == 0.3 or call_kwargs.kwargs.get("volume") == 0.3
+
+    @patch("src.pipeline.stage1._probe_duration", return_value=10.0)
+    @patch("src.pipeline.stage1.VoiceoverGenerator")
+    def test_render_skips_music_mixer_when_no_path(self, mock_vo_cls, mock_probe, tmp_path):
+        """When background_music_path is None, render() should NOT call music mixer."""
+        mock_vo = mock_vo_cls.return_value
+        mock_vo.generate.return_value = VoiceoverResult(
+            audio_path=tmp_path / "vo.mp3",
+            duration_seconds=5.0,
+            word_timestamps=[WordTimestamp(word="test", start_ms=0, end_ms=500)],
+        )
+        mock_vo.estimate_cost.return_value = 0.01
+
+        mock_composer = MagicMock(spec=VideoComposer)
+        mock_composer.compose.return_value = None
+        mock_composer.mix_audio.return_value = tmp_path / "mixed.mp4"
+        mock_composer.burn_subtitles.return_value = tmp_path / "final.mp4"
+
+        mock_captions = MagicMock()
+        mock_music_mixer = MagicMock(spec=BackgroundMusicMixer)
+
+        pipeline = Stage1Pipeline(
+            composer=mock_composer,
+            voiceover=mock_vo,
+            captions=mock_captions,
+            music_mixer=mock_music_mixer,
+        )
+
+        clip = tmp_path / "clip.mp4"
+        clip.write_bytes(b"fake")
+        output = tmp_path / "out.mp4"
+        output.write_bytes(b"fake")
+
+        brief = RenderBrief(
+            script_text="test",
+            clip_paths=[clip],
+            output_path=output,
+        )
+
+        pipeline.render(brief)
+
+        mock_music_mixer.mix_music_with_voiceover.assert_not_called()
 
 
 class TestRenderBriefMusicFields:

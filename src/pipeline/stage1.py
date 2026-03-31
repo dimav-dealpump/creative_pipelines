@@ -9,6 +9,7 @@ from pathlib import Path
 
 from src.captions.ass_generator import CaptionGenerator, CaptionStyle
 from src.ffmpeg.audio_mixer import AudioMixer
+from src.ffmpeg.music_mixer import BackgroundMusicMixer
 from src.ffmpeg.composer import VideoComposer
 from src.ffmpeg.transitions import TransitionEffect
 from src.voiceover.elevenlabs_tts import VoiceoverGenerator, VoiceoverResult, WordTimestamp
@@ -68,11 +69,13 @@ class Stage1Pipeline:
         voiceover: VoiceoverGenerator | None = None,
         captions: CaptionGenerator | None = None,
         audio_mixer: AudioMixer | None = None,
+        music_mixer: BackgroundMusicMixer | None = None,
     ) -> None:
         self.composer = composer or VideoComposer()
         self.voiceover = voiceover or VoiceoverGenerator()
         self.captions = captions or CaptionGenerator()
         self.audio_mixer = audio_mixer or AudioMixer()
+        self.music_mixer = music_mixer or BackgroundMusicMixer()
 
     def _mix_audio_with_existing(
         self, video: Path, voiceover: Path, output: Path,
@@ -159,7 +162,8 @@ class Stage1Pipeline:
         tmp_voiceover = out_dir / "_tmp_voiceover.mp3"
         tmp_ass = out_dir / "_tmp_captions.ass"
         tmp_mixed = out_dir / "_tmp_mixed.mp4"
-        tmp_files = [tmp_composed, tmp_transition_audio, tmp_voiceover, tmp_ass, tmp_mixed]
+        tmp_music_mixed = out_dir / "_tmp_music_mixed.mp3"
+        tmp_files = [tmp_composed, tmp_transition_audio, tmp_voiceover, tmp_ass, tmp_mixed, tmp_music_mixed]
 
         try:
             self._run_step("compose", lambda: self.composer.compose(
@@ -206,6 +210,21 @@ class Stage1Pipeline:
                     output_path=tmp_voiceover,
                 ))
 
+            # Background music mixing — combine voiceover with music track
+            audio_for_mix = vo_result.audio_path
+            if brief.background_music_path is not None:
+                self._run_step("music_mix", lambda: self.music_mixer.mix_music_with_voiceover(
+                    voiceover=vo_result.audio_path,
+                    music=brief.background_music_path,
+                    output=tmp_music_mixed,
+                    volume=brief.music_volume,
+                    duck=brief.music_duck,
+                    loop=brief.music_loop,
+                    fade_in=brief.music_fade_in,
+                    fade_out=brief.music_fade_out,
+                ))
+                audio_for_mix = tmp_music_mixed
+
             self._run_step("captions", lambda: self.captions.save(
                 self.captions.generate(vo_result.word_timestamps, style=brief.caption_style),
                 tmp_ass,
@@ -214,11 +233,11 @@ class Stage1Pipeline:
             if has_transition_audio and brief.transitions is not None:
                 # Video already has transition audio — mix voiceover on top
                 self._run_step("mix_audio", lambda: self._mix_audio_with_existing(
-                    video_for_mix, vo_result.audio_path, tmp_mixed,
+                    video_for_mix, audio_for_mix, tmp_mixed,
                 ))
             else:
                 self._run_step("mix_audio", lambda: self.composer.mix_audio(
-                    video_for_mix, vo_result.audio_path, tmp_mixed,
+                    video_for_mix, audio_for_mix, tmp_mixed,
                 ))
 
             self._run_step("burn_subtitles", lambda: self.composer.burn_subtitles(
