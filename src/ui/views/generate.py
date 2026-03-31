@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import logging
+import random
 from pathlib import Path
 
 import streamlit as st
 
+from src.ffmpeg.music_mixer import discover_music
 from src.ffmpeg.transitions import CURATED_TRANSITIONS, TRANSITION_CATEGORIES
 from src.ui.pipeline_runner import (
     CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig, VOICE_OPTIONS,
@@ -58,6 +60,11 @@ def _save_step1_form() -> None:
         "creative_direction": st.session_state.get("creative_direction", ""),
         "default_transition": st.session_state.get("default_transition", "dissolve"),
         "transition_duration": st.session_state.get("transition_duration", 0.3),
+        "music_track": st.session_state.get("music_track", "None"),
+        "music_volume": st.session_state.get("music_volume", 20),
+        "music_duck": st.session_state.get("music_duck", True),
+        "music_loop": st.session_state.get("music_loop", True),
+        "music_fade": st.session_state.get("music_fade", 2.0),
     }
 
 
@@ -133,6 +140,28 @@ def _build_brief() -> CreativeBrief:
         default_transition=default_transition,
         default_transition_duration=st.session_state.get("transition_duration", 0.3),
         transition_overrides=st.session_state.get("transition_overrides"),
+    )
+
+    # Background music
+    music_track = st.session_state.get("music_track", "None")
+    music_path = None
+    if music_track == "Random":
+        available = discover_music()
+        if available:
+            music_path = random.choice(available)
+    elif music_track not in ("None", None):
+        music_path = Path("assets/music") / f"{music_track}.mp3"
+        if not music_path.exists():
+            music_path = None
+
+    kwargs["background_music_path"] = music_path
+    kwargs["music_volume"] = st.session_state.get("music_volume", 20) / 100.0
+    kwargs["music_fade_in"] = st.session_state.get("music_fade", 2.0)
+    kwargs["music_fade_out"] = st.session_state.get("music_fade", 2.0)
+    kwargs["music_loop"] = st.session_state.get("music_loop", True)
+    kwargs["music_duck"] = st.session_state.get("music_duck", True)
+
+    kwargs.update(
         voice_id=voice_id,
         caption_style=st.session_state.get("caption_style", "bold_white"),
         tags=tags,
@@ -225,6 +254,45 @@ def _render_step1() -> None:
             if grid_pick is not None:
                 st.session_state["default_transition"] = grid_pick
                 st.rerun()
+
+    # Background music
+    st.markdown("---")
+    st.subheader("Background Music")
+
+    available_music = discover_music()
+    music_names = [p.stem for p in available_music]
+    music_options = ["None", "Random"] + music_names
+
+    saved_music = _form_val("music_track", "None")
+    music_idx = music_options.index(saved_music) if saved_music in music_options else 0
+
+    st.selectbox("Track", music_options, index=music_idx, key="music_track")
+
+    current_music = st.session_state.get("music_track", "None")
+    if current_music not in ("None", None):
+        # Show audio preview for specific tracks (not "Random")
+        if current_music != "Random":
+            preview_path = Path("assets/music") / f"{current_music}.mp3"
+            if preview_path.exists():
+                st.audio(str(preview_path))
+
+        # Music controls
+        st.slider(
+            "Volume (%)",
+            0, 100,
+            value=int(_form_val("music_volume", 20)),
+            step=5,
+            key="music_volume",
+        )
+        st.checkbox("Auto-duck under voiceover", value=bool(_form_val("music_duck", True)), key="music_duck")
+        st.checkbox("Loop if shorter than video", value=bool(_form_val("music_loop", True)), key="music_loop")
+        st.slider(
+            "Fade in/out (s)",
+            0.0, 5.0,
+            value=float(_form_val("music_fade", 2.0)),
+            step=0.5,
+            key="music_fade",
+        )
 
     if st.button("Process Brief", disabled=st.session_state.get("running", False)):
         runner = _get_runner()
