@@ -39,6 +39,8 @@ htmlcov/
 assets/
 output/
 !assets/.gitkeep
+!assets/music/
+!assets/music/.gitkeep
 !output/.gitkeep
 !src/assets/
 
