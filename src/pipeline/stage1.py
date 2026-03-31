@@ -212,7 +212,7 @@ class Stage1Pipeline:
 
             # Background music mixing — combine voiceover with music track
             audio_for_mix = vo_result.audio_path
-            if brief.background_music_path is not None:
+            if brief.background_music_path is not None and brief.music_volume > 0:
                 self._run_step("music_mix", lambda: self.music_mixer.mix_music_with_voiceover(
                     voiceover=vo_result.audio_path,
                     music=brief.background_music_path,

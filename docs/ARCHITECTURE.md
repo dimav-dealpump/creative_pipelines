@@ -75,7 +75,7 @@ graph TD
 - **Key classes:**
   - `BackgroundMusicMixer` — Main class. `mix_music_with_voiceover(voiceover, music, output, volume, duck, loop, fade_in, fade_out)` produces a single combined audio file (voiceover + processed music) via ffmpeg.
   - `discover_music(music_dir)` — Module-level utility: returns sorted list of `.mp3` files in a directory (default `assets/music/`). Returns empty list if directory missing.
-- **ffmpeg filter chain:** Loop (`-stream_loop -1`) → trim to voiceover length (`atrim`) → volume scaling (`volume`) → fade in/out (`afade`) → optional ducking (`sidechaincompress` with voiceover as sidechain: threshold=0.02, ratio=6, attack=200ms, release=1000ms) → mix with voiceover (`amix`).
+- **ffmpeg filter chain:** Loop (`-stream_loop -1`) → trim to voiceover length (`atrim`) → volume scaling (`volume`) → fade in/out (`afade`) → optional ducking (`sidechaincompress` with voiceover as sidechain: threshold=0.02, ratio=6, attack=20ms, release=1000ms) → mix with voiceover (`amix`).
 - **Music assets:** `assets/music/` — flat directory of MP3 files. No database integration. Users drop tracks there; UI and CLI discover them via `discover_music()`.
 - **Notes:** The combined audio file replaces the plain voiceover in the existing pipeline — `composer.mix_audio()` and `_mix_audio_with_existing()` remain unchanged. Uses subprocess, consistent with ADR-001.
 

@@ -122,7 +122,7 @@ def resolve_music_path(raw: str) -> Path | None:
 
     Accepts a file path or "random" (picks from assets/music/).
     Returns None if random and no files available.
-    Calls sys.exit(1) if explicit path doesn't exist.
+    Raises FileNotFoundError if explicit path doesn't exist.
     """
     import random as _random
     from src.ffmpeg.music_mixer import discover_music
@@ -138,8 +138,7 @@ def resolve_music_path(raw: str) -> Path | None:
 
     path = Path(raw)
     if not path.exists():
-        print(f"Error: background music not found: {path}", file=sys.stderr)
-        sys.exit(1)
+        raise FileNotFoundError(f"background music not found: {path}")
     return path
 
 
@@ -471,7 +470,13 @@ def cmd_render(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     # Resolve background music
-    music_path = resolve_music_path(args.background_music) if args.background_music else None
+    music_path = None
+    if args.background_music:
+        try:
+            music_path = resolve_music_path(args.background_music)
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
 
     # Build brief and run pipeline
     from src.pipeline.stage1 import RenderBrief, Stage1Pipeline
@@ -606,7 +611,13 @@ def cmd_generate(args: argparse.Namespace) -> None:
         tag_list = [t.strip() for t in args.tags.split(",") if t.strip()]
 
     # Resolve background music
-    music_path = resolve_music_path(args.background_music) if args.background_music else None
+    music_path = None
+    if args.background_music:
+        try:
+            music_path = resolve_music_path(args.background_music)
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
 
     brief = CreativeBrief(
         brief_text=args.brief,

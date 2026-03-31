@@ -62,6 +62,8 @@ class BackgroundMusicMixer:
         output.parent.mkdir(parents=True, exist_ok=True)
 
         vo_dur = _probe_duration(voiceover)
+        if vo_dur <= 0:
+            raise ValueError(f"Voiceover has zero or negative duration ({vo_dur}s): {voiceover}")
         music_dur = _probe_duration(music)
 
         logger.info(
