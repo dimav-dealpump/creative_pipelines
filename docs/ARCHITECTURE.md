@@ -73,9 +73,11 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Generate voiceover audio from text via the ElevenLabs API, with word-level timestamps.
 - **Key classes:**
-  - `VoiceoverGenerator` — Main class. `generate(text, voice_id, output_path, voice_settings)` calls ElevenLabs `convert_with_timestamps`, writes mp3, returns `VoiceoverResult` with word timestamps. Falls back to even distribution if alignment unavailable. **Note:** TTS has no duration target — it speaks the text at the voice model's natural pace. The per-segment `target_duration` only controls video clip selection, not voiceover timing. Actual voiceover duration may differ from the video target; the composer handles the mismatch via `tpad` (see [ADR-003](adr/003-transition-overlap-compensation.md)).
+  - `VoiceoverGenerator` — Main class. `generate(text, voice_id, output_path, voice_settings)` calls ElevenLabs `convert_with_timestamps`, writes mp3, returns `VoiceoverResult` with word timestamps. Falls back to even distribution if alignment unavailable. **Note:** TTS has no duration target — it speaks at the voice model's natural pace. Voiceover is now generated **before** asset selection (see [ADR-005](adr/005-voiceover-driven-duration.md)); word timestamps are mapped to segments to derive real per-segment durations that drive clip selection. The `tpad` safety net (see [ADR-003](adr/003-transition-overlap-compensation.md)) remains for minor ffprobe precision mismatches.
   - `VoiceoverResult` — Dataclass: `audio_path` (Path), `duration_seconds` (float), `word_timestamps` (list[WordTimestamp]).
   - `WordTimestamp` — Dataclass: `word` (str), `start_ms` (int), `end_ms` (int).
+  - `SegmentVoiceover` (in `segment_mapper.py`) — Dataclass: `start_ms`, `end_ms`, `duration_seconds`, `word_timestamps` (subset for one segment).
+  - `map_words_to_segments(word_timestamps, segment_texts, total_duration)` (in `segment_mapper.py`) — Maps word timestamps to segment boundaries by sequential word matching. Falls back to proportional text-length split on mismatch, with warning logs.
   - `estimate_cost(text)` — Estimates API cost based on character count.
 - **Config:** `elevenlabs_voice_id` (default: Rachel / `21m00Tcm4TlvDq8ikWAM`), `elevenlabs_api_key`.
 
@@ -211,12 +213,14 @@ graph TD
   1. Early validation (caption_style, transition name — before any API calls)
   2. Empty database check (`database.count() == 0` → fail fast)
   3. `BriefProcessor.process(brief)` → `ProcessedBrief` (LLM call, returns processing_cost)
-  4. `AssetSelector.select(segments, style_config, database, embedding_service)` → `SelectionResult`
-  5. `_build_transitions_list(brief, total_clips, segment_clip_counts)` → `list[TransitionEffect] | None` (default + per-segment-boundary overrides, see [ADR-004](adr/004-per-transition-selection.md))
-  6. `_prepare_clips(segment_assets, temp_dir, transition_overlap)` → trimmed clip paths
-  7. `_build_render_brief(processed, clip_paths, brief, transitions)` → `RenderBrief` for Stage1
-  8. `Stage1Pipeline.render(render_brief)` → `RenderResult`
-  9. `_build_result(...)` → `Stage2RenderResult` with costs, traceability, breakdown
+  4. Generate voiceover (`stage1.voiceover.generate`) → `VoiceoverResult` (see [ADR-005](adr/005-voiceover-driven-duration.md))
+  5. `map_words_to_segments(word_timestamps, segment_texts)` → override `segment.target_duration` with real voiceover durations
+  6. `AssetSelector.select(segments, style_config, database, embedding_service)` → `SelectionResult` (now uses real durations)
+  7. `build_transitions_list(brief, total_clips, segment_clip_counts)` → `list[TransitionEffect] | None` (default + per-segment-boundary overrides, see [ADR-004](adr/004-per-transition-selection.md))
+  8. `_prepare_clips(segment_assets, temp_dir, transition_overlap)` → trimmed clip paths
+  9. `_build_render_brief(processed, clip_paths, brief, transitions, voiceover)` → `RenderBrief` for Stage1 (includes pre-generated voiceover)
+  10. `Stage1Pipeline.render(render_brief)` → `RenderResult` (skips voiceover generation, reuses pre-generated audio)
+  11. `_build_result(...)` → `Stage2RenderResult` with costs, traceability, breakdown
 - **Clip trimming (`_prepare_clips`):** For overfilled segments (`needs_trimming=True`), drops trailing clips while overshoot exceeds their duration, then trims the last remaining clip via `ffmpeg -t <duration> -c copy`. Accepts `transition_overlap` — total seconds lost to xfade overlaps — and distributes it proportionally across segments as extra trim budget, so the composed video matches the target duration after transitions are applied. Validates: no empty asset lists, no None `duration_seconds` during trimming, no negative trimmed duration. Trimmed clips saved to temp directory; originals referenced directly from `scenes/`.
 - **Temp files:** Trimmed clips in `tempfile.mkdtemp(prefix="stage2_")`. Cleaned up on success (`shutil.rmtree`), retained on failure for debugging.
 - **Cost tracking:** `ProcessedBrief.processing_cost` (from LLM provider — each provider calculates cost from its own token pricing) + `RenderResult.voiceover_cost` (ElevenLabs: 0.0003/char).
@@ -302,12 +306,12 @@ graph TD
 - **Architecture:** The UI does NOT import `Stage2Pipeline`. Instead, `PipelineRunner` orchestrates the same building blocks (BriefProcessor, AssetSelector, Stage1Pipeline, AssetIngestor) with human checkpoints between each step. Session state holds intermediate results.
 - **Files:**
   - `app.py` — Streamlit entry point: Google SSO gate (`_require_auth`), page config, sidebar settings (platform, caption style, voice, duration, style consistency, anchor mode, tags), page routing via radio selector. Default transition moved to Step 1 form; per-transition overrides in Step 3 (see [ADR-004](adr/004-per-transition-selection.md)).
-  - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `select_assets`, `prepare_and_render`) and asset library operations (`search_assets`, `list_assets`, `ingest_file`, etc.). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`).
+  - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `generate_voiceover`, `select_assets`, `prepare_and_render`) and asset library operations (`search_assets`, `list_assets`, `ingest_file`, etc.). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`).
   - `state.py` — Session state helpers: `init_state()` (set defaults), `reset_to_step()` (clear downstream state for "Start New").
   - `views/generate.py` — **Generate Ad** page: 4-step wizard with read-only navigation between steps.
-    - Step 1 (Brief Input): structured (hook/body/CTA) or free-form mode + creative direction.
-    - Step 2 (Review Segments): editable voiceover text, search queries, durations per segment. Validates before proceeding.
-    - Step 3 (Review Assets): per-segment clip tables with content/style scores, style coherence indicator, asset reuse warning, re-selection controls (adjust consistency/tags).
+    - Step 1 (Brief Input): structured (hook/body/CTA) or free-form mode + creative direction. Default transition selector with animated GIF preview and "Browse all transitions" grid (58 transitions with GIF thumbnails, see [ADR-004](adr/004-per-transition-selection.md)).
+    - Step 2 (Review Segments): editable voiceover text, search queries, durations per segment. On "Select Assets": generates voiceover first, maps word timestamps to segments for real durations (see [ADR-005](adr/005-voiceover-driven-duration.md)), then selects assets using those durations.
+    - Step 3 (Review Assets): per-segment clip tables with content/style scores, style coherence indicator, asset reuse warning, per-transition selectors with GIF previews between scenes (see [ADR-004](adr/004-per-transition-selection.md)), re-selection controls (adjust consistency/tags).
     - Step 4 (Results): video player, segment breakdown, download button, approve/reject. Each render is tracked in `generated_videos` table (draft on render, approved/rejected on button click).
     - **Navigation:** Completed steps are clickable buttons. Clicking just switches the view — no state clearing. State only changes on action buttons (Process Brief, Select Assets, Render, Start New).
     - **Form persistence:** Widget values are saved to `_form` / `_form_segments` dicts before switching steps, surviving Streamlit's widget key cleanup.

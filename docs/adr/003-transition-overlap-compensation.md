@@ -23,3 +23,4 @@
 - The tpad path requires re-encoding (`libx264 -crf 23`); the non-padded path still uses `-c:v copy`.
 - When no transitions are used (`transition=None`), `transition_overlap=0` and clip trimming is unchanged.
 - TTS duration is fundamentally independent of segment `target_duration` — if a user changes segment duration on the review step without adjusting the voiceover text, mismatches are expected and handled by tpad.
+- With [ADR-005](005-voiceover-driven-duration.md) (voiceover-driven durations), clip selection now targets real voiceover durations, greatly reducing mismatches. tpad remains as a safety net for minor ffprobe precision issues (VBR, container overhead).
