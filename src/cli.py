@@ -24,6 +24,11 @@ render
         --transition-audio PATH Audio file to play during transition.
         --resolution WxH        Output resolution (default: 1080x1920).
         --output PATH           Output file path (default: output/final.mp4).
+        --background-music PATH Background music file or 'random' (default: none).
+        --music-volume V        Music volume 0.0-1.0 (default: 0.2).
+        --music-no-duck         Disable voiceover ducking.
+        --music-no-loop         Disable music looping.
+        --music-fade S          Fade in/out duration in seconds (default: 2.0).
 
 test-ffmpeg
     Smoke-test that ffmpeg is available and xfade is supported.
@@ -204,6 +209,38 @@ def build_parser() -> argparse.ArgumentParser:
         help="Preserve and crossfade original clip audio across transitions (default: off).",
     )
     render_parser.add_argument(
+        "--background-music",
+        default=None,
+        metavar="PATH",
+        help="Background music file, or 'random' to pick from assets/music/ (default: none).",
+    )
+    render_parser.add_argument(
+        "--music-volume",
+        type=float,
+        default=0.2,
+        metavar="V",
+        help="Music volume 0.0-1.0 relative to voiceover (default: %(default)s).",
+    )
+    render_parser.add_argument(
+        "--music-no-duck",
+        action="store_true",
+        default=False,
+        help="Disable automatic music ducking under voiceover.",
+    )
+    render_parser.add_argument(
+        "--music-no-loop",
+        action="store_true",
+        default=False,
+        help="Disable music looping (fade out when track ends).",
+    )
+    render_parser.add_argument(
+        "--music-fade",
+        type=float,
+        default=2.0,
+        metavar="S",
+        help="Music fade in/out duration in seconds (default: %(default)s).",
+    )
+    render_parser.add_argument(
         "--resolution",
         default="1080x1920",
         metavar="WxH",
@@ -242,6 +279,11 @@ def build_parser() -> argparse.ArgumentParser:
     gen_parser.add_argument("--voice-id", default="default", help="ElevenLabs voice ID (default: %(default)s).")
     gen_parser.add_argument("--output", default="output/generated_ad.mp4", help="Output path (default: %(default)s).")
     gen_parser.add_argument("--tags", default=None, help="Comma-separated tags to filter assets (e.g. fashion,beauty).")
+    gen_parser.add_argument("--background-music", default=None, help="Background music file or 'random' (default: none).")
+    gen_parser.add_argument("--music-volume", type=float, default=0.2, help="Music volume 0.0-1.0 (default: %(default)s).")
+    gen_parser.add_argument("--music-no-duck", action="store_true", default=False, help="Disable music ducking.")
+    gen_parser.add_argument("--music-no-loop", action="store_true", default=False, help="Disable music looping.")
+    gen_parser.add_argument("--music-fade", type=float, default=2.0, help="Music fade in/out seconds (default: %(default)s).")
 
     # -- assets subcommand ---------------------------------------------------
     assets_parser = subparsers.add_parser("assets", help="Asset library management.")
@@ -402,6 +444,25 @@ def cmd_render(args: argparse.Namespace) -> None:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
+    # Resolve background music
+    from src.ffmpeg.music_mixer import discover_music
+    import random as _random
+
+    music_path = None
+    if args.background_music is not None:
+        if args.background_music.lower() == "random":
+            available = discover_music()
+            if not available:
+                print("Warning: --background-music random but no MP3 files in assets/music/", file=sys.stderr)
+            else:
+                music_path = _random.choice(available)
+                print(f"Selected random music: {music_path.name}")
+        else:
+            music_path = Path(args.background_music)
+            if not music_path.exists():
+                print(f"Error: background music not found: {music_path}", file=sys.stderr)
+                sys.exit(1)
+
     # Build brief and run pipeline
     from src.pipeline.stage1 import RenderBrief, Stage1Pipeline
 
@@ -415,6 +476,12 @@ def cmd_render(args: argparse.Namespace) -> None:
         output_path=Path(args.output),
         sfx_paths=sfx_paths,
         keep_clip_audio=keep_clip_audio,
+        background_music_path=music_path,
+        music_volume=args.music_volume,
+        music_fade_in=args.music_fade,
+        music_fade_out=args.music_fade,
+        music_loop=not args.music_no_loop,
+        music_duck=not args.music_no_duck,
     )
 
     try:
@@ -528,6 +595,23 @@ def cmd_generate(args: argparse.Namespace) -> None:
     if args.tags:
         tag_list = [t.strip() for t in args.tags.split(",") if t.strip()]
 
+    # Resolve background music
+    from src.ffmpeg.music_mixer import discover_music
+    import random as _random
+
+    music_path = None
+    if args.background_music is not None:
+        if args.background_music.lower() == "random":
+            available = discover_music()
+            if available:
+                music_path = _random.choice(available)
+                print(f"Selected random music: {music_path.name}")
+        else:
+            music_path = Path(args.background_music)
+            if not music_path.exists():
+                print(f"Error: background music not found: {music_path}", file=sys.stderr)
+                sys.exit(1)
+
     brief = CreativeBrief(
         brief_text=args.brief,
         hook_text=args.hook or "",
@@ -544,6 +628,12 @@ def cmd_generate(args: argparse.Namespace) -> None:
         caption_style=args.caption_style,
         output_path=Path(args.output),
         tags=tag_list,
+        background_music_path=music_path,
+        music_volume=args.music_volume,
+        music_fade_in=args.music_fade,
+        music_fade_out=args.music_fade,
+        music_loop=not args.music_no_loop,
+        music_duck=not args.music_no_duck,
     )
 
     try:

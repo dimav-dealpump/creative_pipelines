@@ -659,6 +659,7 @@ class TestCmdGenerate:
         mock_pipeline.render.return_value = mock_result
 
         args = MagicMock()
+        args.brief = None
         args.hook = "h"
         args.body = "b"
         args.cta = "c"
@@ -672,6 +673,12 @@ class TestCmdGenerate:
         args.voice_id = "default"
         args.caption_style = "bold_white"
         args.output = "output/test.mp4"
+        args.tags = None
+        args.background_music = None
+        args.music_volume = 0.2
+        args.music_no_duck = False
+        args.music_no_loop = False
+        args.music_fade = 2.0
 
         with patch("src.pipeline.stage2.Stage2Pipeline", return_value=mock_pipeline):
             cmd_generate(args)
