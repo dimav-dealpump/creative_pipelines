@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.ffmpeg.transitions import TransitionEffect, TransitionType
+
 
 def _make_runner():
     """Create PipelineRunner with all heavy dependencies mocked."""
@@ -333,8 +335,8 @@ class TestBuildTrackingRecord:
             style_anchor_mode="first_clip",
             caption_style="bold_white",
             voice_id="test_voice",
-            transition="dissolve",
-            transition_duration=0.5,
+            default_transition="dissolve",
+            default_transition_duration=0.5,
             tags=["fitness", "urban"],
         )
 
@@ -464,3 +466,76 @@ class TestBuildTrackingRecord:
 
         assert record.costs["voiceover"] == 0.015
         assert record.costs["render_time_seconds"] == 8.1
+
+
+# ------------------------------------------------------------------
+# transition_utils (shared helpers)
+# ------------------------------------------------------------------
+
+from src.pipeline.transition_utils import (
+    build_transitions_list,
+    calculate_transition_overlap,
+)
+
+
+class TestBuildTransitionsList:
+    def test_no_transition_returns_none(self):
+        result = build_transitions_list(
+            None, 0.3, None, total_clips=5, segment_clip_counts=[2, 3],
+        )
+        assert result is None
+
+    def test_uniform_default(self):
+        result = build_transitions_list(
+            "dissolve", 0.3, None, total_clips=4, segment_clip_counts=[2, 2],
+        )
+        assert len(result) == 3
+        assert all(t.name == TransitionType.DISSOLVE for t in result)
+        assert all(t.duration == 0.3 for t in result)
+
+    def test_override_at_segment_boundary(self):
+        result = build_transitions_list(
+            "dissolve", 0.3,
+            [{"index": 0, "transition": "fade"}],
+            total_clips=5, segment_clip_counts=[2, 3],
+        )
+        assert len(result) == 4
+        assert result[0].name == TransitionType.DISSOLVE  # within seg0
+        assert result[1].name == TransitionType.FADE       # seg boundary 0
+        assert result[2].name == TransitionType.DISSOLVE  # within seg1
+        assert result[3].name == TransitionType.DISSOLVE  # within seg1
+
+    def test_override_none_at_boundary(self):
+        result = build_transitions_list(
+            "dissolve", 0.3,
+            [{"index": 0, "transition": "none"}],
+            total_clips=4, segment_clip_counts=[2, 2],
+        )
+        assert result[1].name == TransitionType.NONE
+
+    def test_single_clip_returns_none(self):
+        result = build_transitions_list(
+            "dissolve", 0.3, None, total_clips=1, segment_clip_counts=[1],
+        )
+        assert result is None
+
+
+class TestCalculateTransitionOverlap:
+    def test_mixed_types(self):
+        transitions = [
+            TransitionEffect(name=TransitionType.DISSOLVE, duration=0.3),
+            TransitionEffect(name=TransitionType.NONE, duration=0.3),
+            TransitionEffect(name=TransitionType.FADE, duration=0.3),
+        ]
+        overlap = calculate_transition_overlap(transitions)
+        assert overlap == pytest.approx(0.6)
+
+    def test_none_returns_zero(self):
+        assert calculate_transition_overlap(None) == 0.0
+
+    def test_all_none_returns_zero(self):
+        transitions = [
+            TransitionEffect(name=TransitionType.NONE, duration=0.3),
+            TransitionEffect(name=TransitionType.NONE, duration=0.3),
+        ]
+        assert calculate_transition_overlap(transitions) == 0.0

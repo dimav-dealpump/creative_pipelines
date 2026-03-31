@@ -18,6 +18,10 @@ from src.assets.embeddings import EmbeddingService
 from src.captions.ass_generator import CAPTION_PRESETS
 from src.config import settings
 from src.ffmpeg.transitions import TransitionEffect, TransitionType
+from src.pipeline.transition_utils import (
+    build_transitions_list,
+    calculate_transition_overlap,
+)
 from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult
 from src.pipeline.brief_processor import (
     BriefProcessor,
@@ -28,6 +32,8 @@ from src.pipeline.brief_processor import (
     SegmentType,
 )
 from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
+from src.voiceover.elevenlabs_tts import VoiceoverResult
+from src.voiceover.segment_mapper import map_words_to_segments
 
 logger = logging.getLogger(__name__)
 
@@ -102,12 +108,12 @@ class Stage2Pipeline:
                 f"Unknown caption_style '{brief.caption_style}'. "
                 f"Available: {', '.join(sorted(CAPTION_PRESETS))}"
             )
-        if brief.transition:
+        if brief.default_transition:
             try:
-                TransitionType(brief.transition.lower())
+                TransitionType(brief.default_transition.lower())
             except ValueError:
                 raise ValueError(
-                    f"Unknown transition '{brief.transition}'. "
+                    f"Unknown transition '{brief.default_transition}'. "
                     f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
                 ) from None
 
@@ -117,28 +123,56 @@ class Stage2Pipeline:
         logger.info("Processing brief...")
         processed = self.brief_processor.process(brief)
 
-        logger.info("Selecting assets...")
-        selection = self.asset_selector.select(
-            processed.segments,
-            processed.style_config,
-            self.database,
-            self.embedding_service,
-        )
-
         temp_dir = Path(tempfile.mkdtemp(prefix="stage2_"))
         try:
+            # Generate voiceover early to get real per-segment durations
+            logger.info("Generating voiceover...")
+            vo_result = self.stage1.voiceover.generate(
+                text=processed.full_script,
+                voice_id=brief.voice_id,
+                output_path=temp_dir / "voiceover.mp3",
+            )
+
+            # Override segment durations with real voiceover durations
+            segment_texts = [s.segment_text for s in processed.segments]
+            segment_voiceovers = map_words_to_segments(
+                vo_result.word_timestamps,
+                segment_texts,
+                vo_result.duration_seconds,
+            )
+            for seg, sv in zip(processed.segments, segment_voiceovers):
+                logger.info(
+                    "Segment '%s': LLM estimate %.1fs -> voiceover %.1fs",
+                    seg.segment_type, seg.target_duration, sv.duration_seconds,
+                )
+                seg.target_duration = sv.duration_seconds
+
+            logger.info("Selecting assets...")
+            selection = self.asset_selector.select(
+                processed.segments,
+                processed.style_config,
+                self.database,
+                self.embedding_service,
+            )
             logger.info("Preparing clips...")
-            # Calculate total transition overlap so clips compensate for duration
-            # lost to xfade overlaps (each transition shortens video by transition_duration)
-            total_clips = sum(len(sa.assets) for sa in selection.segment_assets)
-            n_transitions = max(total_clips - 1, 0) if brief.transition else 0
-            transition_overlap = n_transitions * brief.transition_duration
+            segment_clip_counts = [len(sa.assets) for sa in selection.segment_assets]
+            total_clips = sum(segment_clip_counts)
+            transitions_list = build_transitions_list(
+                brief.default_transition,
+                brief.default_transition_duration,
+                brief.transition_overrides,
+                total_clips,
+                segment_clip_counts,
+            )
+            transition_overlap = calculate_transition_overlap(transitions_list)
             clip_paths = self._prepare_clips(
                 selection.segment_assets, temp_dir, transition_overlap,
             )
 
             logger.info("Building render brief...")
-            render_brief = self._build_render_brief(processed, clip_paths, brief)
+            render_brief = self._build_render_brief(
+                processed, clip_paths, brief, transitions_list, vo_result,
+            )
 
             logger.info("Rendering via Stage1...")
             render_result = self.stage1.render(render_brief)
@@ -261,19 +295,10 @@ class Stage2Pipeline:
         processed: ProcessedBrief,
         clip_paths: list[Path],
         brief: CreativeBrief,
+        transitions: list[TransitionEffect] | None,
+        voiceover: VoiceoverResult | None = None,
     ) -> RenderBrief:
         """Convert Stage2 types into a Stage1 RenderBrief."""
-        transition = None
-        if brief.transition:
-            try:
-                tt = TransitionType(brief.transition.lower())
-            except ValueError:
-                raise ValueError(
-                    f"Unknown transition '{brief.transition}'. "
-                    f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
-                ) from None
-            transition = TransitionEffect(name=tt, duration=brief.transition_duration)
-
         caption_style = CAPTION_PRESETS.get(brief.caption_style)
         if caption_style is None:
             raise ValueError(
@@ -287,8 +312,10 @@ class Stage2Pipeline:
             voice_id=brief.voice_id,
             caption_style=caption_style,
             resolution=(processed.platform_specs.width, processed.platform_specs.height),
-            transition=transition,
+            transitions=transitions,
             output_path=brief.output_path,
+            voiceover_path=voiceover.audio_path if voiceover else None,
+            word_timestamps=voiceover.word_timestamps if voiceover else None,
         )
 
     def _build_result(

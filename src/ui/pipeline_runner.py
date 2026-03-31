@@ -21,6 +21,10 @@ from src.captions.ass_generator import CAPTION_PRESETS
 from src.config import settings
 from src.ffmpeg.transitions import TransitionEffect, TransitionType, get_available_transitions
 from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult
+from src.pipeline.transition_utils import (
+    build_transitions_list,
+    calculate_transition_overlap,
+)
 from src.pipeline.brief_processor import (
     BriefProcessor,
     CreativeBrief,
@@ -29,6 +33,8 @@ from src.pipeline.brief_processor import (
     StyleConfig,
 )
 from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
+from src.voiceover.elevenlabs_tts import VoiceoverResult, WordTimestamp
+from src.voiceover.segment_mapper import map_words_to_segments
 
 logger = logging.getLogger(__name__)
 
@@ -95,11 +101,29 @@ class PipelineRunner:
             segments, style_config, self.database, self.embedding_service,
         )
 
+    def generate_voiceover(
+        self,
+        full_script: str,
+        voice_id: str,
+        output_dir: Path,
+    ) -> VoiceoverResult:
+        """Generate voiceover audio for the full script.
+
+        Called before asset selection so real durations can drive clip selection.
+        """
+        output_path = output_dir / "voiceover.mp3"
+        return self.stage1.voiceover.generate(
+            text=full_script,
+            voice_id=voice_id,
+            output_path=output_path,
+        )
+
     def prepare_and_render(
         self,
         processed: ProcessedBrief,
         selection: SelectionResult,
         brief: CreativeBrief,
+        voiceover_result: VoiceoverResult | None = None,
     ) -> RenderResult:
         """Prepare clips (trim if needed) and render via Stage1Pipeline.
 
@@ -111,23 +135,17 @@ class PipelineRunner:
 
         temp_dir = Path(tempfile.mkdtemp(prefix="ui_render_"))
         try:
-            # Build transition early so we can calculate overlap compensation
-            transition = None
-            if brief.transition:
-                try:
-                    tt = TransitionType(brief.transition.lower())
-                except ValueError:
-                    raise ValueError(
-                        f"Unknown transition '{brief.transition}'. "
-                        f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
-                    ) from None
-                transition = TransitionEffect(name=tt, duration=brief.transition_duration)
-
-            # Calculate total transition overlap so clips compensate for duration
-            # lost to xfade overlaps (each transition shortens video by transition_duration)
-            total_clips = sum(len(sa.assets) for sa in selection.segment_assets)
-            n_transitions = max(total_clips - 1, 0) if transition else 0
-            transition_overlap = n_transitions * brief.transition_duration
+            # Build per-transition list from default + overrides
+            segment_clip_counts = [len(sa.assets) for sa in selection.segment_assets]
+            total_clips = sum(segment_clip_counts)
+            transitions_list = build_transitions_list(
+                brief.default_transition,
+                brief.default_transition_duration,
+                brief.transition_overrides,
+                total_clips,
+                segment_clip_counts,
+            )
+            transition_overlap = calculate_transition_overlap(transitions_list)
             clip_paths = self._prepare_clips(
                 selection.segment_assets, temp_dir, transition_overlap,
             )
@@ -145,8 +163,10 @@ class PipelineRunner:
                 voice_id=brief.voice_id,
                 caption_style=caption_style,
                 resolution=(processed.platform_specs.width, processed.platform_specs.height),
-                transition=transition,
+                transitions=transitions_list,
                 output_path=output_path,
+                voiceover_path=voiceover_result.audio_path if voiceover_result else None,
+                word_timestamps=voiceover_result.word_timestamps if voiceover_result else None,
             )
 
             result = self.stage1.render(render_brief)
@@ -173,8 +193,9 @@ class PipelineRunner:
             "duration_target": brief.duration_target,
             "style_consistency": brief.style_consistency,
             "anchor_mode": brief.style_anchor_mode,
-            "transition": brief.transition,
-            "transition_duration": brief.transition_duration,
+            "default_transition": brief.default_transition,
+            "default_transition_duration": brief.default_transition_duration,
+            "transition_overrides": brief.transition_overrides,
             "tags": brief.tags,
         }
 

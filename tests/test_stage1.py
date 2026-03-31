@@ -21,7 +21,7 @@ class TestRenderBrief:
         assert brief.voice_id == "default"
         assert brief.caption_style.font_name == "Montserrat Bold"
         assert brief.resolution == (1080, 1920)
-        assert brief.transition is None
+        assert brief.transitions is None
         assert brief.output_path == Path("output/final.mp4")
 
     def test_custom_values(self) -> None:
@@ -31,12 +31,12 @@ class TestRenderBrief:
             voice_id="abc123",
             caption_style=CaptionStyle.YELLOW_HIGHLIGHT,
             resolution=(720, 1280),
-            transition=TransitionEffect(name=TransitionType.FADE, duration=1.0),
+            transitions=[TransitionEffect(name=TransitionType.FADE, duration=1.0)],
             output_path=Path("out/test.mp4"),
         )
         assert brief.voice_id == "abc123"
         assert brief.resolution == (720, 1280)
-        assert brief.transition.name == TransitionType.FADE
+        assert brief.transitions[0].name == TransitionType.FADE
 
 
 class TestRenderResult:
@@ -158,7 +158,7 @@ class TestRenderIntegration:
         brief = RenderBrief(
             script_text="hello world",
             clip_paths=[clip1, clip2],
-            transition=TransitionEffect(name=TransitionType.FADE, duration=0.5),
+            transitions=[TransitionEffect(name=TransitionType.FADE, duration=0.5)],
             output_path=output,
         )
         result = pipeline.render(brief)
@@ -218,6 +218,25 @@ class TestRenderBriefNewFields:
         assert brief.keep_clip_audio is True
 
 
+class TestRenderBriefTransitions:
+    def test_transitions_field_is_list(self):
+        brief = RenderBrief(
+            script_text="test",
+            clip_paths=[],
+            transitions=[
+                TransitionEffect(name=TransitionType.DISSOLVE, duration=0.3),
+                TransitionEffect(name=TransitionType.FADE, duration=0.3),
+            ],
+        )
+        assert len(brief.transitions) == 2
+        assert brief.transitions[0].name == TransitionType.DISSOLVE
+        assert brief.transitions[1].name == TransitionType.FADE
+
+    def test_transitions_default_is_none(self):
+        brief = RenderBrief(script_text="test", clip_paths=[])
+        assert brief.transitions is None
+
+
 class TestAudioMixerIntegration:
     @patch("src.pipeline.stage1.VoiceoverGenerator")
     def test_audio_mixer_injected(self, mock_vo_cls) -> None:
@@ -234,3 +253,99 @@ class TestAudioMixerIntegration:
         brief = RenderBrief(script_text="Hi", clip_paths=[Path("a.mp4")])
         assert brief.sfx_paths is None
         assert brief.keep_clip_audio is False
+
+
+class TestStage1SkipsVoiceover:
+    def test_uses_pregenerated_voiceover_when_provided(self):
+        """When voiceover_path is set, Stage1 should NOT call voiceover.generate()."""
+        from src.pipeline.stage1 import Stage1Pipeline, RenderBrief
+
+        mock_voiceover = MagicMock()
+        mock_composer = MagicMock()
+        mock_captions = MagicMock()
+
+        pipeline = Stage1Pipeline(
+            composer=mock_composer,
+            voiceover=mock_voiceover,
+            captions=mock_captions,
+        )
+
+        brief = RenderBrief(
+            script_text="test script",
+            clip_paths=[Path("/fake/clip.mp4")],
+            voiceover_path=Path("/fake/voiceover.mp3"),
+            word_timestamps=[WordTimestamp(word="test", start_ms=0, end_ms=500)],
+        )
+
+        mock_composer.compose.return_value = Path("/fake/composed.mp4")
+        mock_composer.mix_audio.return_value = Path("/fake/mixed.mp4")
+        mock_composer.burn_subtitles.return_value = Path("/fake/final.mp4")
+        mock_captions.generate.return_value = []
+        mock_captions.save.return_value = None
+
+        with patch("src.pipeline.stage1._probe_duration", return_value=10.0):
+            with patch("src.pipeline.stage1.Path.exists", return_value=True):
+                with patch("src.pipeline.stage1.Path.unlink"):
+                    pipeline.render(brief)
+
+        # Voiceover.generate should NOT have been called
+        mock_voiceover.generate.assert_not_called()
+
+    def test_generates_voiceover_when_not_provided(self):
+        """When voiceover_path is None, Stage1 should call voiceover.generate()."""
+        from src.pipeline.stage1 import Stage1Pipeline, RenderBrief
+
+        mock_voiceover = MagicMock()
+        mock_composer = MagicMock()
+        mock_captions = MagicMock()
+
+        pipeline = Stage1Pipeline(
+            composer=mock_composer,
+            voiceover=mock_voiceover,
+            captions=mock_captions,
+        )
+
+        brief = RenderBrief(
+            script_text="test script",
+            clip_paths=[Path("/fake/clip.mp4")],
+        )
+
+        mock_vo_result = MagicMock()
+        mock_vo_result.audio_path = Path("/fake/vo.mp3")
+        mock_vo_result.word_timestamps = [WordTimestamp(word="test", start_ms=0, end_ms=500)]
+        mock_voiceover.generate.return_value = mock_vo_result
+        mock_voiceover.estimate_cost.return_value = 0.01
+        mock_composer.compose.return_value = Path("/fake/composed.mp4")
+        mock_composer.mix_audio.return_value = Path("/fake/mixed.mp4")
+        mock_composer.burn_subtitles.return_value = Path("/fake/final.mp4")
+        mock_captions.generate.return_value = []
+        mock_captions.save.return_value = None
+
+        with patch("src.pipeline.stage1._probe_duration", return_value=10.0):
+            with patch("src.pipeline.stage1.Path.exists", return_value=True):
+                with patch("src.pipeline.stage1.Path.unlink"):
+                    pipeline.render(brief)
+
+        # Voiceover.generate SHOULD have been called
+        mock_voiceover.generate.assert_called_once()
+
+
+class TestRenderBriefVoiceoverFields:
+    def test_voiceover_fields_default_none(self):
+        from src.pipeline.stage1 import RenderBrief
+        brief = RenderBrief(script_text="test", clip_paths=[])
+        assert brief.voiceover_path is None
+        assert brief.word_timestamps is None
+
+    def test_voiceover_fields_set(self):
+        from src.pipeline.stage1 import RenderBrief
+        from src.voiceover.elevenlabs_tts import WordTimestamp
+        from pathlib import Path
+        brief = RenderBrief(
+            script_text="test",
+            clip_paths=[],
+            voiceover_path=Path("/tmp/vo.mp3"),
+            word_timestamps=[WordTimestamp(word="test", start_ms=0, end_ms=500)],
+        )
+        assert brief.voiceover_path == Path("/tmp/vo.mp3")
+        assert len(brief.word_timestamps) == 1

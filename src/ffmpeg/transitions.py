@@ -109,3 +109,39 @@ class TransitionEffect:
 def get_available_transitions() -> list[str]:
     """Return all real xfade transition names (excludes NONE)."""
     return [t.value for t in TransitionType if t != TransitionType.NONE]
+
+
+CURATED_TRANSITIONS: list[str] = [
+    "dissolve",
+    "fade",
+    "fadeblack",
+    "fadewhite",
+    "wipeleft",
+    "wiperight",
+    "wipeup",
+    "wipedown",
+    "slideleft",
+    "slideright",
+    "circleopen",
+    "circleclose",
+    "radial",
+    "pixelize",
+    "zoomin",
+]
+
+TRANSITION_CATEGORIES: dict[str, list[str]] = {
+    "Fades": ["fade", "fadeblack", "fadewhite", "fadegrays", "fadefast", "fadeslow", "dissolve"],
+    "Wipes": ["wipeleft", "wiperight", "wipeup", "wipedown", "wipetl", "wipetr", "wipebl", "wipebr"],
+    "Slides": ["slideleft", "slideright", "slideup", "slidedown"],
+    "Smooth": ["smoothleft", "smoothright", "smoothup", "smoothdown"],
+    "Cover": ["coverleft", "coverright", "coverup", "coverdown"],
+    "Reveal": ["revealleft", "revealright", "revealup", "revealdown"],
+    "Geometric": [
+        "circlecrop", "rectcrop", "circleopen", "circleclose",
+        "vertopen", "vertclose", "horzopen", "horzclose",
+        "diagtl", "diagtr", "diagbl", "diagbr", "radial", "distance",
+    ],
+    "Slices": ["hlslice", "hrslice", "vuslice", "vdslice"],
+    "Wind": ["hlwind", "hrwind", "vuwind", "vdwind"],
+    "Other": ["hblur", "pixelize", "squeezeh", "squeezev", "zoomin"],
+}

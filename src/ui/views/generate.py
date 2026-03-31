@@ -6,10 +6,14 @@ from pathlib import Path
 
 import streamlit as st
 
+from src.ffmpeg.transitions import CURATED_TRANSITIONS, TRANSITION_CATEGORIES
 from src.ui.pipeline_runner import (
     CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig, VOICE_OPTIONS,
 )
 from src.ui.state import reset_to_step
+from src.voiceover.segment_mapper import map_words_to_segments
+
+_TRANSITION_GIF_DIR = Path(__file__).resolve().parent.parent / "static" / "transitions"
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +56,8 @@ def _save_step1_form() -> None:
         "cta_text": st.session_state.get("cta_text", ""),
         "brief_freeform": st.session_state.get("brief_freeform", ""),
         "creative_direction": st.session_state.get("creative_direction", ""),
+        "default_transition": st.session_state.get("default_transition", "dissolve"),
+        "transition_duration": st.session_state.get("transition_duration", 0.3),
     }
 
 
@@ -109,9 +115,9 @@ def _build_brief() -> CreativeBrief:
     voice_name = st.session_state.get("voice_name", "Test Voice")
     voice_id = VOICE_OPTIONS.get(voice_name, "8PPRuSWFeWFHOif8A4dJ")
 
-    transition = st.session_state.get("transition", "None")
-    if transition == "None":
-        transition = None
+    default_transition = st.session_state.get("default_transition", "None")
+    if default_transition == "None":
+        default_transition = None
 
     ref_path = st.session_state.get("reference_path", "")
     reference_path = Path(ref_path) if ref_path else None
@@ -124,8 +130,9 @@ def _build_brief() -> CreativeBrief:
         style_consistency=st.session_state.get("style_consistency", 0.4),
         style_anchor_mode=st.session_state.get("anchor_mode", "first_clip"),
         style_reference_path=reference_path,
-        transition=transition,
-        transition_duration=st.session_state.get("transition_duration", 0.5),
+        default_transition=default_transition,
+        default_transition_duration=st.session_state.get("transition_duration", 0.3),
+        transition_overrides=st.session_state.get("transition_overrides"),
         voice_id=voice_id,
         caption_style=st.session_state.get("caption_style", "bold_white"),
         tags=tags,
@@ -186,6 +193,26 @@ def _render_step1() -> None:
         height=80,
     )
 
+    # Default transition
+    transition_options = ["None"] + CURATED_TRANSITIONS
+    saved_transition = _form_val("default_transition", "dissolve")
+    default_idx = transition_options.index(saved_transition) if saved_transition in transition_options else 0
+    st.selectbox(
+        "Default Transition",
+        transition_options,
+        index=default_idx,
+        key="default_transition",
+    )
+
+    if st.session_state.get("default_transition", "None") != "None":
+        st.slider(
+            "Transition Duration (s)",
+            0.1, 2.0,
+            value=float(_form_val("transition_duration", 0.3)),
+            step=0.1,
+            key="transition_duration",
+        )
+
     if st.button("Process Brief", disabled=st.session_state.get("running", False)):
         runner = _get_runner()
 
@@ -211,11 +238,14 @@ def _render_step1() -> None:
             st.session_state["render_result"] = None
             st.session_state["download_video_bytes"] = None
             st.session_state["_form_segments"] = None
-            # Also purge stale step 2 widget keys so they don't
+            st.session_state["transition_overrides"] = None
+            st.session_state["voiceover_result"] = None
+            # Also purge stale step 2/3 widget keys so they don't
             # conflict with the new segment count
             for key in list(st.session_state.keys()):
                 if key.startswith(("seg_text_", "seg_queries_",
-                                   "seg_duration_", "seg_style_")):
+                                   "seg_duration_", "seg_style_",
+                                   "trans_sel_", "trans_more_", "trans_grid_")):
                     del st.session_state[key]
             st.session_state["wizard_step"] = 2
             st.rerun()
@@ -337,9 +367,31 @@ def _render_step2() -> None:
                     tags=brief.tags,
                 )
 
+                with st.spinner("Generating voiceover..."):
+                    vo_result = runner.generate_voiceover(
+                        full_script=" ".join(e["text"] for e in edited),
+                        voice_id=brief.voice_id,
+                        output_dir=Path("output"),
+                    )
+
+                # Override segment durations with real voiceover durations
+                segment_texts = [e["text"] for e in edited]
+                segment_voiceovers = map_words_to_segments(
+                    vo_result.word_timestamps,
+                    segment_texts,
+                    vo_result.duration_seconds,
+                )
+                for seg, sv in zip(updated_segments, segment_voiceovers):
+                    logger.info(
+                        "Segment '%s': LLM estimate %.1fs -> voiceover %.1fs",
+                        seg.segment_type, seg.target_duration, sv.duration_seconds,
+                    )
+                    seg.target_duration = sv.duration_seconds
+
                 with st.spinner("Selecting assets..."):
                     selection = runner.select_assets(updated_segments, style_config)
 
+                st.session_state["voiceover_result"] = vo_result
                 st.session_state["edited_segments"] = edited
                 st.session_state["selection_result"] = selection
                 # Update processed brief with edited segments
@@ -354,6 +406,107 @@ def _render_step2() -> None:
                 st.error(f"Asset selection failed: {e}")
             finally:
                 st.session_state["running"] = False
+
+
+# ---------------------------------------------------------------------------
+# Step 3: Transition selector helpers
+# ---------------------------------------------------------------------------
+
+def _show_transition_gif(name: str, width: int = 80) -> None:
+    """Display an animated transition GIF using base64-encoded HTML."""
+    import base64
+    gif = _TRANSITION_GIF_DIR / f"{name}.gif"
+    if gif.exists():
+        b64 = base64.b64encode(gif.read_bytes()).decode()
+        st.markdown(
+            f'<img src="data:image/gif;base64,{b64}" width="{width}">',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.caption(f"[{name}]")
+
+
+def _render_transition_selector(
+    index: int,
+    default_transition: str,
+) -> str | None:
+    """Render a transition selector row between two scenes.
+
+    Returns the selected transition name if overridden, or None if default.
+    """
+    # Get current override if any
+    overrides = st.session_state.get("transition_overrides") or []
+    current = default_transition
+    for ov in overrides:
+        if ov["index"] == index:
+            current = ov["transition"]
+            break
+
+    is_overridden = current != default_transition
+
+    col_gif, col_select, col_more = st.columns([1, 2, 1])
+
+    with col_gif:
+        _show_transition_gif(current, width=80)
+
+    with col_select:
+        options = ["(default)"] + CURATED_TRANSITIONS + ["none"]
+        if current == default_transition and not is_overridden:
+            sel_idx = 0
+        elif current in options:
+            sel_idx = options.index(current)
+        else:
+            sel_idx = 0
+
+        label = f"Transition {index + 1}"
+        if is_overridden:
+            label = f"Transition {index + 1} (customized)"
+
+        selected = st.selectbox(
+            label,
+            options,
+            index=sel_idx,
+            key=f"trans_sel_{index}",
+        )
+
+    with col_more:
+        show_all = st.checkbox("All", key=f"trans_more_{index}")
+
+    # "All transitions" expandable grid
+    if show_all:
+        grid_selection = _render_all_transitions_grid(index, current)
+        if grid_selection is not None:
+            # Persist grid selection so it survives Streamlit reruns
+            st.session_state[f"trans_sel_{index}"] = grid_selection
+            selected = grid_selection
+
+    # Resolve selection
+    if selected == "(default)":
+        return None  # no override
+    return selected
+
+
+def _render_all_transitions_grid(index: int, current: str) -> str | None:
+    """Show full categorized transition grid with GIF previews.
+
+    Returns the selected transition name if a button was clicked, else None.
+    """
+    selected = None
+    for category, names in TRANSITION_CATEGORIES.items():
+        st.caption(category)
+        cols = st.columns(min(len(names), 5))
+        for j, name in enumerate(names):
+            col = cols[j % min(len(names), 5)]
+            with col:
+                _show_transition_gif(name, width=60)
+                is_current = name == current
+                if st.button(
+                    name,
+                    key=f"trans_grid_{index}_{name}",
+                    type="primary" if is_current else "secondary",
+                ):
+                    selected = name
+    return selected
 
 
 # ---------------------------------------------------------------------------
@@ -401,8 +554,16 @@ def _render_step3() -> None:
             + "\n".join(f"- {m}" for m in reuse_msgs)
         )
 
-    # Per-segment assets
-    for sa in selection.segment_assets:
+    # Per-segment assets with transition selectors between segments
+    segment_assets = selection.segment_assets
+    # Read default transition from the saved brief (Step 1 widget keys are
+    # removed when Step 1 is not rendered, so we can't rely on session_state)
+    brief = st.session_state.get("creative_brief")
+    default_transition = brief.default_transition if brief else None
+
+    transition_selections: list[dict | None] = []
+
+    for i, sa in enumerate(segment_assets):
         seg = sa.segment
         with st.expander(
             f"{seg.segment_type.upper()} — {sa.total_duration:.1f}s / "
@@ -431,6 +592,20 @@ def _render_step3() -> None:
                 })
             if rows:
                 st.table(rows)
+
+        # Transition selector between this segment and the next
+        if i < len(segment_assets) - 1 and default_transition is not None:
+            selected = _render_transition_selector(
+                index=i,
+                default_transition=default_transition,
+            )
+            transition_selections.append(
+                {"index": i, "transition": selected} if selected else None
+            )
+
+    # Save overrides to session state
+    overrides = [s for s in transition_selections if s is not None]
+    st.session_state["transition_overrides"] = overrides if overrides else None
 
     # Re-selection controls
     st.subheader("Adjust & Re-select")
@@ -502,7 +677,10 @@ def _render_step3() -> None:
                     st.write("Generating voiceover...")
                     st.write("Creating captions...")
                     st.write("Mixing audio...")
-                    result = runner.prepare_and_render(processed, selection, brief)
+                    vo_result = st.session_state.get("voiceover_result")
+                    result = runner.prepare_and_render(
+                        processed, selection, brief, voiceover_result=vo_result,
+                    )
                     status.update(label="Render complete!", state="complete")
 
                 st.session_state["render_result"] = result

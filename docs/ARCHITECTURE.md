@@ -50,6 +50,8 @@ graph TD
   - `TransitionType` — Enum of all 58 built-in ffmpeg xfade transitions plus `NONE` (hard cut).
   - `TransitionEffect` — Dataclass: `name` (TransitionType) + `duration` (0.1–2.0s).
   - `get_available_transitions()` — Returns list of xfade transition name strings (for UI dropdowns).
+  - `CURATED_TRANSITIONS` — List of ~15 most useful transitions for the primary UI selector.
+  - `TRANSITION_CATEGORIES` — Dict mapping category names to lists of transition names (all 58).
 - **Normalization pipeline:** For each input clip: `fps=30` → `scale` (fit inside target) → `pad` (letterbox/pillarbox) → `libx264`/`aac`. Clips without audio get silent track injected. All normalized to `yuv420p`.
 - **Transition pipeline:** After normalization, builds an ffmpeg `filter_complex` chain: `settb=AVTB` on each input → pairwise `xfade` (or `concat` for NONE) filters. Audio is stripped (`-an`) — the pipeline overlays TTS voiceover later. See [ADR-002](adr/002-xfade-two-pass.md).
 - **Notes:** Uses `subprocess.run` directly. See [ADR-001](adr/001-subprocess-over-ffmpeg-python.md).
@@ -190,7 +192,7 @@ graph TD
 - **Purpose:** Top-level orchestrator that wires together ffmpeg, voiceover, captions, and assets into an end-to-end content generation workflow.
 - **Key classes:**
   - `Stage1Pipeline` — Orchestrates a full render: compose clips → (optional) mix transition audio → generate voiceover → generate captions → mix audio → burn subtitles. Constructor accepts optional `VideoComposer`, `VoiceoverGenerator`, `CaptionGenerator`, `AudioMixer` for dependency injection.
-  - `RenderBrief` — Dataclass: `script_text`, `clip_paths`, `voice_id`, `caption_style`, `resolution`, `transition`, `output_path`, `sfx_paths`, `keep_clip_audio`.
+  - `RenderBrief` — Dataclass: `script_text`, `clip_paths`, `voice_id`, `caption_style`, `resolution`, `transitions` (`list[TransitionEffect] | None` — one per clip boundary, supports per-transition types), `output_path`, `sfx_paths`, `keep_clip_audio`.
   - `RenderResult` — Dataclass: `output_path`, `duration`, `voiceover_cost`, `render_time_seconds`.
 - **Error handling:** Each pipeline step is wrapped with `_run_step()` which logs timing and raises `RuntimeError(f"Stage1 failed at step '{name}'")` with chained exception on failure.
 - **Temp files:** Intermediate files (`_tmp_*`) in the output directory are cleaned up on success, retained on failure for debugging.
@@ -210,10 +212,11 @@ graph TD
   2. Empty database check (`database.count() == 0` → fail fast)
   3. `BriefProcessor.process(brief)` → `ProcessedBrief` (LLM call, returns processing_cost)
   4. `AssetSelector.select(segments, style_config, database, embedding_service)` → `SelectionResult`
-  5. `_prepare_clips(segment_assets, temp_dir, transition_overlap)` → trimmed clip paths
-  6. `_build_render_brief(processed, clip_paths, brief)` → `RenderBrief` for Stage1
-  7. `Stage1Pipeline.render(render_brief)` → `RenderResult`
-  8. `_build_result(...)` → `Stage2RenderResult` with costs, traceability, breakdown
+  5. `_build_transitions_list(brief, total_clips, segment_clip_counts)` → `list[TransitionEffect] | None` (default + per-segment-boundary overrides, see [ADR-004](adr/004-per-transition-selection.md))
+  6. `_prepare_clips(segment_assets, temp_dir, transition_overlap)` → trimmed clip paths
+  7. `_build_render_brief(processed, clip_paths, brief, transitions)` → `RenderBrief` for Stage1
+  8. `Stage1Pipeline.render(render_brief)` → `RenderResult`
+  9. `_build_result(...)` → `Stage2RenderResult` with costs, traceability, breakdown
 - **Clip trimming (`_prepare_clips`):** For overfilled segments (`needs_trimming=True`), drops trailing clips while overshoot exceeds their duration, then trims the last remaining clip via `ffmpeg -t <duration> -c copy`. Accepts `transition_overlap` — total seconds lost to xfade overlaps — and distributes it proportionally across segments as extra trim budget, so the composed video matches the target duration after transitions are applied. Validates: no empty asset lists, no None `duration_seconds` during trimming, no negative trimmed duration. Trimmed clips saved to temp directory; originals referenced directly from `scenes/`.
 - **Temp files:** Trimmed clips in `tempfile.mkdtemp(prefix="stage2_")`. Cleaned up on success (`shutil.rmtree`), retained on failure for debugging.
 - **Cost tracking:** `ProcessedBrief.processing_cost` (from LLM provider — each provider calculates cost from its own token pricing) + `RenderResult.voiceover_cost` (ElevenLabs: 0.0003/char).
@@ -298,7 +301,7 @@ graph TD
 - **Authentication:** Google OAuth SSO via Streamlit's built-in `st.login("google")`. Access is restricted to `@dealpump.co` domain — non-domain users are logged out immediately. Requires `authlib` and Streamlit secrets (`.streamlit/secrets.toml`) with Google OAuth client credentials.
 - **Architecture:** The UI does NOT import `Stage2Pipeline`. Instead, `PipelineRunner` orchestrates the same building blocks (BriefProcessor, AssetSelector, Stage1Pipeline, AssetIngestor) with human checkpoints between each step. Session state holds intermediate results.
 - **Files:**
-  - `app.py` — Streamlit entry point: Google SSO gate (`_require_auth`), page config, sidebar settings (platform, caption style, voice, duration, style consistency, anchor mode, tags, transition), page routing via radio selector.
+  - `app.py` — Streamlit entry point: Google SSO gate (`_require_auth`), page config, sidebar settings (platform, caption style, voice, duration, style consistency, anchor mode, tags), page routing via radio selector. Default transition moved to Step 1 form; per-transition overrides in Step 3 (see [ADR-004](adr/004-per-transition-selection.md)).
   - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `select_assets`, `prepare_and_render`) and asset library operations (`search_assets`, `list_assets`, `ingest_file`, etc.). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`).
   - `state.py` — Session state helpers: `init_state()` (set defaults), `reset_to_step()` (clear downstream state for "Start New").
   - `views/generate.py` — **Generate Ad** page: 4-step wizard with read-only navigation between steps.
