@@ -1,5 +1,4 @@
 """Tests for BackgroundMusicMixer and music discovery."""
-import pytest
 from pathlib import Path
 
 from src.ffmpeg.music_mixer import discover_music

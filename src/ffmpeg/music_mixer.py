@@ -7,12 +7,7 @@ Provides:
 """
 from __future__ import annotations
 
-import json
-import logging
-import subprocess
 from pathlib import Path
-
-logger = logging.getLogger(__name__)
 
 # Default music directory
 DEFAULT_MUSIC_DIR = Path("assets/music")
