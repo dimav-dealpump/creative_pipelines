@@ -22,6 +22,7 @@ class RenderBrief:
     script_text: str
     clip_paths: list[Path]
     voice_id: str = "default"
+    tts_model: str = "eleven_v3"
     caption_style: CaptionStyle = field(default_factory=CaptionStyle)
     resolution: tuple[int, int] = (1080, 1920)
     transitions: list[TransitionEffect] | None = None
@@ -210,6 +211,7 @@ class Stage1Pipeline:
                     text=brief.script_text,
                     voice_id=brief.voice_id,
                     output_path=tmp_voiceover,
+                    model_id=brief.tts_model,
                 ))
 
             # Background music mixing — combine voiceover with music track

@@ -35,6 +35,7 @@ class CreativeBrief:
     default_transition_duration: float = 0.3
     transition_overrides: list[dict] | None = None
     voice_id: str = "default"
+    tts_model: str = "eleven_v3"
     caption_style: str = "bold_white"
     background_music_path: Path | None = None
     music_volume: float = 0.2

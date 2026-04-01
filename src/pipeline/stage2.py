@@ -131,6 +131,7 @@ class Stage2Pipeline:
                 text=processed.full_script,
                 voice_id=brief.voice_id,
                 output_path=temp_dir / "voiceover.mp3",
+                model_id=brief.tts_model,
             )
 
             # Override segment durations with real voiceover durations
@@ -310,6 +311,7 @@ class Stage2Pipeline:
             script_text=processed.full_script,
             clip_paths=clip_paths,
             voice_id=brief.voice_id,
+            tts_model=brief.tts_model,
             caption_style=caption_style,
             resolution=(processed.platform_specs.width, processed.platform_specs.height),
             transitions=transitions,
