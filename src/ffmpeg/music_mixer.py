@@ -68,6 +68,17 @@ class BackgroundMusicMixer:
             raise ValueError(f"Voiceover has zero or negative duration ({vo_dur}s): {voiceover}")
         music_dur = _probe_duration(music)
 
+        if trim_start < 0:
+            raise ValueError(f"trim_start must be non-negative, got {trim_start}")
+        if trim_end is not None and trim_end <= trim_start:
+            raise ValueError(
+                f"trim_end ({trim_end}) must be greater than trim_start ({trim_start})"
+            )
+        if trim_start >= music_dur:
+            raise ValueError(
+                f"trim_start ({trim_start}s) is past end of music ({music_dur:.1f}s)"
+            )
+
         logger.info(
             "Mixing music: vo=%.1fs, music=%.1fs, volume=%.2f, duck=%s, loop=%s",
             vo_dur, music_dur, volume, duck, loop,
@@ -77,13 +88,14 @@ class BackgroundMusicMixer:
         input_args: list[str] = ["-y"]
 
         # Calculate effective trim region
-        eff_end = trim_end if trim_end is not None else music_dur
+        eff_end = min(trim_end, music_dur) if trim_end is not None else music_dur
         region_len = eff_end - trim_start
 
-        logger.info(
-            "Music trim: start=%.1fs, end=%.1fs, region=%.1fs",
-            trim_start, eff_end, region_len,
-        )
+        if trim_start > 0 or trim_end is not None:
+            logger.info(
+                "Music trim: start=%.1fs, end=%.1fs, region=%.1fs",
+                trim_start, eff_end, region_len,
+            )
 
         # Input 0: voiceover (always)
         input_args += ["-i", str(voiceover)]
