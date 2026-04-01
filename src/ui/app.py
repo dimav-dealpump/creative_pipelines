@@ -81,8 +81,16 @@ def main() -> None:
     st.sidebar.selectbox("Platform", ["meta", "tiktok", "youtube_shorts"], key="platform")
     st.sidebar.selectbox("Caption Style", runner.get_caption_presets(), key="caption_style")
 
+    from src.ui.pipeline_runner import get_voice_meta
+
     voice_names = list(runner.get_voice_options().keys())
     st.sidebar.selectbox("Voice", voice_names, key="voice_name")
+
+    _voice_meta = get_voice_meta(st.session_state.get("voice_name", voice_names[0]))
+    if _voice_meta:
+        st.sidebar.caption(_voice_meta["description"])
+        if _voice_meta.get("preview_url"):
+            st.sidebar.audio(_voice_meta["preview_url"])
 
     tts_models = list(runner.get_tts_model_options().keys())
     st.sidebar.selectbox("TTS Model", tts_models, key="tts_model_name")

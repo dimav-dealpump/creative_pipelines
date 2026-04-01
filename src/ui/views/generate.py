@@ -11,6 +11,7 @@ from src.ffmpeg.music_mixer import DEFAULT_MUSIC_DIR, probe_duration, discover_m
 from src.ffmpeg.transitions import CURATED_TRANSITIONS, TRANSITION_CATEGORIES
 from src.ui.pipeline_runner import (
     CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig, VOICE_OPTIONS, TTS_MODEL_OPTIONS,
+    get_voice_meta,
 )
 from src.ui.state import reset_to_step
 from src.voiceover.segment_mapper import map_words_to_segments
@@ -121,8 +122,8 @@ def _navigate_to(step: int) -> None:
 
 def _build_brief() -> CreativeBrief:
     """Build CreativeBrief from current session state / sidebar values."""
-    voice_name = st.session_state.get("voice_name", "Test Voice")
-    voice_id = VOICE_OPTIONS.get(voice_name, "8PPRuSWFeWFHOif8A4dJ")
+    voice_name = st.session_state.get("voice_name", next(iter(VOICE_OPTIONS), "Rachel"))
+    voice_id = VOICE_OPTIONS.get(voice_name, "21m00Tcm4TlvDq8ikWAM")
 
     tts_model_name = st.session_state.get("tts_model_name", "Eleven V3 (latest)")
     tts_model = TTS_MODEL_OPTIONS.get(tts_model_name, "eleven_v3")
