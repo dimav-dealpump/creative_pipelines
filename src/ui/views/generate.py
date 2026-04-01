@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from src.ffmpeg.music_mixer import DEFAULT_MUSIC_DIR, _probe_duration, discover_music
+from src.ffmpeg.music_mixer import DEFAULT_MUSIC_DIR, probe_duration, discover_music
 from src.ffmpeg.transitions import CURATED_TRANSITIONS, TRANSITION_CATEGORIES
 from src.ui.pipeline_runner import (
     CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig, VOICE_OPTIONS,
@@ -293,7 +293,7 @@ def _render_step1() -> None:
                 st.audio(str(preview_path))
 
                 try:
-                    track_dur = _probe_duration(preview_path)
+                    track_dur = probe_duration(preview_path)
                     mins = int(track_dur // 60)
                     secs = int(track_dur % 60)
                     st.caption(f"Track duration: {mins}:{secs:02d}")
@@ -325,8 +325,8 @@ def _render_step1() -> None:
                     # Store as separate keys for _build_brief and form persistence
                     st.session_state["music_trim_start"] = trim_start
                     st.session_state["music_trim_end"] = trim_end if trim_end < track_dur else None
-                except Exception:
-                    pass  # ffprobe not available — skip trim slider
+                except (RuntimeError, FileNotFoundError, OSError):
+                    logger.debug("Trim slider unavailable", exc_info=True)
 
         # Music controls
         st.slider(

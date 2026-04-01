@@ -25,7 +25,7 @@ def discover_music(music_dir: Path = DEFAULT_MUSIC_DIR) -> list[Path]:
     return sorted(music_dir.glob("*.mp3"))
 
 
-def _probe_duration(path: Path) -> float:
+def probe_duration(path: Path) -> float:
     """Get audio/video duration in seconds via ffprobe."""
     cmd = [
         "ffprobe", "-v", "error",
@@ -63,10 +63,10 @@ class BackgroundMusicMixer:
         """Mix background music with voiceover, return path to output file."""
         output.parent.mkdir(parents=True, exist_ok=True)
 
-        vo_dur = _probe_duration(voiceover)
+        vo_dur = probe_duration(voiceover)
         if vo_dur <= 0:
             raise ValueError(f"Voiceover has zero or negative duration ({vo_dur}s): {voiceover}")
-        music_dur = _probe_duration(music)
+        music_dur = probe_duration(music)
 
         if trim_start < 0:
             raise ValueError(f"trim_start must be non-negative, got {trim_start}")
