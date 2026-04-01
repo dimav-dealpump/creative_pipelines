@@ -619,3 +619,38 @@ class TestCreativeBriefTransitionFields:
                 default_transition="dissolve",
                 default_transition_duration=5.0,
             )
+
+
+class TestCreativeBriefTrimFields:
+    def test_negative_trim_start_raises(self):
+        with pytest.raises(ValueError, match="music_trim_start"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                creative_direction="d", music_trim_start=-1.0,
+            )
+
+    def test_trim_end_before_start_raises(self):
+        with pytest.raises(ValueError, match="music_trim_end"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                creative_direction="d",
+                music_trim_start=5.0, music_trim_end=3.0,
+            )
+
+    def test_valid_trim_range_accepted(self):
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d",
+            music_trim_start=10.0, music_trim_end=30.0,
+        )
+        assert brief.music_trim_start == 10.0
+        assert brief.music_trim_end == 30.0
+
+    def test_trim_end_none_accepted(self):
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d",
+            music_trim_start=5.0,
+        )
+        assert brief.music_trim_start == 5.0
+        assert brief.music_trim_end is None

@@ -36,6 +36,8 @@ class RenderBrief:
     music_fade_out: float = 2.0
     music_loop: bool = True
     music_duck: bool = True
+    music_trim_start: float = 0.0
+    music_trim_end: float | None = None
 
 
 @dataclass

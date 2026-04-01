@@ -42,6 +42,8 @@ class CreativeBrief:
     music_fade_out: float = 2.0
     music_loop: bool = True
     music_duck: bool = True
+    music_trim_start: float = 0.0
+    music_trim_end: float | None = None
     output_path: Path = Path("output/final.mp4")
     tags: list[str] = field(default_factory=list)
 
@@ -76,6 +78,13 @@ class CreativeBrief:
             raise ValueError(f"music_fade_in must be non-negative, got {self.music_fade_in}")
         if self.music_fade_out < 0:
             raise ValueError(f"music_fade_out must be non-negative, got {self.music_fade_out}")
+        if self.music_trim_start < 0:
+            raise ValueError(f"music_trim_start must be non-negative, got {self.music_trim_start}")
+        if self.music_trim_end is not None and self.music_trim_end <= self.music_trim_start:
+            raise ValueError(
+                f"music_trim_end must be greater than music_trim_start, "
+                f"got start={self.music_trim_start}, end={self.music_trim_end}"
+            )
 
 
 @dataclass
