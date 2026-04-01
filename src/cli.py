@@ -266,6 +266,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Music fade in/out duration in seconds (default: %(default)s).",
     )
     render_parser.add_argument(
+        "--music-trim-start", type=float, default=0.0,
+        help="Start time in seconds for music trim (default: 0.0).",
+    )
+    render_parser.add_argument(
+        "--music-trim-end", type=float, default=None,
+        help="End time in seconds for music trim (default: end of track).",
+    )
+    render_parser.add_argument(
         "--resolution",
         default="1080x1920",
         metavar="WxH",
@@ -309,6 +317,8 @@ def build_parser() -> argparse.ArgumentParser:
     gen_parser.add_argument("--music-no-duck", action="store_true", default=False, help="Disable music ducking.")
     gen_parser.add_argument("--music-no-loop", action="store_true", default=False, help="Disable music looping.")
     gen_parser.add_argument("--music-fade", type=float, default=2.0, help="Music fade in/out seconds (default: %(default)s).")
+    gen_parser.add_argument("--music-trim-start", type=float, default=0.0, help="Start time in seconds for music trim (default: 0.0).")
+    gen_parser.add_argument("--music-trim-end", type=float, default=None, help="End time in seconds for music trim (default: end of track).")
 
     # -- assets subcommand ---------------------------------------------------
     assets_parser = subparsers.add_parser("assets", help="Asset library management.")
@@ -497,6 +507,8 @@ def cmd_render(args: argparse.Namespace) -> None:
         music_fade_out=args.music_fade,
         music_loop=not args.music_no_loop,
         music_duck=not args.music_no_duck,
+        music_trim_start=args.music_trim_start,
+        music_trim_end=args.music_trim_end,
     )
 
     try:
@@ -641,6 +653,8 @@ def cmd_generate(args: argparse.Namespace) -> None:
         music_fade_out=args.music_fade,
         music_loop=not args.music_no_loop,
         music_duck=not args.music_no_duck,
+        music_trim_start=args.music_trim_start,
+        music_trim_end=args.music_trim_end,
     )
 
     try:
