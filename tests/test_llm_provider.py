@@ -194,6 +194,30 @@ class TestGeminiProvider:
             provider.call("sys", "user")
 
     @patch("src.pipeline.llm_provider.genai")
+    def test_call_503_raises_overloaded_error(self, mock_genai):
+        from src.pipeline.llm_provider import LLMOverloadedError
+
+        mock_client = MagicMock()
+        mock_genai.Client.return_value = mock_client
+        mock_client.models.generate_content.side_effect = Exception("503 Service Unavailable")
+
+        provider = GeminiProvider(api_key="test-key")
+        with pytest.raises(LLMOverloadedError, match="overloaded"):
+            provider.call("sys", "user")
+
+    @patch("src.pipeline.llm_provider.genai")
+    def test_call_429_raises_overloaded_error(self, mock_genai):
+        from src.pipeline.llm_provider import LLMOverloadedError
+
+        mock_client = MagicMock()
+        mock_genai.Client.return_value = mock_client
+        mock_client.models.generate_content.side_effect = Exception("429 Resource exhausted")
+
+        provider = GeminiProvider(api_key="test-key")
+        with pytest.raises(LLMOverloadedError, match="overloaded"):
+            provider.call("sys", "user")
+
+    @patch("src.pipeline.llm_provider.genai")
     def test_call_invalid_json_raises(self, mock_genai):
         mock_client = MagicMock()
         mock_genai.Client.return_value = mock_client

@@ -9,6 +9,12 @@ from src.config import settings
 
 logger = logging.getLogger(__name__)
 
+_RETRYABLE_STATUS_CODES = ("429", "503")
+
+
+class LLMOverloadedError(RuntimeError):
+    """Raised when the LLM API returns a retryable overload/rate-limit error (429, 503)."""
+
 
 class LLMProvider(Protocol):
     """Contract for LLM providers used by BriefProcessor."""
@@ -128,6 +134,9 @@ class GeminiProvider:
         except (TypeError, AttributeError):
             raise  # Don't mask programming errors
         except Exception as e:
+            err_str = str(e)
+            if any(code in err_str for code in _RETRYABLE_STATUS_CODES):
+                raise LLMOverloadedError(f"Gemini API overloaded: {e}") from e
             raise RuntimeError(f"Gemini API error: {e}") from e
 
         if not response.candidates:

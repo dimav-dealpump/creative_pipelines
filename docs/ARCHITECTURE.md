@@ -253,7 +253,7 @@ graph TD
   - `OpenAIProvider` — OpenAI via `openai` SDK. Default model: `gpt-4o-mini`. Uses `response_format: {"type": "json_object"}`. Pricing: $0.15/$0.60 per 1M tokens. Validates empty choices, None content (refusal), and empty API key.
   - `create_llm_provider(provider, model)` — Factory. Reads `settings.llm_provider` (default `"gemini"`) and `settings.llm_model` (empty → provider default). Returns the appropriate provider instance.
 - **Lazy imports:** Both providers defer SDK imports (`openai`, `google.genai`) to first use. Gemini uses a module-level `genai = None` + `_ensure_genai()` pattern for testability.
-- **Error handling:** SDK errors → `RuntimeError`. JSON parse errors → `ValueError` with raw content. Programming errors (`TypeError`, `AttributeError`) are re-raised in GeminiProvider to avoid masking bugs.
+- **Error handling:** Retryable HTTP errors (429 rate-limit, 503 overload) → `LLMOverloadedError(RuntimeError)`. Other SDK errors → `RuntimeError`. JSON parse errors → `ValueError` with raw content. Programming errors (`TypeError`, `AttributeError`) are re-raised in GeminiProvider to avoid masking bugs. The UI catches `LLMOverloadedError` in Step 1 brief processing and retries up to 3 times with a 5-second countdown between attempts.
 - **Dependencies:** openai (lazy), google-genai (lazy).
 
 ### pipeline/brief_processor
@@ -321,7 +321,7 @@ graph TD
 - **Authentication:** Google OAuth SSO via Streamlit's built-in `st.login("google")`. Access is restricted to `@dealpump.co` domain — non-domain users are logged out immediately. Requires `authlib` and Streamlit secrets (`.streamlit/secrets.toml`) with Google OAuth client credentials.
 - **Architecture:** The UI does NOT import `Stage2Pipeline`. Instead, `PipelineRunner` orchestrates the same building blocks (BriefProcessor, AssetSelector, Stage1Pipeline, AssetIngestor) with human checkpoints between each step. Session state holds intermediate results.
 - **Files:**
-  - `app.py` — Streamlit entry point: Google SSO gate (`_require_auth`), page config, sidebar settings (platform, caption style, voice, duration, style consistency, anchor mode, tags), page routing via radio selector. Default transition moved to Step 1 form; per-transition overrides in Step 3 (see [ADR-004](adr/004-per-transition-selection.md)).
+  - `app.py` — Streamlit entry point: Google SSO gate (`_require_auth`), page config, sidebar settings (platform, caption style, voice with description caption and audio preview, TTS model, duration, style consistency, anchor mode, tags), page routing via radio selector. Default transition moved to Step 1 form; per-transition overrides in Step 3 (see [ADR-004](adr/004-per-transition-selection.md)).
   - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `generate_voiceover`, `select_assets`, `prepare_and_render`) and asset library operations (`search_assets`, `list_assets`, `ingest_file`, etc.). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`).
   - `state.py` — Session state helpers: `init_state()` (set defaults), `reset_to_step()` (clear downstream state for "Start New").
   - `views/generate.py` — **Generate Ad** page: 4-step wizard with read-only navigation between steps.
@@ -338,7 +338,7 @@ graph TD
     - Upload section: single video, directory path, or multi-file pre-cut clips. Temp files cleaned up after ingest.
     - Storage stats: originals/scenes/total size in GB.
 - **Key constants:**
-  - `VOICE_OPTIONS` — voice name-to-ID mapping loaded from `src/ui/static/voices.json` at import time.
+  - `VOICE_OPTIONS` — voice name-to-ID mapping loaded from `src/ui/static/voices.json` at import time. `get_voice_meta(name)` returns description and preview URL for the selected voice.
 - **DB methods added:** `AssetDatabase.list_assets(page, page_size)` and `AssetDatabase.list_source_videos()` for paginated UI listing.
 
 ## Data Flow
@@ -604,7 +604,7 @@ make lint          # or: poetry run ruff check src tests
   - Pipeline exports: importable from src.pipeline.
 - `src/pipeline/llm_provider.py` — covered by `tests/test_llm_provider.py`:
   - OpenAIProvider: default/custom model, lazy client init, call returns JSON+cost, correct message format, empty choices error, API error wrapping, invalid JSON error, None content error, no usage → zero cost, empty API key validation.
-  - GeminiProvider: default/custom model, lazy client init, call returns JSON+cost, correct config (system_instruction, response_mime_type), API error wrapping, invalid JSON error, no candidates (content filtered) error, None token counts handling, no usage_metadata → zero cost, empty API key validation.
+  - GeminiProvider: default/custom model, lazy client init, call returns JSON+cost, correct config (system_instruction, response_mime_type), API error wrapping, 503/429 → LLMOverloadedError, invalid JSON error, no candidates (content filtered) error, None token counts handling, no usage_metadata → zero cost, empty API key validation.
   - Factory: gemini default, openai provider, explicit provider override, model override, settings model used, unknown provider error.
 - `src/pipeline/brief_processor.py` — covered by `tests/test_brief_processor.py`:
   - Unit: CreativeBrief validation (duration_target, style_consistency range, platform, anchor_mode). PlatformSpecs presets and unknown platform. StyleConfig propagation from brief defaults and custom values. ProcessedBrief estimated_duration as computed property. Tags field (default empty, set values, process passthrough to StyleConfig).

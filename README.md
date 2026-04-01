@@ -20,20 +20,36 @@ cp .env.example .env
 
 ## Usage
 
-TODO: describe how to run the pipeline
+```bash
+# Web UI
+make ui          # Streamlit on localhost:8501
+
+# CLI
+python -m src.cli generate --help
+python -m src.cli render --help
+python -m src.cli ingest --help
+```
+
+### Voice Setup
+
+```bash
+# Fetch ElevenLabs premade voices (one-time)
+python scripts/fetch_voices.py
+```
 
 ## Architecture
 
-TODO: describe the module structure and data flow
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full module map and data flow.
 
 ## Modules
 
-- `src/ffmpeg/` — TODO: ffmpeg wrapper utilities
-- `src/voiceover/` — TODO: ElevenLabs voiceover generation
-- `src/captions/` — TODO: caption/subtitle generation
-- `src/assets/` — TODO: asset management
-- `src/pipeline/` — TODO: pipeline orchestration
-- `src/ui/` — TODO: user interface
+- `src/config.py` — Centralized settings (Pydantic, loaded from `.env`)
+- `src/ffmpeg/` — Video composition, transitions, audio mixing (via ffmpeg subprocess)
+- `src/voiceover/` — ElevenLabs TTS with word-level timestamps and segment mapping
+- `src/captions/` — ASS subtitle generation with karaoke-style word highlighting
+- `src/assets/` — Asset ingestion, scene detection, embedding-based search (pgvector)
+- `src/pipeline/` — LLM brief processing, asset selection, render orchestration
+- `src/ui/` — Streamlit web UI with 4-step wizard and human-in-the-loop review
 
 ## Development
 

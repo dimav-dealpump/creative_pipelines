@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import logging
 import random
+import time
 from pathlib import Path
 
 import streamlit as st
 
 from src.ffmpeg.music_mixer import DEFAULT_MUSIC_DIR, probe_duration, discover_music
+from src.pipeline.llm_provider import LLMOverloadedError
 from src.ffmpeg.transitions import CURATED_TRANSITIONS, TRANSITION_CATEGORIES
 from src.ui.pipeline_runner import (
     CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig, VOICE_OPTIONS, TTS_MODEL_OPTIONS,
@@ -369,8 +371,26 @@ def _render_step1() -> None:
             # Clean up old render before starting fresh
             _cleanup_render()
             brief = _build_brief()
-            with st.spinner("Processing brief..."):
-                processed = runner.process_brief(brief)
+
+            max_retries = 3
+            retry_delay = 5  # seconds
+            for attempt in range(1, max_retries + 1):
+                try:
+                    with st.spinner("Processing brief..."):
+                        processed = runner.process_brief(brief)
+                    break
+                except LLMOverloadedError:
+                    if attempt == max_retries:
+                        raise
+                    msg = st.empty()
+                    for sec in range(retry_delay, 0, -1):
+                        msg.warning(
+                            f"Gemini API overloaded. "
+                            f"Retrying in {sec}s… (attempt {attempt}/{max_retries})"
+                        )
+                        time.sleep(1)
+                    msg.empty()
+
             st.session_state["creative_brief"] = brief
             st.session_state["processed_brief"] = processed
             # Clear ALL downstream — new brief invalidates everything
