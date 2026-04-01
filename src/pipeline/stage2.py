@@ -322,6 +322,8 @@ class Stage2Pipeline:
             music_fade_out=brief.music_fade_out,
             music_loop=brief.music_loop,
             music_duck=brief.music_duck,
+            music_trim_start=brief.music_trim_start,
+            music_trim_end=brief.music_trim_end,
         )
 
     def _build_result(
