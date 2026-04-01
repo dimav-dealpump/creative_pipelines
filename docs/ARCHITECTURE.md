@@ -338,7 +338,7 @@ graph TD
     - Upload section: single video, directory path, or multi-file pre-cut clips. Temp files cleaned up after ingest.
     - Storage stats: originals/scenes/total size in GB.
 - **Key constants:**
-  - `VOICE_OPTIONS = {"Test Voice": "8PPRuSWFeWFHOif8A4dJ"}` — hardcoded voice dropdown (extensible).
+  - `VOICE_OPTIONS` — voice name-to-ID mapping loaded from `src/ui/static/voices.json` at import time.
 - **DB methods added:** `AssetDatabase.list_assets(page, page_size)` and `AssetDatabase.list_source_videos()` for paginated UI listing.
 
 ## Data Flow

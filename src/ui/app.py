@@ -13,7 +13,7 @@ if _PROJECT_ROOT not in sys.path:
 
 import streamlit as st  # noqa: E402
 
-from src.ui.pipeline_runner import PipelineRunner  # noqa: E402
+from src.ui.pipeline_runner import PipelineRunner, get_voice_meta  # noqa: E402
 from src.ui.state import init_state  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
@@ -80,8 +80,6 @@ def main() -> None:
 
     st.sidebar.selectbox("Platform", ["meta", "tiktok", "youtube_shorts"], key="platform")
     st.sidebar.selectbox("Caption Style", runner.get_caption_presets(), key="caption_style")
-
-    from src.ui.pipeline_runner import get_voice_meta
 
     voice_names = list(runner.get_voice_options().keys())
     st.sidebar.selectbox("Voice", voice_names, key="voice_name")

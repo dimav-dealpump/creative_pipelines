@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
     elevenlabs_api_key: str = ""
-    elevenlabs_voice_id: str = "21m00Tcm4TlvDq8ikWAM"  # Rachel
+    elevenlabs_voice_id: str = "pNInz6obpgDQGcFmaJgB"  # Adam
     elevenlabs_model: str = "eleven_v3"
 
     @field_validator("elevenlabs_model")

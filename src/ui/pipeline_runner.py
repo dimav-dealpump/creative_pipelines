@@ -72,7 +72,8 @@ VOICE_OPTIONS: dict[str, str] = {v["name"]: v["voice_id"] for v in _VOICES}
 
 def get_voice_meta(name: str) -> dict | None:
     """Look up full metadata for a voice by display name."""
-    return next((v for v in _VOICES if v["name"] == name), None)
+    match = next((v for v in _VOICES if v["name"] == name), None)
+    return dict(match) if match else None
 
 TTS_MODEL_OPTIONS: dict[str, str] = {
     "Eleven V3 (latest)": "eleven_v3",
