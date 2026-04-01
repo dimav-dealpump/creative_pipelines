@@ -6,6 +6,7 @@ logic for the UI render flow.
 """
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import subprocess
@@ -43,6 +44,7 @@ __all__ = [
     "PipelineRunner",
     "VOICE_OPTIONS",
     "TTS_MODEL_OPTIONS",
+    "get_voice_meta",
     "CreativeBrief",
     "ScriptSegment",
     "StyleConfig",
@@ -52,9 +54,25 @@ __all__ = [
     "GeneratedVideoRecord",
 ]
 
-VOICE_OPTIONS: dict[str, str] = {
-    "Test Voice": "8PPRuSWFeWFHOif8A4dJ",
-}
+def _load_voices() -> list[dict]:
+    """Load voice metadata from the static JSON cache."""
+    path = Path(__file__).parent / "static" / "voices.json"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Voice cache not found at {path}. "
+            "Run: python scripts/fetch_voices.py"
+        )
+    with open(path) as f:
+        return json.load(f)
+
+
+_VOICES: list[dict] = _load_voices()
+VOICE_OPTIONS: dict[str, str] = {v["name"]: v["voice_id"] for v in _VOICES}
+
+
+def get_voice_meta(name: str) -> dict | None:
+    """Look up full metadata for a voice by display name."""
+    return next((v for v in _VOICES if v["name"] == name), None)
 
 TTS_MODEL_OPTIONS: dict[str, str] = {
     "Eleven V3 (latest)": "eleven_v3",

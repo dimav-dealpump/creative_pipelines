@@ -69,18 +69,37 @@ class TestOptionAccessors:
         assert "dissolve" in types
         assert "fade" in types
 
-    def test_get_voice_options(self):
+    def test_get_voice_options_loads_from_json(self):
         runner, _ = _make_runner()
         voices = runner.get_voice_options()
-        assert "Test Voice" in voices
-        assert voices["Test Voice"] == "8PPRuSWFeWFHOif8A4dJ"
+        # Should have many voices, not just 1
+        assert len(voices) > 1
+        # Each value is a voice_id string
+        for name, vid in voices.items():
+            assert isinstance(name, str) and name
+            assert isinstance(vid, str) and vid
 
     def test_voice_options_returns_copy(self):
         runner, _ = _make_runner()
         v1 = runner.get_voice_options()
-        v1["New Voice"] = "xxx"
+        v1["Fake"] = "xxx"
         v2 = runner.get_voice_options()
-        assert "New Voice" not in v2
+        assert "Fake" not in v2
+
+    def test_get_voice_meta_returns_metadata(self):
+        runner, _ = _make_runner()
+        from src.ui.pipeline_runner import get_voice_meta
+        voices = runner.get_voice_options()
+        first_name = next(iter(voices))
+        meta = get_voice_meta(first_name)
+        assert meta is not None
+        assert "voice_id" in meta
+        assert "description" in meta
+        assert "preview_url" in meta
+
+    def test_get_voice_meta_unknown_returns_none(self):
+        from src.ui.pipeline_runner import get_voice_meta
+        assert get_voice_meta("Nonexistent Voice 999") is None
 
     def test_asset_count_delegates(self):
         runner, mocks = _make_runner()
