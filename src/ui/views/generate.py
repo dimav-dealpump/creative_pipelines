@@ -7,7 +7,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from src.ffmpeg.music_mixer import DEFAULT_MUSIC_DIR, discover_music
+from src.ffmpeg.music_mixer import DEFAULT_MUSIC_DIR, _probe_duration, discover_music
 from src.ffmpeg.transitions import CURATED_TRANSITIONS, TRANSITION_CATEGORIES
 from src.ui.pipeline_runner import (
     CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig, VOICE_OPTIONS,
@@ -65,6 +65,8 @@ def _save_step1_form() -> None:
         "music_duck": st.session_state.get("music_duck", True),
         "music_loop": st.session_state.get("music_loop", True),
         "music_fade": st.session_state.get("music_fade", 2.0),
+        "music_trim_start": st.session_state.get("music_trim_start", 0.0),
+        "music_trim_end": st.session_state.get("music_trim_end", None),
     }
 
 
@@ -160,6 +162,8 @@ def _build_brief() -> CreativeBrief:
     kwargs["music_fade_out"] = st.session_state.get("music_fade", 2.0)
     kwargs["music_loop"] = st.session_state.get("music_loop", True)
     kwargs["music_duck"] = st.session_state.get("music_duck", True)
+    kwargs["music_trim_start"] = st.session_state.get("music_trim_start", 0.0)
+    kwargs["music_trim_end"] = st.session_state.get("music_trim_end", None)
 
     kwargs.update(
         voice_id=voice_id,
@@ -269,12 +273,60 @@ def _render_step1() -> None:
     st.selectbox("Track", music_options, index=music_idx, key="music_track")
 
     current_music = st.session_state.get("music_track", "None")
+
+    # Reset trim if track changed
+    prev_track = st.session_state.get("_prev_music_track")
+    if prev_track != current_music:
+        st.session_state["music_trim_start"] = 0.0
+        st.session_state["music_trim_end"] = None
+        form = st.session_state.get("_form")
+        if form:
+            form["music_trim_start"] = 0.0
+            form["music_trim_end"] = None
+        st.session_state["_prev_music_track"] = current_music
+
     if current_music not in ("None", None):
         # Show audio preview for specific tracks (not "Random")
         if current_music != "Random":
             preview_path = DEFAULT_MUSIC_DIR / f"{current_music}.mp3"
             if preview_path.exists():
                 st.audio(str(preview_path))
+
+                try:
+                    track_dur = _probe_duration(preview_path)
+                    mins = int(track_dur // 60)
+                    secs = int(track_dur % 60)
+                    st.caption(f"Track duration: {mins}:{secs:02d}")
+
+                    saved_start = float(_form_val("music_trim_start", 0.0))
+                    saved_end_raw = _form_val("music_trim_end", None)
+                    saved_end = float(saved_end_raw) if saved_end_raw is not None else track_dur
+
+                    # Clamp saved values to track duration
+                    saved_start = min(saved_start, track_dur)
+                    saved_end = min(saved_end, track_dur)
+                    if saved_end <= saved_start:
+                        saved_end = track_dur
+
+                    trim_start, trim_end = st.slider(
+                        "Use portion (seconds)",
+                        min_value=0.0,
+                        max_value=track_dur,
+                        value=(saved_start, saved_end),
+                        step=1.0,
+                        key="music_trim_range",
+                    )
+
+                    # Display formatted times
+                    def _fmt(s: float) -> str:
+                        return f"{int(s)//60}:{int(s)%60:02d}"
+                    st.caption(f"Selected: {_fmt(trim_start)} — {_fmt(trim_end)}")
+
+                    # Store as separate keys for _build_brief and form persistence
+                    st.session_state["music_trim_start"] = trim_start
+                    st.session_state["music_trim_end"] = trim_end if trim_end < track_dur else None
+                except Exception:
+                    pass  # ffprobe not available — skip trim slider
 
         # Music controls
         st.slider(
