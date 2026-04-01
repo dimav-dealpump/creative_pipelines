@@ -7,6 +7,7 @@ from pathlib import Path
 from src.captions.ass_generator import CaptionGenerator, CaptionStyle
 from src.ffmpeg.composer import VideoComposer
 from src.ffmpeg.transitions import TransitionEffect, TransitionType
+from src.config import settings
 from src.voiceover.elevenlabs_tts import VoiceoverGenerator
 
 logging.basicConfig(level=logging.INFO, format="%(name)s | %(message)s")
@@ -107,7 +108,7 @@ def main() -> None:
 
     vo_result = tts.generate(
         text=SCRIPT_TEXT,
-        voice_id="8PPRuSWFeWFHOif8A4dJ",
+        voice_id=settings.elevenlabs_voice_id,
         output_path=OUTPUT_DIR / "voiceover.mp3",
     )
     print(f"Voiceover: {vo_result.audio_path} ({vo_result.duration_seconds:.2f}s)")
