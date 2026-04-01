@@ -123,8 +123,8 @@ def _navigate_to(step: int) -> None:
 
 def _build_brief() -> CreativeBrief:
     """Build CreativeBrief from current session state / sidebar values."""
-    voice_name = st.session_state.get("voice_name", next(iter(VOICE_OPTIONS), "Adam - Dominant, Firm"))
-    voice_id = VOICE_OPTIONS.get(voice_name, next(iter(VOICE_OPTIONS.values()), "pNInz6obpgDQGcFmaJgB"))
+    voice_name = st.session_state.get("voice_name", next(iter(VOICE_OPTIONS), "Sarah - Mature, Reassuring, Confident"))
+    voice_id = VOICE_OPTIONS.get(voice_name, next(iter(VOICE_OPTIONS.values()), "EXAVITQu4vr4xnSDxMaL"))
 
     tts_model_name = st.session_state.get("tts_model_name", "Eleven V3 (latest)")
     tts_model = TTS_MODEL_OPTIONS.get(tts_model_name, "eleven_v3")

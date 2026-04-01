@@ -166,7 +166,7 @@ def test_default_voice_id(tmp_path):
 
     call_args = mock_client.text_to_speech.convert_with_timestamps.call_args
     # "default" should resolve to settings.elevenlabs_voice_id
-    assert call_args.args[0] == "pNInz6obpgDQGcFmaJgB"
+    assert call_args.args[0] == "EXAVITQu4vr4xnSDxMaL"
 
 
 def test_voice_settings_passthrough(tmp_path):
