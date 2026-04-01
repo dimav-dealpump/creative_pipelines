@@ -138,6 +138,8 @@ class VoiceoverGenerator:
             raise ValueError("Text must not be empty")
 
         effective_model = model_id or self._model_id
+        if effective_model not in MODEL_CHAR_LIMITS:
+            logger.warning("Unknown ElevenLabs model '%s'; assuming 10000 char limit", effective_model)
         char_limit = MODEL_CHAR_LIMITS.get(effective_model, 10000)
         if len(text) > char_limit:
             raise ValueError(

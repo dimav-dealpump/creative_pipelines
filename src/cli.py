@@ -200,8 +200,8 @@ def build_parser() -> argparse.ArgumentParser:
     render_parser.add_argument(
         "--tts-model",
         default="eleven_v3",
-        metavar="MODEL",
-        help="ElevenLabs TTS model (default: %(default)s). Options: eleven_v3, eleven_multilingual_v2.",
+        choices=["eleven_v3", "eleven_multilingual_v2"],
+        help="ElevenLabs TTS model (default: %(default)s).",
     )
     render_parser.add_argument(
         "--style",
@@ -319,7 +319,8 @@ def build_parser() -> argparse.ArgumentParser:
     gen_parser.add_argument(
         "--tts-model",
         default="eleven_v3",
-        help="ElevenLabs TTS model (default: %(default)s). Options: eleven_v3, eleven_multilingual_v2.",
+        choices=["eleven_v3", "eleven_multilingual_v2"],
+        help="ElevenLabs TTS model (default: %(default)s).",
     )
     gen_parser.add_argument("--output", default="output/generated_ad.mp4", help="Output path (default: %(default)s).")
     gen_parser.add_argument("--tags", default=None, help="Comma-separated tags to filter assets (e.g. fashion,beauty).")

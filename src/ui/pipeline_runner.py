@@ -112,6 +112,7 @@ class PipelineRunner:
         full_script: str,
         voice_id: str,
         output_dir: Path,
+        model_id: str | None = None,
     ) -> VoiceoverResult:
         """Generate voiceover audio for the full script.
 
@@ -122,6 +123,7 @@ class PipelineRunner:
             text=full_script,
             voice_id=voice_id,
             output_path=output_path,
+            model_id=model_id,
         )
 
     def prepare_and_render(
@@ -167,6 +169,7 @@ class PipelineRunner:
                 script_text=processed.full_script,
                 clip_paths=clip_paths,
                 voice_id=brief.voice_id,
+                tts_model=brief.tts_model,
                 caption_style=caption_style,
                 resolution=(processed.platform_specs.width, processed.platform_specs.height),
                 transitions=transitions_list,
@@ -204,6 +207,7 @@ class PipelineRunner:
         settings_snapshot = {
             "caption_style": brief.caption_style,
             "voice_id": brief.voice_id,
+            "tts_model": brief.tts_model,
             "duration_target": brief.duration_target,
             "style_consistency": brief.style_consistency,
             "anchor_mode": brief.style_anchor_mode,

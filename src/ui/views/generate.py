@@ -513,6 +513,7 @@ def _render_step2() -> None:
                         full_script=" ".join(e["text"] for e in edited),
                         voice_id=brief.voice_id,
                         output_dir=Path("output"),
+                        model_id=brief.tts_model,
                     )
 
                 # Override segment durations with real voiceover durations

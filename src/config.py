@@ -1,4 +1,12 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+KNOWN_ELEVENLABS_MODELS = frozenset({
+    "eleven_v3",
+    "eleven_multilingual_v2",
+    "eleven_turbo_v2",
+    "eleven_monolingual_v1",
+})
 
 
 class Settings(BaseSettings):
@@ -7,6 +15,16 @@ class Settings(BaseSettings):
     elevenlabs_api_key: str = ""
     elevenlabs_voice_id: str = "21m00Tcm4TlvDq8ikWAM"  # Rachel
     elevenlabs_model: str = "eleven_v3"
+
+    @field_validator("elevenlabs_model")
+    @classmethod
+    def _validate_elevenlabs_model(cls, v: str) -> str:
+        if v not in KNOWN_ELEVENLABS_MODELS:
+            raise ValueError(
+                f"Unknown elevenlabs_model '{v}'. "
+                f"Known models: {', '.join(sorted(KNOWN_ELEVENLABS_MODELS))}"
+            )
+        return v
     openai_api_key: str = ""
     gemini_api_key: str = ""
     llm_provider: str = "gemini"  # "gemini" or "openai"
