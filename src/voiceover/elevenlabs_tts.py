@@ -95,6 +95,14 @@ def _get_duration(audio_path: Path) -> float:
     return float(info["format"]["duration"])
 
 
+MODEL_CHAR_LIMITS: dict[str, int] = {
+    "eleven_v3": 5000,
+    "eleven_multilingual_v2": 10000,
+    "eleven_turbo_v2": 10000,
+    "eleven_monolingual_v1": 10000,
+}
+
+
 class VoiceoverGenerator:
     COST_PER_CHAR = 0.0003
 
@@ -102,6 +110,7 @@ class VoiceoverGenerator:
         self,
         client: ElevenLabs | None = None,
         voice_settings: VoiceSettings | None = None,
+        model_id: str | None = None,
     ):
         if client is None:
             from elevenlabs import ElevenLabs
@@ -109,6 +118,10 @@ class VoiceoverGenerator:
             client = ElevenLabs(api_key=settings.elevenlabs_api_key)
         self._client = client
         self._voice_settings = voice_settings
+        if model_id is None:
+            from src.config import settings
+            model_id = settings.elevenlabs_model
+        self._model_id = model_id
 
     def estimate_cost(self, text: str) -> float:
         return len(text) * self.COST_PER_CHAR
@@ -119,9 +132,17 @@ class VoiceoverGenerator:
         voice_id: str = "default",
         output_path: Path = Path("output/voiceover.mp3"),
         voice_settings: VoiceSettings | None = None,
+        model_id: str | None = None,
     ) -> VoiceoverResult:
         if not text.strip():
             raise ValueError("Text must not be empty")
+
+        effective_model = model_id or self._model_id
+        char_limit = MODEL_CHAR_LIMITS.get(effective_model, 10000)
+        if len(text) > char_limit:
+            raise ValueError(
+                f"Text length ({len(text)}) exceeds {effective_model} limit of {char_limit} characters"
+            )
 
         if voice_id == "default":
             from src.config import settings
@@ -129,11 +150,11 @@ class VoiceoverGenerator:
 
         effective_settings = voice_settings or self._voice_settings
 
-        logger.info("Generating voiceover: %d chars, voice=%s", len(text), voice_id)
+        logger.info("Generating voiceover: %d chars, voice=%s, model=%s", len(text), voice_id, effective_model)
         response = self._client.text_to_speech.convert_with_timestamps(
             voice_id,
             text=text,
-            model_id="eleven_multilingual_v2",
+            model_id=effective_model,
             output_format="mp3_44100_128",
             voice_settings=effective_settings,
         )

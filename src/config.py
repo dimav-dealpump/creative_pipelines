@@ -6,6 +6,7 @@ class Settings(BaseSettings):
 
     elevenlabs_api_key: str = ""
     elevenlabs_voice_id: str = "21m00Tcm4TlvDq8ikWAM"  # Rachel
+    elevenlabs_model: str = "eleven_v3"
     openai_api_key: str = ""
     gemini_api_key: str = ""
     llm_provider: str = "gemini"  # "gemini" or "openai"

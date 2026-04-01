@@ -124,7 +124,7 @@ def test_generate_with_timestamps(tmp_path):
     mock_client.text_to_speech.convert_with_timestamps.assert_called_once()
     call_kwargs = mock_client.text_to_speech.convert_with_timestamps.call_args
     assert call_kwargs.kwargs["text"] == "Hi yo"
-    assert call_kwargs.kwargs["model_id"] == "eleven_multilingual_v2"
+    assert call_kwargs.kwargs["model_id"] == "eleven_v3"
 
 
 def test_generate_fallback_timestamps(tmp_path):
@@ -202,3 +202,82 @@ def test_voice_settings_per_call_override(tmp_path):
 
     call_kwargs = mock_client.text_to_speech.convert_with_timestamps.call_args.kwargs
     assert call_kwargs["voice_settings"] is call_settings
+
+
+# --- model_id tests ---
+
+
+def test_model_id_default_is_v3(tmp_path):
+    """Default model should be eleven_v3 (from config)."""
+    mock_client = MagicMock()
+    mock_client.text_to_speech.convert_with_timestamps.return_value = (
+        _make_mock_response(with_alignment=False)
+    )
+
+    gen = VoiceoverGenerator(client=mock_client)
+    output = tmp_path / "voice.mp3"
+
+    with patch("src.voiceover.elevenlabs_tts._get_duration", return_value=1.0):
+        gen.generate(text="test", voice_id="v", output_path=output)
+
+    call_kwargs = mock_client.text_to_speech.convert_with_timestamps.call_args.kwargs
+    assert call_kwargs["model_id"] == "eleven_v3"
+
+
+def test_model_id_instance_override(tmp_path):
+    """model_id passed to __init__ should override config default."""
+    mock_client = MagicMock()
+    mock_client.text_to_speech.convert_with_timestamps.return_value = (
+        _make_mock_response(with_alignment=False)
+    )
+
+    gen = VoiceoverGenerator(client=mock_client, model_id="eleven_multilingual_v2")
+    output = tmp_path / "voice.mp3"
+
+    with patch("src.voiceover.elevenlabs_tts._get_duration", return_value=1.0):
+        gen.generate(text="test", voice_id="v", output_path=output)
+
+    call_kwargs = mock_client.text_to_speech.convert_with_timestamps.call_args.kwargs
+    assert call_kwargs["model_id"] == "eleven_multilingual_v2"
+
+
+def test_model_id_per_call_override(tmp_path):
+    """model_id passed to generate() should override instance model."""
+    mock_client = MagicMock()
+    mock_client.text_to_speech.convert_with_timestamps.return_value = (
+        _make_mock_response(with_alignment=False)
+    )
+
+    gen = VoiceoverGenerator(client=mock_client, model_id="eleven_v3")
+    output = tmp_path / "voice.mp3"
+
+    with patch("src.voiceover.elevenlabs_tts._get_duration", return_value=1.0):
+        gen.generate(text="test", voice_id="v", output_path=output, model_id="eleven_multilingual_v2")
+
+    call_kwargs = mock_client.text_to_speech.convert_with_timestamps.call_args.kwargs
+    assert call_kwargs["model_id"] == "eleven_multilingual_v2"
+
+
+def test_v3_char_limit_exceeded():
+    """eleven_v3 should reject text over 5000 chars."""
+    gen = VoiceoverGenerator(client=MagicMock(), model_id="eleven_v3")
+    long_text = "a " * 2501  # 5002 chars
+    with pytest.raises(ValueError, match="5000"):
+        gen.generate(text=long_text, voice_id="v", output_path=Path("out.mp3"))
+
+
+def test_v2_allows_longer_text(tmp_path):
+    """eleven_multilingual_v2 should allow up to 10000 chars."""
+    mock_client = MagicMock()
+    mock_client.text_to_speech.convert_with_timestamps.return_value = (
+        _make_mock_response(with_alignment=False)
+    )
+
+    gen = VoiceoverGenerator(client=mock_client, model_id="eleven_multilingual_v2")
+    text = "a " * 3000  # 6000 chars — over v3 limit but under v2 limit
+    output = tmp_path / "voice.mp3"
+
+    with patch("src.voiceover.elevenlabs_tts._get_duration", return_value=1.0):
+        gen.generate(text=text, voice_id="v", output_path=output)
+
+    mock_client.text_to_speech.convert_with_timestamps.assert_called_once()
