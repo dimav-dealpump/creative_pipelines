@@ -57,6 +57,8 @@ class BackgroundMusicMixer:
         loop: bool = True,
         fade_in: float = 2.0,
         fade_out: float = 2.0,
+        trim_start: float = 0.0,
+        trim_end: float | None = None,
     ) -> Path:
         """Mix background music with voiceover, return path to output file."""
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -74,14 +76,29 @@ class BackgroundMusicMixer:
         # Build input args
         input_args: list[str] = ["-y"]
 
+        # Calculate effective trim region
+        eff_end = trim_end if trim_end is not None else music_dur
+        region_len = eff_end - trim_start
+
+        logger.info(
+            "Music trim: start=%.1fs, end=%.1fs, region=%.1fs",
+            trim_start, eff_end, region_len,
+        )
+
         # Input 0: voiceover (always)
         input_args += ["-i", str(voiceover)]
 
-        # Input 1: music (with optional looping)
-        if loop and music_dur < vo_dur:
-            input_args += ["-stream_loop", "-1", "-i", str(music)]
-        else:
-            input_args += ["-i", str(music)]
+        # Input 1: music — use -ss/-t to extract the selected region,
+        # then optionally -stream_loop to loop that region
+        music_input_args: list[str] = []
+        if trim_start > 0:
+            music_input_args += ["-ss", f"{trim_start:.3f}"]
+        if trim_end is not None:
+            music_input_args += ["-t", f"{region_len:.3f}"]
+        if loop and region_len < vo_dur:
+            music_input_args += ["-stream_loop", "-1"]
+        music_input_args += ["-i", str(music)]
+        input_args += music_input_args
 
         # Build filter chain for music track [1:a]
         music_filters: list[str] = []

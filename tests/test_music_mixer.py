@@ -140,3 +140,51 @@ class TestBackgroundMusicMixer:
         dur = _probe_duration(output)
         assert dur >= 5.5
         assert dur <= 7.0
+
+    def test_trim_start_offsets_music(self, tmp_path: Path) -> None:
+        """Music with trim_start=2.0 should start from 2s into the track."""
+        vo = _make_mp3(tmp_path / "voiceover.mp3", duration=3.0, freq=440)
+        music = _make_mp3(tmp_path / "music.mp3", duration=10.0, freq=220)
+        output = tmp_path / "mixed.mp3"
+
+        mixer = BackgroundMusicMixer()
+        mixer.mix_music_with_voiceover(
+            vo, music, output, loop=False, trim_start=2.0,
+        )
+
+        assert output.exists()
+        dur = _probe_duration(output)
+        assert dur >= 2.5
+        assert dur <= 4.0
+
+    def test_trim_start_and_end(self, tmp_path: Path) -> None:
+        """Music trimmed to a sub-region should still produce valid output."""
+        vo = _make_mp3(tmp_path / "voiceover.mp3", duration=3.0, freq=440)
+        music = _make_mp3(tmp_path / "music.mp3", duration=10.0, freq=220)
+        output = tmp_path / "mixed.mp3"
+
+        mixer = BackgroundMusicMixer()
+        mixer.mix_music_with_voiceover(
+            vo, music, output, loop=False, trim_start=2.0, trim_end=5.0,
+        )
+
+        assert output.exists()
+        dur = _probe_duration(output)
+        assert dur >= 2.5
+        assert dur <= 4.0
+
+    def test_trim_with_loop(self, tmp_path: Path) -> None:
+        """Short trimmed region should loop to fill voiceover duration."""
+        vo = _make_mp3(tmp_path / "voiceover.mp3", duration=6.0, freq=440)
+        music = _make_mp3(tmp_path / "music.mp3", duration=10.0, freq=220)
+        output = tmp_path / "mixed.mp3"
+
+        mixer = BackgroundMusicMixer()
+        mixer.mix_music_with_voiceover(
+            vo, music, output, loop=True, trim_start=1.0, trim_end=3.0,
+        )
+
+        assert output.exists()
+        dur = _probe_duration(output)
+        assert dur >= 5.5
+        assert dur <= 7.0
