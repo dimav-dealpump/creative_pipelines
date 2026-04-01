@@ -37,7 +37,8 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Centralized application settings loaded from environment variables and `.env` files.
 - **Key classes:**
-  - `Settings(BaseSettings)` -- Pydantic settings model with fields for `elevenlabs_api_key`, `elevenlabs_voice_id`, `openai_api_key`, `gemini_api_key`, `llm_provider` (default: `"gemini"`), `llm_model` (default: `""` — empty uses provider default), `database_url` (default: `postgresql://localhost:5432/creative_pipeline`), and `assets_dir`.
+  - `Settings(BaseSettings)` -- Pydantic settings model with fields for `elevenlabs_api_key`, `elevenlabs_voice_id`, `elevenlabs_model` (default: `"eleven_v3"`, validated against `ELEVENLABS_MODEL_CHAR_LIMITS`), `openai_api_key`, `gemini_api_key`, `llm_provider` (default: `"gemini"`), `llm_model` (default: `""` — empty uses provider default), `database_url` (default: `postgresql://localhost:5432/creative_pipeline`), and `assets_dir`.
+  - `ELEVENLABS_MODEL_CHAR_LIMITS` — Module-level dict mapping model IDs to max character limits. Canonical registry used by config validation, `VoiceoverGenerator`, and CLI choices.
   - `settings` -- Module-level singleton instance.
 
 ### ffmpeg
@@ -87,13 +88,13 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Generate voiceover audio from text via the ElevenLabs API, with word-level timestamps.
 - **Key classes:**
-  - `VoiceoverGenerator` — Main class. `generate(text, voice_id, output_path, voice_settings)` calls ElevenLabs `convert_with_timestamps`, writes mp3, returns `VoiceoverResult` with word timestamps. Falls back to even distribution if alignment unavailable. **Note:** TTS has no duration target — it speaks at the voice model's natural pace. Voiceover is now generated **before** asset selection (see [ADR-005](adr/005-voiceover-driven-duration.md)); word timestamps are mapped to segments to derive real per-segment durations that drive clip selection. The `tpad` safety net (see [ADR-003](adr/003-transition-overlap-compensation.md)) remains for minor ffprobe precision mismatches.
+  - `VoiceoverGenerator` — Main class. `generate(text, voice_id, output_path, voice_settings, model_id)` calls ElevenLabs `convert_with_timestamps`, writes mp3, returns `VoiceoverResult` with word timestamps. Falls back to even distribution if alignment unavailable. Supports configurable `model_id` with instance-level and per-call overrides (same pattern as `voice_settings`). Validates text length against per-model character limits from `ELEVENLABS_MODEL_CHAR_LIMITS` before calling the API; warns on unknown models. See [ADR-007](adr/007-elevenlabs-v3-model-support.md). **Note:** TTS has no duration target — it speaks at the voice model's natural pace. Voiceover is now generated **before** asset selection (see [ADR-005](adr/005-voiceover-driven-duration.md)); word timestamps are mapped to segments to derive real per-segment durations that drive clip selection. The `tpad` safety net (see [ADR-003](adr/003-transition-overlap-compensation.md)) remains for minor ffprobe precision mismatches.
   - `VoiceoverResult` — Dataclass: `audio_path` (Path), `duration_seconds` (float), `word_timestamps` (list[WordTimestamp]).
   - `WordTimestamp` — Dataclass: `word` (str), `start_ms` (int), `end_ms` (int).
   - `SegmentVoiceover` (in `segment_mapper.py`) — Dataclass: `start_ms`, `end_ms`, `duration_seconds`, `word_timestamps` (subset for one segment).
   - `map_words_to_segments(word_timestamps, segment_texts, total_duration)` (in `segment_mapper.py`) — Maps word timestamps to segment boundaries by sequential word matching. Falls back to proportional text-length split on mismatch, with warning logs.
   - `estimate_cost(text)` — Estimates API cost based on character count.
-- **Config:** `elevenlabs_voice_id` (default: Rachel / `21m00Tcm4TlvDq8ikWAM`), `elevenlabs_api_key`.
+- **Config:** `elevenlabs_voice_id` (default: Rachel / `21m00Tcm4TlvDq8ikWAM`), `elevenlabs_api_key`, `elevenlabs_model` (default: `"eleven_v3"`). Model selection flows through `CreativeBrief.tts_model` → `RenderBrief.tts_model` → `VoiceoverGenerator.generate(model_id=...)`.
 
 ### captions
 
@@ -583,7 +584,7 @@ make lint          # or: poetry run ruff check src tests
   - Integration: uniform transition, per-pair transitions, NONE mixed, backward compat, audio stripping.
 - `src/voiceover/elevenlabs_tts.py` -- covered by `tests/test_voiceover.py`:
   - Unit: dataclass construction, cost estimation, character-to-word aggregation, fallback distribution.
-  - Integration (mocked API): generate with timestamps, generate with fallback, empty text validation, default voice_id resolution, voice_settings passthrough.
+  - Integration (mocked API): generate with timestamps, generate with fallback, empty text validation, default voice_id resolution, voice_settings passthrough, model_id override chain (default/instance/per-call), per-model character limit validation (V3: 5000, V2: 10000).
 - `src/captions/ass_generator.py` — covered by `tests/test_captions.py`:
   - Unit: CaptionStyle defaults and presets, word grouping, time formatting, position mapping.
   - Integration: ASS output validation, karaoke tags, custom styles, position alignment, save to file.
@@ -716,8 +717,10 @@ python -m src.cli render \
   --clips assets/clip1.mp4 assets/clip2.mp4 \
   --style word_highlight \
   --transition fade --transition-duration 1.0 \
+  --tts-model eleven_v3 \
   --output output/ad.mp4
 # Requires: ElevenLabs API key in .env, ffmpeg with libass, clips in assets/
+# --tts-model: eleven_v3 (default, better quality, 5K char limit) or eleven_multilingual_v2 (10K char limit)
 
 # Render with transition SFX and clip audio:
 python -m src.cli render \

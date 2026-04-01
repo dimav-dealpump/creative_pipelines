@@ -21,3 +21,5 @@ Each ADR follows a fixed format:
 | [ADR-003](003-transition-overlap-compensation.md) | Compensate for video/voiceover duration mismatch | Accepted |
 | [ADR-004](004-per-transition-selection.md) | Per-transition type selection | Accepted |
 | [ADR-005](005-voiceover-driven-duration.md) | Voiceover-driven segment durations | Accepted |
+| [ADR-006](006-background-music.md) | Background music | Accepted |
+| [ADR-007](007-elevenlabs-v3-model-support.md) | ElevenLabs V3 model support | Accepted |
