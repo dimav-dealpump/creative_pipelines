@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import subprocess
 from pathlib import Path
 
@@ -100,14 +101,21 @@ class BackgroundMusicMixer:
         # Input 0: voiceover (always)
         input_args += ["-i", str(voiceover)]
 
-        # Input 1: music — use -ss/-t to extract the selected region,
-        # then optionally -stream_loop to loop that region
+        # Input 1: music — three cases for trim + loop interaction:
+        # (a) No loop needed: use -ss/-t to extract region
+        # (b) Loop needed, no trim_end: use -ss + -stream_loop (loops from
+        #     start to end of track)
+        # (c) Loop needed WITH trim_end: -t and -stream_loop are incompatible
+        #     (ffmpeg caps total input to -t, preventing loop iterations).
+        #     Use -ss/-t to extract the region, then aloop filter to repeat it.
+        needs_loop = loop and region_len < vo_dur
+        loop_trimmed_region = needs_loop and trim_end is not None
         music_input_args: list[str] = []
         if trim_start > 0:
             music_input_args += ["-ss", f"{trim_start:.3f}"]
         if trim_end is not None:
             music_input_args += ["-t", f"{region_len:.3f}"]
-        if loop and region_len < vo_dur:
+        if needs_loop and not loop_trimmed_region:
             music_input_args += ["-stream_loop", "-1"]
         music_input_args += ["-i", str(music)]
         input_args += music_input_args
@@ -115,7 +123,18 @@ class BackgroundMusicMixer:
         # Build filter chain for music track [1:a]
         music_filters: list[str] = []
 
-        # Trim music to voiceover length
+        # When looping a trimmed region, use aloop to repeat the extracted
+        # audio. Calculate loop count needed to fill the voiceover duration.
+        if loop_trimmed_region:
+            loop_count = math.ceil(vo_dur / region_len)
+            # aloop: loop=N repeats the audio N additional times (total = N+1)
+            sample_count = int(region_len * 44100)
+            music_filters.append(
+                f"aloop=loop={loop_count}:size={sample_count}"
+            )
+            music_filters.append("asetpts=PTS-STARTPTS")
+
+        # Trim to voiceover length
         music_filters.append(f"atrim=0:{vo_dur:.3f}")
         music_filters.append("asetpts=PTS-STARTPTS")
 
