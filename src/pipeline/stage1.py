@@ -224,6 +224,8 @@ class Stage1Pipeline:
                     loop=brief.music_loop,
                     fade_in=brief.music_fade_in,
                     fade_out=brief.music_fade_out,
+                    trim_start=brief.music_trim_start,
+                    trim_end=brief.music_trim_end,
                 ))
                 audio_for_mix = tmp_music_mixed
 
