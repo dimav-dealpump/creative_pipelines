@@ -198,6 +198,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="ElevenLabs voice ID (default: %(default)s).",
     )
     render_parser.add_argument(
+        "--tts-model",
+        default="eleven_v3",
+        metavar="MODEL",
+        help="ElevenLabs TTS model (default: %(default)s). Options: eleven_v3, eleven_multilingual_v2.",
+    )
+    render_parser.add_argument(
         "--style",
         default="bold_white",
         metavar="NAME",
@@ -310,6 +316,11 @@ def build_parser() -> argparse.ArgumentParser:
     gen_parser.add_argument("--duration", type=int, default=30, help="Target duration in seconds (default: %(default)s).")
     gen_parser.add_argument("--caption-style", default="bold_white", help="Caption style preset (default: %(default)s).")
     gen_parser.add_argument("--voice-id", default="default", help="ElevenLabs voice ID (default: %(default)s).")
+    gen_parser.add_argument(
+        "--tts-model",
+        default="eleven_v3",
+        help="ElevenLabs TTS model (default: %(default)s). Options: eleven_v3, eleven_multilingual_v2.",
+    )
     gen_parser.add_argument("--output", default="output/generated_ad.mp4", help="Output path (default: %(default)s).")
     gen_parser.add_argument("--tags", default=None, help="Comma-separated tags to filter assets (e.g. fashion,beauty).")
     gen_parser.add_argument("--background-music", default=None, help="Background music file or 'random' (default: none).")
@@ -495,6 +506,7 @@ def cmd_render(args: argparse.Namespace) -> None:
         script_text=args.script,
         clip_paths=clip_paths,
         voice_id=args.voice_id,
+        tts_model=args.tts_model,
         caption_style=style,
         resolution=resolution,
         transitions=[transition] * (len(clip_paths) - 1) if transition and len(clip_paths) > 1 else None,
@@ -644,6 +656,7 @@ def cmd_generate(args: argparse.Namespace) -> None:
         default_transition=args.transition,
         default_transition_duration=args.transition_duration,
         voice_id=args.voice_id,
+        tts_model=args.tts_model,
         caption_style=args.caption_style,
         output_path=Path(args.output),
         tags=tag_list,
