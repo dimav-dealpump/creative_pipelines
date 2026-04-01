@@ -84,6 +84,9 @@ def main() -> None:
     voice_names = list(runner.get_voice_options().keys())
     st.sidebar.selectbox("Voice", voice_names, key="voice_name")
 
+    tts_models = list(runner.get_tts_model_options().keys())
+    st.sidebar.selectbox("TTS Model", tts_models, key="tts_model_name")
+
     st.sidebar.slider("Target Duration (s)", 15, 60, 30, key="duration_target")
     st.sidebar.slider(
         "Style Consistency", 0.0, 1.0, 0.4, step=0.05, key="style_consistency",

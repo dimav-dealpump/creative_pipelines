@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "PipelineRunner",
     "VOICE_OPTIONS",
+    "TTS_MODEL_OPTIONS",
     "CreativeBrief",
     "ScriptSegment",
     "StyleConfig",
@@ -53,6 +54,11 @@ __all__ = [
 
 VOICE_OPTIONS: dict[str, str] = {
     "Test Voice": "8PPRuSWFeWFHOif8A4dJ",
+}
+
+TTS_MODEL_OPTIONS: dict[str, str] = {
+    "Eleven V3 (latest)": "eleven_v3",
+    "Multilingual V2": "eleven_multilingual_v2",
 }
 
 
@@ -469,6 +475,10 @@ class PipelineRunner:
     def get_voice_options(self) -> dict[str, str]:
         """Available voice display-name → voice-id mapping."""
         return dict(VOICE_OPTIONS)
+
+    def get_tts_model_options(self) -> dict[str, str]:
+        """Available TTS model display-name → model-id mapping."""
+        return dict(TTS_MODEL_OPTIONS)
 
     def asset_count(self) -> int:
         """Total number of assets in the database."""
