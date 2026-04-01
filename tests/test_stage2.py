@@ -679,6 +679,9 @@ class TestCmdGenerate:
         args.music_no_duck = False
         args.music_no_loop = False
         args.music_fade = 2.0
+        args.music_trim_start = 0.0
+        args.music_trim_end = None
+        args.tts_model = "eleven_v3"
 
         with patch("src.pipeline.stage2.Stage2Pipeline", return_value=mock_pipeline):
             cmd_generate(args)

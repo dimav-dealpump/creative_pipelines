@@ -1,12 +1,14 @@
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-KNOWN_ELEVENLABS_MODELS = frozenset({
-    "eleven_v3",
-    "eleven_multilingual_v2",
-    "eleven_turbo_v2",
-    "eleven_monolingual_v1",
-})
+# Canonical registry: model ID → max character limit.
+# Used by config validation, VoiceoverGenerator, and CLI choices.
+ELEVENLABS_MODEL_CHAR_LIMITS: dict[str, int] = {
+    "eleven_v3": 5000,
+    "eleven_multilingual_v2": 10000,
+    "eleven_turbo_v2": 10000,
+    "eleven_monolingual_v1": 10000,
+}
 
 
 class Settings(BaseSettings):
@@ -19,12 +21,13 @@ class Settings(BaseSettings):
     @field_validator("elevenlabs_model")
     @classmethod
     def _validate_elevenlabs_model(cls, v: str) -> str:
-        if v not in KNOWN_ELEVENLABS_MODELS:
+        if v not in ELEVENLABS_MODEL_CHAR_LIMITS:
             raise ValueError(
                 f"Unknown elevenlabs_model '{v}'. "
-                f"Known models: {', '.join(sorted(KNOWN_ELEVENLABS_MODELS))}"
+                f"Known models: {', '.join(sorted(ELEVENLABS_MODEL_CHAR_LIMITS))}"
             )
         return v
+
     openai_api_key: str = ""
     gemini_api_key: str = ""
     llm_provider: str = "gemini"  # "gemini" or "openai"

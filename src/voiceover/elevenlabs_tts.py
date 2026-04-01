@@ -95,12 +95,7 @@ def _get_duration(audio_path: Path) -> float:
     return float(info["format"]["duration"])
 
 
-MODEL_CHAR_LIMITS: dict[str, int] = {
-    "eleven_v3": 5000,
-    "eleven_multilingual_v2": 10000,
-    "eleven_turbo_v2": 10000,
-    "eleven_monolingual_v1": 10000,
-}
+from src.config import ELEVENLABS_MODEL_CHAR_LIMITS as MODEL_CHAR_LIMITS
 
 
 class VoiceoverGenerator:
