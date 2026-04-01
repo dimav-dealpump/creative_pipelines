@@ -89,7 +89,14 @@ class BackgroundMusicMixer:
         input_args: list[str] = ["-y"]
 
         # Calculate effective trim region
-        eff_end = min(trim_end, music_dur) if trim_end is not None else music_dur
+        eff_end = music_dur
+        if trim_end is not None:
+            if trim_end > music_dur:
+                logger.warning(
+                    "trim_end (%.1fs) exceeds track duration (%.1fs), clamping",
+                    trim_end, music_dur,
+                )
+            eff_end = min(trim_end, music_dur)
         region_len = eff_end - trim_start
 
         if trim_start > 0 or trim_end is not None:

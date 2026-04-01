@@ -293,7 +293,11 @@ def _render_step1() -> None:
                 st.audio(str(preview_path))
 
                 try:
-                    track_dur = probe_duration(preview_path)
+                    # Cache duration to avoid ffprobe on every rerun
+                    cache_key = f"_track_dur_{current_music}"
+                    if cache_key not in st.session_state:
+                        st.session_state[cache_key] = probe_duration(preview_path)
+                    track_dur = st.session_state[cache_key]
                     mins = int(track_dur // 60)
                     secs = int(track_dur % 60)
                     st.caption(f"Track duration: {mins}:{secs:02d}")
