@@ -51,3 +51,4 @@ drive-creds/token.json
 
 # Streamlit secrets
 .streamlit/secrets.toml
+.DS_Store
