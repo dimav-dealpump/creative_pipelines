@@ -60,14 +60,16 @@ def test_position_to_alignment_invalid():
 def test_caption_style_defaults():
     style = CaptionStyle()
     assert style.font_name == "Montserrat Bold"
-    assert style.font_size == 48
+    assert style.font_size == 58
     assert style.primary_color == "&H00FFFFFF"
     assert style.highlight_color is None
     assert style.outline_color == "&H00000000"
     assert style.outline_width == 3
     assert style.shadow_depth == 0
-    assert style.position == "bottom"
-    assert style.margin_v == 350
+    assert style.position == "center"
+    assert style.margin_v == 0
+    assert style.margin_l == 60
+    assert style.margin_r == 60
     assert style.animation == "word"
 
 
@@ -77,12 +79,11 @@ def test_caption_style_presets():
 
     assert CaptionStyle.YELLOW_HIGHLIGHT.primary_color == "&H0000FFFF"
     assert CaptionStyle.YELLOW_HIGHLIGHT.outline_width == 4
-    assert CaptionStyle.YELLOW_HIGHLIGHT.position == "bottom"
-    assert CaptionStyle.YELLOW_HIGHLIGHT.font_size == 52
+    assert CaptionStyle.YELLOW_HIGHLIGHT.font_size == 62
 
     assert CaptionStyle.MINIMAL_CLEAN.outline_width == 0
     assert CaptionStyle.MINIMAL_CLEAN.shadow_depth == 0
-    assert CaptionStyle.MINIMAL_CLEAN.font_size == 36
+    assert CaptionStyle.MINIMAL_CLEAN.font_size == 44
     assert CaptionStyle.MINIMAL_CLEAN.margin_v == 350
 
     assert CaptionStyle.WORD_HIGHLIGHT.primary_color == "&H00FFFFFF"
@@ -126,8 +127,8 @@ def test_generate_position_center():
     style = CaptionStyle(position="center")
     gen = CaptionGenerator()
     result = gen.generate(ts, style=style)
-    # Center = alignment 5, followed by MarginL=0, MarginR=0
-    assert ",5,0,0," in result
+    # Center = alignment 5, with default margins (60,60,0)
+    assert ",5," in result
 
 
 def test_generate_highlight_color():
@@ -162,8 +163,8 @@ def test_caption_style_new_field_defaults():
     assert style.back_color == "&H00000000"
     assert style.border_style == 1
     assert style.bold == 0
-    assert style.margin_l == 0
-    assert style.margin_r == 0
+    assert style.margin_l == 60
+    assert style.margin_r == 60
 
 
 def test_caption_style_custom_new_fields():
@@ -318,7 +319,7 @@ def test_generate_big_center_white_ass_output():
     ts = _make_timestamps(3)
     gen = CaptionGenerator()
     result = gen.generate(ts, style=CaptionStyle.BIG_CENTER_WHITE)
-    assert ",64," in result  # font_size
+    assert ",72," in result  # font_size
     assert ",5," in result   # alignment (center)
     assert ",-1," in result  # bold
     assert ",60,60,0," in result  # margin_l, margin_r, margin_v

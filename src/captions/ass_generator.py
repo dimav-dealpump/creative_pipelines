@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 @dataclass
 class CaptionStyle:
     font_name: str = "Montserrat Bold"
-    font_size: int = 48
+    font_size: int = 58
     primary_color: str = "&H00FFFFFF"
     highlight_color: str | None = None
     outline_color: str = "&H00000000"
@@ -20,10 +20,10 @@ class CaptionStyle:
     border_style: int = 1
     shadow_depth: int = 0
     bold: int = 0
-    position: str = "bottom"
-    margin_v: int = 350
-    margin_l: int = 0
-    margin_r: int = 0
+    position: str = "center"
+    margin_v: int = 0
+    margin_l: int = 60
+    margin_r: int = 60
     animation: str = "word"
 
     BOLD_WHITE: ClassVar[CaptionStyle]
@@ -40,52 +40,69 @@ class CaptionStyle:
     SUBTITLE_BAR: ClassVar[CaptionStyle]
 
 
+# Available fonts for caption rendering (cross-platform safe choices first)
+CAPTION_FONTS: dict[str, str] = {
+    "Montserrat Bold": "Montserrat Bold",
+    "Arial Black": "Arial Black",
+    "Impact": "Impact",
+    "Helvetica Neue": "Helvetica Neue",
+    "Futura": "Futura",
+    "Avenir Heavy": "Avenir Heavy",
+    "Avenir Next Heavy": "Avenir Next Heavy",
+    "Arial": "Arial",
+    "Trebuchet MS": "Trebuchet MS",
+    "Georgia": "Georgia",
+    "Verdana": "Verdana",
+}
+
 CaptionStyle.BOLD_WHITE = CaptionStyle()
 CaptionStyle.YELLOW_HIGHLIGHT = CaptionStyle(
     primary_color="&H0000FFFF",
     outline_width=4,
-    position="bottom",
-    font_size=52,
+    font_size=62,
 )
 CaptionStyle.MINIMAL_CLEAN = CaptionStyle(
-    font_size=36,
+    font_size=44,
     outline_width=0,
     shadow_depth=0,
+    position="bottom",
+    margin_v=350,
 )
 CaptionStyle.WORD_HIGHLIGHT = CaptionStyle(
     highlight_color="&H0000FFFF",
     outline_width=4,
 )
 CaptionStyle.BIG_CENTER_WHITE = CaptionStyle(
-    font_size=64, position="center", margin_v=0, margin_l=60, margin_r=60,
-    outline_width=4, bold=-1,
+    font_size=72, outline_width=4, bold=-1,
 )
 CaptionStyle.BIG_CENTER_YELLOW = CaptionStyle(
-    font_size=64, primary_color="&H0000FFFF", position="center", margin_v=0,
-    margin_l=60, margin_r=60, outline_width=4, bold=-1,
+    font_size=72, primary_color="&H0000FFFF",
+    outline_width=4, bold=-1,
 )
 CaptionStyle.BIG_CENTER_HIGHLIGHT = CaptionStyle(
-    font_size=64, highlight_color="&H0000FFFF", position="center", margin_v=0,
-    margin_l=60, margin_r=60, outline_width=4, bold=-1,
+    font_size=72, highlight_color="&H0000FFFF",
+    outline_width=4, bold=-1,
 )
 CaptionStyle.TIKTOK_CLASSIC = CaptionStyle(
-    primary_color="&H00FFFFFF", outline_width=0, border_style=3,
+    font_size=52, outline_width=0, border_style=3,
     back_color="&H80000000",
+    position="bottom", margin_v=350,
 )
 CaptionStyle.REELS_BOLD = CaptionStyle(
-    font_size=56, outline_width=3, shadow_depth=4, bold=-1,
+    font_size=62, outline_width=3, shadow_depth=4, bold=-1,
 )
 CaptionStyle.NEON_POP = CaptionStyle(
-    font_size=52, primary_color="&H00FFFF00", highlight_color="&H00FF00FF",
+    font_size=58, primary_color="&H00FFFF00", highlight_color="&H00FF00FF",
     outline_width=3,
 )
 CaptionStyle.MINIMAL_DARK = CaptionStyle(
-    font_size=36, primary_color="&H00404040", outline_width=0,
+    font_size=42, primary_color="&H00404040", outline_width=0,
     border_style=3, back_color="&H80FFFFFF",
+    position="bottom", margin_v=350,
 )
 CaptionStyle.SUBTITLE_BAR = CaptionStyle(
-    font_size=44, outline_width=0, border_style=3, back_color="&H00333333",
-    margin_l=40, margin_r=40,
+    font_size=48, outline_width=0, border_style=3, back_color="&H00333333",
+    position="bottom", margin_v=350,
 )
 
 CAPTION_PRESETS: dict[str, CaptionStyle] = {

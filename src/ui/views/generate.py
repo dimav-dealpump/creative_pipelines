@@ -9,7 +9,7 @@ from pathlib import Path
 import streamlit as st
 
 from src.captions.ass_generator import (
-    CAPTION_PRESETS, CaptionStyle, rgb_hex_to_ass, ass_to_rgb_hex,
+    CAPTION_PRESETS, CAPTION_FONTS, CaptionStyle, rgb_hex_to_ass, ass_to_rgb_hex,
 )
 from src.ffmpeg.music_mixer import DEFAULT_MUSIC_DIR, probe_duration, discover_music
 from src.pipeline.llm_provider import LLMOverloadedError
@@ -76,6 +76,7 @@ def _save_step1_form() -> None:
         "music_fade": st.session_state.get("music_fade", 2.0),
         "music_trim_start": st.session_state.get("music_trim_start", 0.0),
         "music_trim_end": st.session_state.get("music_trim_end", None),
+        "caption_font_name": st.session_state.get("caption_font_name"),
         "caption_font_size": st.session_state.get("caption_font_size"),
         "caption_position": _POSITION_MAP.get(
             st.session_state.get("caption_position_display", "Bottom"), "bottom"
@@ -154,6 +155,7 @@ def _resolve_caption_style() -> str | CaptionStyle:
     form = st.session_state.get("_form", {})
 
     # Check if any caption override differs from preset
+    font_name = form.get("caption_font_name")
     font_size = form.get("caption_font_size")
     position = form.get("caption_position")
     text_color = form.get("caption_text_color")
@@ -165,6 +167,7 @@ def _resolve_caption_style() -> str | CaptionStyle:
     back_color = form.get("caption_back_color")
 
     has_override = any([
+        font_name is not None and font_name != preset.font_name,
         font_size is not None and font_size != preset.font_size,
         position is not None and position != preset.position,
         text_color is not None and text_color != preset.primary_color,
@@ -180,7 +183,7 @@ def _resolve_caption_style() -> str | CaptionStyle:
         return preset_key
 
     return CaptionStyle(
-        font_name=preset.font_name,
+        font_name=font_name if font_name is not None else preset.font_name,
         font_size=font_size if font_size is not None else preset.font_size,
         primary_color=text_color if text_color is not None else preset.primary_color,
         highlight_color=highlight_color if highlight_color is not None else preset.highlight_color,
@@ -448,16 +451,36 @@ def _render_step1() -> None:
     _preset_key = st.session_state.get("caption_style", "bold_white")
     _preset = CAPTION_PRESETS.get(_preset_key, CaptionStyle.BOLD_WHITE)
 
+    # Caption preview
+    _preview_color = ass_to_rgb_hex(_preset.primary_color)
+    _preview_size = max(16, min(36, _preset.font_size // 2))
+    st.markdown(
+        f'<div style="text-align:center; padding:12px 20px; '
+        f'background:#1a1a2e; border-radius:8px; margin-bottom:8px;">'
+        f'<span style="color:{_preview_color}; font-size:{_preview_size}px; '
+        f'font-weight:bold; letter-spacing:0.5px;">'
+        f'This is how your captions look</span></div>',
+        unsafe_allow_html=True,
+    )
+
     with st.expander("Customize captions"):
+        _font_names = list(CAPTION_FONTS.keys())
+        _saved_font = _form_val("caption_font_name", _preset.font_name)
+        _font_idx = _font_names.index(_saved_font) if _saved_font in _font_names else 0
+        st.selectbox(
+            "Font", _font_names, index=_font_idx,
+            key="caption_font_name",
+        )
+
         st.slider(
-            "Font size", 12, 80,
+            "Font size", 24, 100,
             value=int(_form_val("caption_font_size", _preset.font_size)),
             step=2,
             key="caption_font_size",
         )
 
         _saved_pos = _form_val("caption_position", _preset.position)
-        _pos_display = _POSITION_REVERSE.get(_saved_pos, "Bottom")
+        _pos_display = _POSITION_REVERSE.get(_saved_pos, "Center")
         st.select_slider(
             "Position",
             options=["Bottom", "Center", "Top"],
