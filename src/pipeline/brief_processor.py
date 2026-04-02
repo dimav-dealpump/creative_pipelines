@@ -160,6 +160,10 @@ class CreativeBrief:
                 f"music_trim_end must be greater than music_trim_start, "
                 f"got start={self.music_trim_start}, end={self.music_trim_end}"
             )
+        if self.voice_style not in VOICE_STYLE_GUIDANCE:
+            logger.warning(
+                "Unknown voice_style '%s', will fall back to 'auto'", self.voice_style
+            )
 
 
 @dataclass
@@ -233,6 +237,8 @@ class BriefProcessor:
         )
         if self._system_prompt_v3 is None:
             logger.warning("V3 prompt not found at %s; V3 requests will use base prompt", _PROMPT_V3_PATH)
+        elif "{voice_style_guidance}" not in self._system_prompt_v3:
+            logger.warning("V3 prompt missing {voice_style_guidance} placeholder")
 
     def _call_llm(self, messages: list[dict]) -> tuple[dict, float]:
         """Call LLM via provider and return parsed JSON response with cost."""
