@@ -30,6 +30,14 @@ class CaptionStyle:
     YELLOW_HIGHLIGHT: ClassVar[CaptionStyle]
     MINIMAL_CLEAN: ClassVar[CaptionStyle]
     WORD_HIGHLIGHT: ClassVar[CaptionStyle]
+    BIG_CENTER_WHITE: ClassVar[CaptionStyle]
+    BIG_CENTER_YELLOW: ClassVar[CaptionStyle]
+    BIG_CENTER_HIGHLIGHT: ClassVar[CaptionStyle]
+    TIKTOK_CLASSIC: ClassVar[CaptionStyle]
+    REELS_BOLD: ClassVar[CaptionStyle]
+    NEON_POP: ClassVar[CaptionStyle]
+    MINIMAL_DARK: ClassVar[CaptionStyle]
+    SUBTITLE_BAR: ClassVar[CaptionStyle]
 
 
 CaptionStyle.BOLD_WHITE = CaptionStyle()
@@ -48,12 +56,51 @@ CaptionStyle.WORD_HIGHLIGHT = CaptionStyle(
     highlight_color="&H0000FFFF",
     outline_width=4,
 )
+CaptionStyle.BIG_CENTER_WHITE = CaptionStyle(
+    font_size=64, position="center", margin_v=0, margin_l=60, margin_r=60,
+    outline_width=4, bold=-1,
+)
+CaptionStyle.BIG_CENTER_YELLOW = CaptionStyle(
+    font_size=64, primary_color="&H0000FFFF", position="center", margin_v=0,
+    margin_l=60, margin_r=60, outline_width=4, bold=-1,
+)
+CaptionStyle.BIG_CENTER_HIGHLIGHT = CaptionStyle(
+    font_size=64, highlight_color="&H0000FFFF", position="center", margin_v=0,
+    margin_l=60, margin_r=60, outline_width=4, bold=-1,
+)
+CaptionStyle.TIKTOK_CLASSIC = CaptionStyle(
+    primary_color="&H00FFFFFF", outline_width=0, border_style=3,
+    back_color="&H80000000",
+)
+CaptionStyle.REELS_BOLD = CaptionStyle(
+    font_size=56, outline_width=3, shadow_depth=4, bold=-1,
+)
+CaptionStyle.NEON_POP = CaptionStyle(
+    font_size=52, primary_color="&H00FFFF00", highlight_color="&H00FF00FF",
+    outline_width=3,
+)
+CaptionStyle.MINIMAL_DARK = CaptionStyle(
+    font_size=36, primary_color="&H00404040", outline_width=0,
+    border_style=3, back_color="&H80FFFFFF",
+)
+CaptionStyle.SUBTITLE_BAR = CaptionStyle(
+    font_size=44, outline_width=0, border_style=3, back_color="&H00333333",
+    margin_l=40, margin_r=40,
+)
 
 CAPTION_PRESETS: dict[str, CaptionStyle] = {
     "bold_white": CaptionStyle.BOLD_WHITE,
     "yellow_highlight": CaptionStyle.YELLOW_HIGHLIGHT,
     "minimal_clean": CaptionStyle.MINIMAL_CLEAN,
     "word_highlight": CaptionStyle.WORD_HIGHLIGHT,
+    "big_center_white": CaptionStyle.BIG_CENTER_WHITE,
+    "big_center_yellow": CaptionStyle.BIG_CENTER_YELLOW,
+    "big_center_highlight": CaptionStyle.BIG_CENTER_HIGHLIGHT,
+    "tiktok_classic": CaptionStyle.TIKTOK_CLASSIC,
+    "reels_bold": CaptionStyle.REELS_BOLD,
+    "neon_pop": CaptionStyle.NEON_POP,
+    "minimal_dark": CaptionStyle.MINIMAL_DARK,
+    "subtitle_bar": CaptionStyle.SUBTITLE_BAR,
 }
 
 # Safe zones for 1080x1920 vertical video (TikTok/Meta/Reels)

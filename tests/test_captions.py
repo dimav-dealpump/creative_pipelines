@@ -244,6 +244,83 @@ class TestColorConversion:
         assert ass_to_rgb_hex("&H80000000&") == "#000000"
 
 
+import re
+
+_ASS_COLOR_RE = re.compile(r"^&H[0-9A-Fa-f]{8}&?$")
+_VALID_POSITIONS = {"bottom", "center", "top"}
+_NEW_PRESET_KEYS = [
+    "big_center_white", "big_center_yellow", "big_center_highlight",
+    "tiktok_classic", "reels_bold",
+    "neon_pop", "minimal_dark", "subtitle_bar",
+]
+
+
+class TestNewPresets:
+    def test_all_new_presets_exist(self):
+        from src.captions.ass_generator import CAPTION_PRESETS
+        for key in _NEW_PRESET_KEYS:
+            assert key in CAPTION_PRESETS, f"Missing preset: {key}"
+
+    def test_total_preset_count(self):
+        from src.captions.ass_generator import CAPTION_PRESETS
+        assert len(CAPTION_PRESETS) == 12  # 4 existing + 8 new
+
+    def test_all_presets_have_valid_fields(self):
+        from src.captions.ass_generator import CAPTION_PRESETS
+        for name, style in CAPTION_PRESETS.items():
+            assert style.font_size > 0, f"{name}: font_size must be > 0"
+            assert style.position in _VALID_POSITIONS, f"{name}: invalid position '{style.position}'"
+            assert style.margin_v >= 0, f"{name}: margin_v must be >= 0"
+            assert style.margin_l >= 0, f"{name}: margin_l must be >= 0"
+            assert style.margin_r >= 0, f"{name}: margin_r must be >= 0"
+            assert style.outline_width >= 0, f"{name}: outline_width must be >= 0"
+            assert style.border_style in (1, 3), f"{name}: border_style must be 1 or 3"
+            assert _ASS_COLOR_RE.match(style.primary_color), f"{name}: invalid primary_color"
+            assert _ASS_COLOR_RE.match(style.outline_color), f"{name}: invalid outline_color"
+            assert _ASS_COLOR_RE.match(style.back_color), f"{name}: invalid back_color"
+
+    def test_big_center_styles_use_center_position(self):
+        from src.captions.ass_generator import CAPTION_PRESETS
+        for key in ("big_center_white", "big_center_yellow", "big_center_highlight"):
+            assert CAPTION_PRESETS[key].position == "center", f"{key} should be center"
+
+    def test_big_center_styles_have_side_margins(self):
+        from src.captions.ass_generator import CAPTION_PRESETS
+        for key in ("big_center_white", "big_center_yellow", "big_center_highlight"):
+            style = CAPTION_PRESETS[key]
+            assert style.margin_l >= 60, f"{key} margin_l too small"
+            assert style.margin_r >= 60, f"{key} margin_r too small"
+
+    def test_box_styles_use_border_style_3(self):
+        from src.captions.ass_generator import CAPTION_PRESETS
+        for key in ("tiktok_classic", "minimal_dark", "subtitle_bar"):
+            assert CAPTION_PRESETS[key].border_style == 3, f"{key} should use border_style=3"
+
+    def test_big_center_highlight_has_highlight_color(self):
+        from src.captions.ass_generator import CAPTION_PRESETS
+        style = CAPTION_PRESETS["big_center_highlight"]
+        assert style.highlight_color is not None
+        assert _ASS_COLOR_RE.match(style.highlight_color)
+
+
+def test_generate_big_center_white_ass_output():
+    ts = _make_timestamps(3)
+    gen = CaptionGenerator()
+    result = gen.generate(ts, style=CaptionStyle.BIG_CENTER_WHITE)
+    assert ",64," in result  # font_size
+    assert ",5," in result   # alignment (center)
+    assert ",-1," in result  # bold
+    assert ",60,60,0," in result  # margin_l, margin_r, margin_v
+
+
+def test_generate_tiktok_classic_ass_output():
+    ts = _make_timestamps(3)
+    gen = CaptionGenerator()
+    result = gen.generate(ts, style=CaptionStyle.TIKTOK_CLASSIC)
+    assert ",3," in result  # border_style
+    assert "&H80000000" in result  # back_color
+
+
 class TestSafeZone:
     def test_safe_zone_keys(self):
         assert set(SAFE_ZONE.keys()) == {"top", "bottom", "left", "right"}
