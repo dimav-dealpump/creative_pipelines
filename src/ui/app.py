@@ -82,7 +82,8 @@ def main() -> None:
     st.sidebar.selectbox("Caption Style", runner.get_caption_presets(), key="caption_style")
 
     voice_names = list(runner.get_voice_options().keys())
-    st.sidebar.selectbox("Voice", voice_names, key="voice_name")
+    _default_voice = next((i for i, n in enumerate(voice_names) if "Sarah" in n), 0)
+    st.sidebar.selectbox("Voice", voice_names, index=_default_voice, key="voice_name")
 
     _voice_meta = get_voice_meta(st.session_state.get("voice_name", voice_names[0]))
     if _voice_meta:

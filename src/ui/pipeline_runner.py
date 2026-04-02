@@ -68,12 +68,26 @@ def _load_voices() -> list[dict]:
 
 
 _VOICES: list[dict] = _load_voices()
-VOICE_OPTIONS: dict[str, str] = {v["name"]: v["voice_id"] for v in _VOICES}
+
+_GENDER_TAG = {"female": "W", "male": "M", "neutral": "N"}
+
+
+def _display_name(voice: dict) -> str:
+    """Build display name with gender tag: 'Alice - Clear, Engaging Educator · W'."""
+    gender = voice.get("labels", {}).get("gender", "")
+    tag = _GENDER_TAG.get(gender, "")
+    return f"{voice['name']} · {tag}" if tag else voice["name"]
+
+
+VOICE_OPTIONS: dict[str, str] = {_display_name(v): v["voice_id"] for v in _VOICES}
 
 
 def get_voice_meta(name: str) -> dict | None:
-    """Look up full metadata for a voice by display name."""
-    match = next((v for v in _VOICES if v["name"] == name), None)
+    """Look up full metadata for a voice by display name (with or without gender tag)."""
+    match = next((v for v in _VOICES if _display_name(v) == name), None)
+    if match is None:
+        # Fallback: match by base name (without gender tag) for backward compat
+        match = next((v for v in _VOICES if v["name"] == name), None)
     return dict(match) if match else None
 
 TTS_MODEL_OPTIONS: dict[str, str] = {
