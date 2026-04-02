@@ -12,6 +12,53 @@ logger = logging.getLogger(__name__)
 _RETRYABLE_STATUS_CODES = ("429", "503")
 
 
+def _parse_json_lenient(content: str) -> dict:
+    """Parse JSON from LLM output, tolerating common issues like trailing braces.
+
+    LLMs sometimes wrap JSON in extra braces or add trailing characters.
+    First tries strict parse, then falls back to finding the outermost valid
+    JSON object via bracket matching.
+    """
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        pass
+
+    # Find the first '{' and match braces to find the end of the JSON object
+    start = content.find("{")
+    if start == -1:
+        raise ValueError(f"No JSON object found in response:\n{content}")
+
+    depth = 0
+    in_string = False
+    escape = False
+    for i, ch in enumerate(content[start:], start):
+        if escape:
+            escape = False
+            continue
+        if ch == "\\":
+            if in_string:
+                escape = True
+            continue
+        if ch == '"' and not escape:
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                candidate = content[start:i + 1]
+                try:
+                    return json.loads(candidate)
+                except json.JSONDecodeError:
+                    pass  # Keep scanning
+
+    raise ValueError(f"Failed to extract valid JSON from response:\n{content}")
+
+
 class LLMOverloadedError(RuntimeError):
     """Raised when the LLM API returns a retryable overload/rate-limit error (429, 503)."""
 
@@ -69,8 +116,8 @@ class OpenAIProvider:
         if content is None:
             raise ValueError("LLM returned empty content (possibly refused or content filtered)")
         try:
-            data = json.loads(content)
-        except json.JSONDecodeError as e:
+            data = _parse_json_lenient(content)
+        except ValueError as e:
             raise ValueError(
                 f"Failed to parse OpenAI response as JSON: {e}\nRaw: {content}"
             )
@@ -146,8 +193,8 @@ class GeminiProvider:
 
         content = response.text
         try:
-            data = json.loads(content)
-        except json.JSONDecodeError as e:
+            data = _parse_json_lenient(content)
+        except ValueError as e:
             raise ValueError(
                 f"Failed to parse Gemini response as JSON: {e}\nRaw: {content}"
             )

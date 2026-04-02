@@ -323,3 +323,59 @@ class TestCreateLlmProvider:
     def test_unknown_provider_raises(self):
         with pytest.raises(ValueError, match="Unknown LLM provider"):
             create_llm_provider(provider="anthropic")
+
+
+class TestParseJsonLenient:
+    """Tests for _parse_json_lenient — tolerant JSON parsing for LLM output."""
+
+    def test_valid_json_passes_through(self):
+        from src.pipeline.llm_provider import _parse_json_lenient
+        data = _parse_json_lenient('{"key": "value"}')
+        assert data == {"key": "value"}
+
+    def test_trailing_brace_fixed(self):
+        from src.pipeline.llm_provider import _parse_json_lenient
+        data = _parse_json_lenient('{"key": "value"} }')
+        assert data == {"key": "value"}
+
+    def test_trailing_garbage_fixed(self):
+        from src.pipeline.llm_provider import _parse_json_lenient
+        data = _parse_json_lenient('{"key": "value"} some garbage')
+        assert data == {"key": "value"}
+
+    def test_nested_json_with_trailing_brace(self):
+        from src.pipeline.llm_provider import _parse_json_lenient
+        raw = '{"full_script": "hello", "segments": [{"text": "hi"}]} }'
+        data = _parse_json_lenient(raw)
+        assert data["full_script"] == "hello"
+        assert data["segments"][0]["text"] == "hi"
+
+    def test_braces_inside_strings_handled(self):
+        from src.pipeline.llm_provider import _parse_json_lenient
+        raw = '{"text": "use {curly} braces"} }'
+        data = _parse_json_lenient(raw)
+        assert data["text"] == "use {curly} braces"
+
+    def test_no_json_raises(self):
+        from src.pipeline.llm_provider import _parse_json_lenient
+        with pytest.raises(ValueError, match="No JSON object found"):
+            _parse_json_lenient("no json here")
+
+    def test_empty_string_raises(self):
+        from src.pipeline.llm_provider import _parse_json_lenient
+        with pytest.raises(ValueError, match="No JSON object found"):
+            _parse_json_lenient("")
+
+    def test_real_gemini_double_brace_output(self):
+        """Reproduce the exact error from the user's Gemini output."""
+        from src.pipeline.llm_provider import _parse_json_lenient
+        raw = (
+            '{\n  "full_script": "[sighs] I have literally been scrolling",\n'
+            '  "segments": [\n    {\n      "segment_text": "hook",\n'
+            '      "segment_type": "hook",\n      "target_duration": 5.0,\n'
+            '      "visual_search_queries": ["test"],\n'
+            '      "visual_style_hint": "test"\n    }\n  ]\n}\n}'
+        )
+        data = _parse_json_lenient(raw)
+        assert data["full_script"] == "[sighs] I have literally been scrolling"
+        assert len(data["segments"]) == 1
