@@ -241,6 +241,7 @@ class PipelineRunner:
             "caption_style": brief.caption_style,
             "voice_id": brief.voice_id,
             "tts_model": brief.tts_model,
+            "voice_style": brief.voice_style,
             "duration_target": brief.duration_target,
             "style_consistency": brief.style_consistency,
             "anchor_mode": brief.style_anchor_mode,

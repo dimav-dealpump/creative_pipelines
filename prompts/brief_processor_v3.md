@@ -39,7 +39,7 @@ ElevenLabs V3 interprets inline `[tags]` as stage directions — they modify del
 ### Tag Reference
 
 **Emotions & Tone:**
-`[excited]`, `[sad]`, `[angry]`, `[calm]`, `[nervous]`, `[frustrated]`, `[cheerfully]`, `[flatly]`, `[playfully]`, `[curious]`, `[sarcastic]`, `[mischievously]`, `[wistful]`, `[warm]`, `[gentle]`, `[confidently]`, `[sincerely]`, `[annoyed]`, `[resigned tone]`, `[deadpan]`
+`[excited]`, `[sad]`, `[angry]`, `[calm]`, `[nervous]`, `[frustrated]`, `[cheerfully]`, `[flatly]`, `[playfully]`, `[curious]`, `[curiously]`, `[sarcastic]`, `[mischievously]`, `[wistful]`, `[warm]`, `[warmly]`, `[warm tone]`, `[gentle]`, `[confidently]`, `[sincerely]`, `[annoyed]`, `[resigned tone]`, `[deadpan]`, `[smiling]`, `[intense]`
 
 **Delivery Control:**
 `[whispers]`, `[shouts]`, `[pause]`, `[rushed]`, `[slows down]`, `[emphasized]`, `[deliberately]`, `[softly]`, `[drawn out]`, `[rapid-fire]`, `[timidly]`, `[continues after a beat]`

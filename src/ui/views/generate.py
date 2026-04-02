@@ -131,7 +131,7 @@ def _build_brief() -> CreativeBrief:
     tts_model = TTS_MODEL_OPTIONS.get(tts_model_name, "eleven_v3")
 
     voice_style_name = st.session_state.get("voice_style_name", "Auto (LLM decides)")
-    voice_style = VOICE_STYLE_OPTIONS.get(voice_style_name, "auto")
+    voice_style = VOICE_STYLE_OPTIONS.get(voice_style_name, "auto") if tts_model == "eleven_v3" else "auto"
 
     default_transition = st.session_state.get("default_transition", "None")
     if default_transition == "None":

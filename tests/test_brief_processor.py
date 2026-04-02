@@ -737,3 +737,33 @@ class TestPromptSelection:
         call_args = provider.call.call_args
         system_prompt = call_args[0][0]
         assert "Lean toward high energy" not in system_prompt
+
+
+class TestPromptSelectionEdgeCases:
+    def test_v3_prompt_missing_falls_back_to_base(self, monkeypatch):
+        """When V3 prompt file is missing, V3 requests use base prompt."""
+        monkeypatch.setattr(
+            "src.pipeline.brief_processor._PROMPT_V3_PATH",
+            Path("/nonexistent/prompt_v3.md"),
+        )
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
+        brief = _make_brief(tts_model="eleven_v3")
+        processor.process(brief)
+
+        call_args = provider.call.call_args
+        system_prompt = call_args[0][0]
+        # Should use base prompt (no V3 markers)
+        assert "Audio Tags" not in system_prompt
+        assert "[square brackets]" not in system_prompt
+
+    def test_empty_voice_style_falls_back_to_auto(self):
+        """Empty string voice_style should fall back to auto."""
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
+        brief = _make_brief(tts_model="eleven_v3", voice_style="")
+        processor.process(brief)
+
+        call_args = provider.call.call_args
+        system_prompt = call_args[0][0]
+        assert "No stylistic constraints" in system_prompt

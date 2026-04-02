@@ -260,6 +260,11 @@ class BriefProcessor:
             guidance = VOICE_STYLE_GUIDANCE[style_key]
             system_prompt = self._system_prompt_v3.replace("{voice_style_guidance}", guidance)
         else:
+            if brief.tts_model == "eleven_v3" and self._system_prompt_v3 is None:
+                logger.warning(
+                    "V3 prompt unavailable; using base prompt for tts_model=%s",
+                    brief.tts_model,
+                )
             system_prompt = self._system_prompt
 
         if brief.brief_text:
