@@ -15,10 +15,15 @@ class CaptionStyle:
     primary_color: str = "&H00FFFFFF"
     highlight_color: str | None = None
     outline_color: str = "&H00000000"
+    back_color: str = "&H00000000"
     outline_width: int = 3
+    border_style: int = 1
     shadow_depth: int = 0
+    bold: int = 0
     position: str = "bottom"
     margin_v: int = 350
+    margin_l: int = 0
+    margin_r: int = 0
     animation: str = "word"
 
     BOLD_WHITE: ClassVar[CaptionStyle]
@@ -119,10 +124,10 @@ class CaptionGenerator:
         lines.append(
             f"Style: Default,{style.font_name},{style.font_size},"
             f"{ass_primary},{ass_secondary},"
-            f"{style.outline_color},&H00000000,"
-            f"0,0,0,0,100,100,0,0,1,"
+            f"{style.outline_color},{style.back_color},"
+            f"{style.bold},0,0,0,100,100,0,0,{style.border_style},"
             f"{style.outline_width},{style.shadow_depth},{alignment},"
-            f"0,0,{style.margin_v},1"
+            f"{style.margin_l},{style.margin_r},{style.margin_v},1"
         )
         lines.append("")
 

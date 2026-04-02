@@ -148,6 +148,55 @@ def test_generate_empty_timestamps():
     assert "Dialogue:" not in result
 
 
+def test_caption_style_new_field_defaults():
+    style = CaptionStyle()
+    assert style.back_color == "&H00000000"
+    assert style.border_style == 1
+    assert style.bold == 0
+    assert style.margin_l == 0
+    assert style.margin_r == 0
+
+
+def test_caption_style_custom_new_fields():
+    style = CaptionStyle(
+        back_color="&H80000000",
+        border_style=3,
+        bold=-1,
+        margin_l=60,
+        margin_r=60,
+    )
+    assert style.back_color == "&H80000000"
+    assert style.border_style == 3
+    assert style.bold == -1
+    assert style.margin_l == 60
+    assert style.margin_r == 60
+
+
+def test_generate_border_style_3_in_output():
+    ts = _make_timestamps(2)
+    style = CaptionStyle(border_style=3, back_color="&H80000000")
+    gen = CaptionGenerator()
+    result = gen.generate(ts, style=style)
+    assert ",3," in result  # border_style=3
+    assert "&H80000000" in result  # back_color visible
+
+
+def test_generate_bold_in_output():
+    ts = _make_timestamps(2)
+    style = CaptionStyle(bold=-1)
+    gen = CaptionGenerator()
+    result = gen.generate(ts, style=style)
+    assert ",-1,0,0,0," in result  # bold=-1, italic=0, underline=0, strikeout=0
+
+
+def test_generate_margins_in_output():
+    ts = _make_timestamps(2)
+    style = CaptionStyle(margin_l=60, margin_r=60, margin_v=0, position="center")
+    gen = CaptionGenerator()
+    result = gen.generate(ts, style=style)
+    assert ",60,60,0," in result
+
+
 def test_save_writes_file(tmp_path):
     gen = CaptionGenerator()
     content = gen.generate(_make_timestamps(3))
