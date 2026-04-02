@@ -44,6 +44,7 @@ __all__ = [
     "PipelineRunner",
     "VOICE_OPTIONS",
     "TTS_MODEL_OPTIONS",
+    "VOICE_STYLE_OPTIONS",
     "get_voice_meta",
     "CreativeBrief",
     "ScriptSegment",
@@ -78,6 +79,19 @@ def get_voice_meta(name: str) -> dict | None:
 TTS_MODEL_OPTIONS: dict[str, str] = {
     "Eleven V3 (latest)": "eleven_v3",
     "Multilingual V2": "eleven_multilingual_v2",
+}
+
+VOICE_STYLE_OPTIONS: dict[str, str] = {
+    "Auto (LLM decides)": "auto",
+    "Energetic & Upbeat": "energetic",
+    "Calm & Trustworthy": "calm",
+    "Urgent & Direct": "urgent",
+    "Playful & Fun": "playful",
+    "Cinematic & Dramatic": "cinematic",
+    "Warm & Friendly": "warm",
+    "Mysterious & Intriguing": "mysterious",
+    "Professional & Polished": "professional",
+    "Raw & Authentic": "raw",
 }
 
 
@@ -502,6 +516,10 @@ class PipelineRunner:
     def get_tts_model_options(self) -> dict[str, str]:
         """Available TTS model display-name → model-id mapping."""
         return dict(TTS_MODEL_OPTIONS)
+
+    def get_voice_style_options(self) -> dict[str, str]:
+        """Available voice style display-name → style-slug mapping."""
+        return dict(VOICE_STYLE_OPTIONS)
 
     def asset_count(self) -> int:
         """Total number of assets in the database."""

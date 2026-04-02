@@ -106,6 +106,23 @@ class TestOptionAccessors:
         mocks["db"].count.return_value = 42
         assert runner.asset_count() == 42
 
+    def test_get_voice_style_options(self):
+        runner, _ = _make_runner()
+        styles = runner.get_voice_style_options()
+        assert isinstance(styles, dict)
+        assert len(styles) >= 10
+        assert "Auto (LLM decides)" in styles
+        assert styles["Auto (LLM decides)"] == "auto"
+        assert "Energetic & Upbeat" in styles
+        assert styles["Energetic & Upbeat"] == "energetic"
+
+    def test_voice_style_options_returns_copy(self):
+        runner, _ = _make_runner()
+        s1 = runner.get_voice_style_options()
+        s1["Fake"] = "xxx"
+        s2 = runner.get_voice_style_options()
+        assert "Fake" not in s2
+
 
 # ------------------------------------------------------------------
 # Delegation methods
