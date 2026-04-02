@@ -12,7 +12,8 @@ from src.ffmpeg.music_mixer import DEFAULT_MUSIC_DIR, probe_duration, discover_m
 from src.pipeline.llm_provider import LLMOverloadedError
 from src.ffmpeg.transitions import CURATED_TRANSITIONS, TRANSITION_CATEGORIES
 from src.ui.pipeline_runner import (
-    CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig, VOICE_OPTIONS, TTS_MODEL_OPTIONS,
+    CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig,
+    VOICE_OPTIONS, TTS_MODEL_OPTIONS, VOICE_STYLE_OPTIONS,
 )
 from src.ui.state import reset_to_step
 from src.voiceover.segment_mapper import map_words_to_segments
@@ -129,6 +130,9 @@ def _build_brief() -> CreativeBrief:
     tts_model_name = st.session_state.get("tts_model_name", "Eleven V3 (latest)")
     tts_model = TTS_MODEL_OPTIONS.get(tts_model_name, "eleven_v3")
 
+    voice_style_name = st.session_state.get("voice_style_name", "Auto (LLM decides)")
+    voice_style = VOICE_STYLE_OPTIONS.get(voice_style_name, "auto")
+
     default_transition = st.session_state.get("default_transition", "None")
     if default_transition == "None":
         default_transition = None
@@ -173,6 +177,7 @@ def _build_brief() -> CreativeBrief:
     kwargs.update(
         voice_id=voice_id,
         tts_model=tts_model,
+        voice_style=voice_style,
         caption_style=st.session_state.get("caption_style", "bold_white"),
         tags=tags,
     )
