@@ -37,6 +37,8 @@ python -m src.cli ingest --help
 python scripts/fetch_voices.py
 ```
 
+Voices appear in the sidebar with gender markers (e.g., "Sarah - Mature, Reassuring, Confident · W"). Default is Sarah (W).
+
 ## Architecture
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full module map and data flow.
