@@ -231,6 +231,8 @@ class BriefProcessor:
             if _PROMPT_V3_PATH.exists()
             else None
         )
+        if self._system_prompt_v3 is None:
+            logger.warning("V3 prompt not found at %s; V3 requests will use base prompt", _PROMPT_V3_PATH)
 
     def _call_llm(self, messages: list[dict]) -> tuple[dict, float]:
         """Call LLM via provider and return parsed JSON response with cost."""
