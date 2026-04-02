@@ -218,16 +218,16 @@ def test_save_writes_file(tmp_path):
 
 class TestColorConversion:
     def test_rgb_to_ass_white(self):
-        assert rgb_hex_to_ass("#FFFFFF") == "&H00FFFFFF&"
+        assert rgb_hex_to_ass("#FFFFFF") == "&H00FFFFFF"
 
     def test_rgb_to_ass_red(self):
-        assert rgb_hex_to_ass("#FF0000") == "&H000000FF&"
+        assert rgb_hex_to_ass("#FF0000") == "&H000000FF"
 
     def test_rgb_to_ass_green(self):
-        assert rgb_hex_to_ass("#00FF00") == "&H0000FF00&"
+        assert rgb_hex_to_ass("#00FF00") == "&H0000FF00"
 
     def test_rgb_to_ass_blue(self):
-        assert rgb_hex_to_ass("#0000FF") == "&H00FF0000&"
+        assert rgb_hex_to_ass("#0000FF") == "&H00FF0000"
 
     def test_ass_to_rgb_white(self):
         assert ass_to_rgb_hex("&H00FFFFFF&") == "#FFFFFF"
