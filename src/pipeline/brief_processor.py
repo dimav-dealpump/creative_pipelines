@@ -16,6 +16,79 @@ VALID_ANCHOR_MODES = ("first_clip", "reference_clip", "average")
 logger = logging.getLogger(__name__)
 
 _PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "brief_processor.md"
+_PROMPT_V3_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "brief_processor_v3.md"
+
+VOICE_STYLE_GUIDANCE: dict[str, str] = {
+    "auto": (
+        "Choose audio tags, delivery style, and pacing entirely based on the "
+        "brief's content. Use the full range of available tags freely. No "
+        "stylistic constraints — just make it sound great."
+    ),
+    "energetic": (
+        "Lean toward high energy. Suggested: [excited], [cheerfully], [laughs], "
+        "[gasps]. Fast pacing with — interruptions and short punchy lines. But "
+        "vary the rhythm — drop in a [pause] or [softly] moment for contrast "
+        "when it serves the story. Feel free to mix in other tags and delivery "
+        "shifts wherever the script benefits."
+    ),
+    "calm": (
+        "Lean toward serenity and reassurance. Suggested: [calm], [softly], "
+        "[warm tone], [gentle]. Use [pause] and ... for breathing room. Longer "
+        "flowing sentences. But don't flatten — let genuine moments of warmth or "
+        "quiet excitement come through. Feel free to mix in other tags and "
+        "delivery shifts wherever the script benefits."
+    ),
+    "urgent": (
+        "Lean toward urgency and impact. Suggested: [rushed], [emphasized], "
+        "[dramatic tone], [intense]. Short sentences, — cuts, [pause] before key "
+        "reveals. But balance — relentless urgency numbs; a brief [softly] or "
+        "... moment before the climax hits harder. Feel free to mix in other "
+        "tags and delivery shifts wherever the script benefits."
+    ),
+    "playful": (
+        "Lean toward fun and lightness. Suggested: [playfully], [mischievously], "
+        "[giggle], [laughs softly]. Conversational rhythm, surprises, — asides. "
+        "But ground it — a [sincerely] or [warmly] moment keeps playful from "
+        "becoming silly. Feel free to mix in other tags and delivery shifts "
+        "wherever the script benefits."
+    ),
+    "cinematic": (
+        "Lean toward grandeur and gravitas. Suggested: [dramatic tone], "
+        "[documentary style], [pause], [inner monologue]. Build tension with "
+        "... trailing moments. But let the story breathe — not every line needs "
+        "weight; contrast with lighter [curiously] or [softly] beats. Feel free "
+        "to mix in other tags and delivery shifts wherever the script benefits."
+    ),
+    "warm": (
+        "Lean toward approachability and genuine connection. Suggested: [warmly], "
+        "[smiling], [cheerfully], [laughs softly]. Natural conversational flow, "
+        "like talking to a good friend. But keep it real — a [sighs] or "
+        "[hesitates] moment adds authenticity. Feel free to mix in other tags "
+        "and delivery shifts wherever the script benefits."
+    ),
+    "mysterious": (
+        "Lean toward intrigue and tension. Suggested: [whispers], [pause], "
+        "[curious], [dramatic tone]. Use ... trailing speech and slow reveals. "
+        "But don't be monotone — surprise the listener with unexpected [excited] "
+        "or [laughs] shifts. Feel free to mix in other tags and delivery shifts "
+        "wherever the script benefits."
+    ),
+    "professional": (
+        "Lean toward authority and clarity. Suggested: [confidently], "
+        "[deliberately], [calm], [emphasized]. Measured pacing, clean delivery. "
+        "But not robotic — weave in [warmly] or a subtle [pause] to keep the "
+        "human connection. Feel free to mix in other tags and delivery shifts "
+        "wherever the script benefits."
+    ),
+    "raw": (
+        "Lean toward unpolished realness. Suggested: [hesitates], [sighs], "
+        "[clears throat], [stammers]. Natural speech patterns with — "
+        "self-corrections and ... trailing thoughts. Like someone talking to a "
+        "friend, not performing. But don't overdo imperfection — the message "
+        "still needs to land. Feel free to mix in other tags and delivery shifts "
+        "wherever the script benefits."
+    ),
+}
 
 
 @dataclass
@@ -153,6 +226,11 @@ class BriefProcessor:
                 "Ensure prompts/brief_processor.md exists at the project root."
             )
         self._system_prompt = _PROMPT_PATH.read_text(encoding="utf-8")
+        self._system_prompt_v3 = (
+            _PROMPT_V3_PATH.read_text(encoding="utf-8")
+            if _PROMPT_V3_PATH.exists()
+            else None
+        )
 
     def _call_llm(self, messages: list[dict]) -> tuple[dict, float]:
         """Call LLM via provider and return parsed JSON response with cost."""
@@ -168,6 +246,14 @@ class BriefProcessor:
 
     def process(self, brief: CreativeBrief) -> ProcessedBrief:
         """Transform a creative brief into a processed brief with timed segments."""
+        # Select prompt based on TTS model
+        if brief.tts_model == "eleven_v3" and self._system_prompt_v3:
+            style_key = brief.voice_style if brief.voice_style in VOICE_STYLE_GUIDANCE else "auto"
+            guidance = VOICE_STYLE_GUIDANCE[style_key]
+            system_prompt = self._system_prompt_v3.replace("{voice_style_guidance}", guidance)
+        else:
+            system_prompt = self._system_prompt
+
         if brief.brief_text:
             user_msg = (
                 f"Brief: {brief.brief_text}\n"
@@ -185,7 +271,7 @@ class BriefProcessor:
                 f"Target duration: {brief.duration_target} seconds"
             )
         messages = [
-            {"role": "system", "content": self._system_prompt},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_msg},
         ]
         raw, cost = self._call_llm(messages)

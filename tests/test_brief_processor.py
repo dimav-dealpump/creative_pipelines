@@ -667,3 +667,73 @@ class TestVoiceStyleField:
             creative_direction="d", voice_style="energetic",
         )
         assert brief.voice_style == "energetic"
+
+
+class TestPromptSelection:
+    def test_v3_model_uses_v3_prompt(self):
+        """When tts_model is eleven_v3, BriefProcessor should use V3 prompt."""
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
+        brief = _make_brief(tts_model="eleven_v3")
+        processor.process(brief)
+
+        call_args = provider.call.call_args
+        system_prompt = call_args[0][0]
+        assert "[square brackets]" in system_prompt
+        assert "Audio Tags" in system_prompt
+
+    def test_v2_model_uses_base_prompt(self):
+        """When tts_model is eleven_multilingual_v2, use base prompt without tags."""
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
+        brief = _make_brief(tts_model="eleven_multilingual_v2")
+        processor.process(brief)
+
+        call_args = provider.call.call_args
+        system_prompt = call_args[0][0]
+        assert "Audio Tags" not in system_prompt
+        assert "[square brackets]" not in system_prompt
+
+    def test_v3_prompt_contains_style_guidance(self):
+        """V3 prompt should have voice_style_guidance injected."""
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
+        brief = _make_brief(tts_model="eleven_v3", voice_style="energetic")
+        processor.process(brief)
+
+        call_args = provider.call.call_args
+        system_prompt = call_args[0][0]
+        assert "Lean toward high energy" in system_prompt
+
+    def test_v3_auto_style_gives_freedom(self):
+        """Auto style should tell LLM to decide freely."""
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
+        brief = _make_brief(tts_model="eleven_v3", voice_style="auto")
+        processor.process(brief)
+
+        call_args = provider.call.call_args
+        system_prompt = call_args[0][0]
+        assert "No stylistic constraints" in system_prompt
+
+    def test_unknown_style_falls_back_to_auto(self):
+        """Unknown voice_style should fall back to auto guidance."""
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
+        brief = _make_brief(tts_model="eleven_v3", voice_style="nonexistent_style")
+        processor.process(brief)
+
+        call_args = provider.call.call_args
+        system_prompt = call_args[0][0]
+        assert "No stylistic constraints" in system_prompt
+
+    def test_v2_ignores_voice_style(self):
+        """V2 model should not inject any style guidance even if voice_style is set."""
+        provider = _make_mock_provider(MOCK_LLM_RESPONSE)
+        processor = BriefProcessor(provider=provider)
+        brief = _make_brief(tts_model="eleven_multilingual_v2", voice_style="energetic")
+        processor.process(brief)
+
+        call_args = provider.call.call_args
+        system_prompt = call_args[0][0]
+        assert "Lean toward high energy" not in system_prompt
