@@ -13,7 +13,7 @@ if _PROJECT_ROOT not in sys.path:
 
 import streamlit as st  # noqa: E402
 
-from src.ui.pipeline_runner import PipelineRunner, get_voice_meta  # noqa: E402
+from src.ui.pipeline_runner import PipelineRunner, get_voice_meta, TTS_MODEL_OPTIONS  # noqa: E402
 from src.ui.state import init_state  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
@@ -92,6 +92,19 @@ def main() -> None:
 
     tts_models = list(runner.get_tts_model_options().keys())
     st.sidebar.selectbox("TTS Model", tts_models, key="tts_model_name")
+
+    voice_style_names = list(runner.get_voice_style_options().keys())
+    _is_v3 = TTS_MODEL_OPTIONS.get(
+        st.session_state.get("tts_model_name", "Eleven V3 (latest)"), ""
+    ) == "eleven_v3"
+    st.sidebar.selectbox(
+        "Voice Style",
+        voice_style_names,
+        key="voice_style_name",
+        disabled=not _is_v3,
+    )
+    if not _is_v3:
+        st.sidebar.caption("Voice styles require Eleven V3")
 
     st.sidebar.slider("Target Duration (s)", 15, 60, 30, key="duration_target")
     st.sidebar.slider(
