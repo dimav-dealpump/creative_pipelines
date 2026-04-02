@@ -15,7 +15,7 @@ from pathlib import Path
 
 from src.assets.database import AssetDatabase
 from src.assets.embeddings import EmbeddingService
-from src.captions.ass_generator import CAPTION_PRESETS
+from src.captions.ass_generator import CAPTION_PRESETS, CaptionStyle
 from src.config import settings
 from src.ffmpeg.transitions import TransitionEffect, TransitionType
 from src.pipeline.transition_utils import (
@@ -103,7 +103,7 @@ class Stage2Pipeline:
         start = time.monotonic()
 
         # Validate rendering params early (before spending on LLM/embedding calls)
-        if brief.caption_style not in CAPTION_PRESETS:
+        if isinstance(brief.caption_style, str) and brief.caption_style not in CAPTION_PRESETS:
             raise ValueError(
                 f"Unknown caption_style '{brief.caption_style}'. "
                 f"Available: {', '.join(sorted(CAPTION_PRESETS))}"
@@ -300,12 +300,15 @@ class Stage2Pipeline:
         voiceover: VoiceoverResult | None = None,
     ) -> RenderBrief:
         """Convert Stage2 types into a Stage1 RenderBrief."""
-        caption_style = CAPTION_PRESETS.get(brief.caption_style)
-        if caption_style is None:
-            raise ValueError(
-                f"Unknown caption_style '{brief.caption_style}'. "
-                f"Available: {', '.join(sorted(CAPTION_PRESETS))}"
-            )
+        if isinstance(brief.caption_style, CaptionStyle):
+            caption_style = brief.caption_style
+        else:
+            caption_style = CAPTION_PRESETS.get(brief.caption_style)
+            if caption_style is None:
+                raise ValueError(
+                    f"Unknown caption_style '{brief.caption_style}'. "
+                    f"Available: {', '.join(sorted(CAPTION_PRESETS))}"
+                )
 
         return RenderBrief(
             script_text=processed.full_script,

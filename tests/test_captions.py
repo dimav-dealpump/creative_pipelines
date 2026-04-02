@@ -321,6 +321,22 @@ def test_generate_tiktok_classic_ass_output():
     assert "&H80000000" in result  # back_color
 
 
+class TestCaptionStylePipelineAcceptance:
+    """Verify CreativeBrief accepts both string and CaptionStyle for caption_style."""
+
+    def test_creative_brief_accepts_string(self):
+        from src.pipeline.brief_processor import CreativeBrief
+        brief = CreativeBrief(hook_text="Test hook", caption_style="bold_white")
+        assert brief.caption_style == "bold_white"
+
+    def test_creative_brief_accepts_caption_style_object(self):
+        from src.pipeline.brief_processor import CreativeBrief
+        style = CaptionStyle(font_size=72, position="center")
+        brief = CreativeBrief(hook_text="Test hook", caption_style=style)
+        assert isinstance(brief.caption_style, CaptionStyle)
+        assert brief.caption_style.font_size == 72
+
+
 class TestSafeZone:
     def test_safe_zone_keys(self):
         assert set(SAFE_ZONE.keys()) == {"top", "bottom", "left", "right"}

@@ -18,7 +18,7 @@ from uuid import UUID
 from src.assets.database import AssetDatabase, AssetRecord, GeneratedVideoRecord, SourceVideoRecord
 from src.assets.embeddings import EmbeddingService
 from src.assets.ingest import AssetIngestor
-from src.captions.ass_generator import CAPTION_PRESETS
+from src.captions.ass_generator import CAPTION_PRESETS, CaptionStyle
 from src.config import settings
 from src.ffmpeg.transitions import TransitionEffect, TransitionType, get_available_transitions
 from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult
@@ -205,12 +205,15 @@ class PipelineRunner:
                 selection.segment_assets, temp_dir, transition_overlap,
             )
 
-            caption_style = CAPTION_PRESETS.get(brief.caption_style)
-            if caption_style is None:
-                raise ValueError(
-                    f"Unknown caption_style '{brief.caption_style}'. "
-                    f"Available: {', '.join(sorted(CAPTION_PRESETS))}"
-                )
+            if isinstance(brief.caption_style, CaptionStyle):
+                caption_style = brief.caption_style
+            else:
+                caption_style = CAPTION_PRESETS.get(brief.caption_style)
+                if caption_style is None:
+                    raise ValueError(
+                        f"Unknown caption_style '{brief.caption_style}'. "
+                        f"Available: {', '.join(sorted(CAPTION_PRESETS))}"
+                    )
 
             render_brief = RenderBrief(
                 script_text=processed.full_script,

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from src.captions.ass_generator import CaptionStyle
 from src.pipeline.llm_provider import LLMProvider, create_llm_provider
 
 SegmentType = Literal["hook", "body", "cta"]
@@ -110,7 +111,7 @@ class CreativeBrief:
     voice_id: str = "default"
     tts_model: str = "eleven_v3"
     voice_style: str = "auto"
-    caption_style: str = "bold_white"
+    caption_style: str | CaptionStyle = "bold_white"
     background_music_path: Path | None = None
     music_volume: float = 0.2
     music_fade_in: float = 2.0
