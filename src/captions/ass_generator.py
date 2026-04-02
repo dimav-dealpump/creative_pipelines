@@ -115,13 +115,17 @@ SAFE_ZONE = {
 def rgb_hex_to_ass(hex_color: str) -> str:
     """Convert '#RRGGBB' to ASS '&H00BBGGRR' format (alpha=00, opaque)."""
     hex_color = hex_color.lstrip("#").upper()
+    if len(hex_color) != 6:
+        raise ValueError(f"Expected 6-char hex color, got: '{hex_color}'")
     r, g, b = hex_color[0:2], hex_color[2:4], hex_color[4:6]
     return f"&H00{b}{g}{r}"
 
 
 def ass_to_rgb_hex(ass_color: str) -> str:
-    """Convert ASS '&HAABBGGRR&' to '#RRGGBB' format (alpha stripped)."""
-    inner = ass_color.replace("&H", "").replace("&", "").upper()
+    """Convert ASS '&HAABBGGRR' to '#RRGGBB' format (alpha stripped)."""
+    inner = ass_color.upper().replace("&H", "").replace("&", "")
+    if len(inner) != 8:
+        raise ValueError(f"Expected 8-char ASS color body, got: '{inner}' from '{ass_color}'")
     # inner is AABBGGRR — skip alpha (first 2 chars)
     bb, gg, rr = inner[2:4], inner[4:6], inner[6:8]
     return f"#{rr}{gg}{bb}"

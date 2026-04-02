@@ -243,6 +243,17 @@ class TestColorConversion:
         # Alpha byte is skipped
         assert ass_to_rgb_hex("&H80000000&") == "#000000"
 
+    def test_rgb_to_ass_invalid_short(self):
+        with pytest.raises(ValueError):
+            rgb_hex_to_ass("#FFF")
+
+    def test_ass_to_rgb_invalid(self):
+        with pytest.raises(ValueError):
+            ass_to_rgb_hex("invalid")
+
+    def test_ass_to_rgb_lowercase_input(self):
+        assert ass_to_rgb_hex("&h00ffffff") == "#FFFFFF"
+
 
 import re
 
