@@ -654,3 +654,16 @@ class TestCreativeBriefTrimFields:
         )
         assert brief.music_trim_start == 5.0
         assert brief.music_trim_end is None
+
+
+class TestVoiceStyleField:
+    def test_voice_style_defaults_to_auto(self):
+        brief = CreativeBrief(hook_text="h", body_text="b", cta_text="c", creative_direction="d")
+        assert brief.voice_style == "auto"
+
+    def test_voice_style_can_be_set(self):
+        brief = CreativeBrief(
+            hook_text="h", body_text="b", cta_text="c",
+            creative_direction="d", voice_style="energetic",
+        )
+        assert brief.voice_style == "energetic"
