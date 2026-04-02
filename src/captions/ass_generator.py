@@ -113,7 +113,7 @@ SAFE_ZONE = {
 
 
 def rgb_hex_to_ass(hex_color: str) -> str:
-    """Convert '#RRGGBB' to ASS '&H00BBGGRR&' format (alpha=00, opaque)."""
+    """Convert '#RRGGBB' to ASS '&H00BBGGRR' format (alpha=00, opaque)."""
     hex_color = hex_color.lstrip("#").upper()
     r, g, b = hex_color[0:2], hex_color[2:4], hex_color[4:6]
     return f"&H00{b}{g}{r}"

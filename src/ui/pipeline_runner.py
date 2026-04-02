@@ -6,6 +6,7 @@ logic for the UI render flow.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import shutil
@@ -255,7 +256,7 @@ class PipelineRunner:
         """
         # Build settings snapshot from brief
         settings_snapshot = {
-            "caption_style": brief.caption_style,
+            "caption_style": dataclasses.asdict(brief.caption_style) if isinstance(brief.caption_style, CaptionStyle) else brief.caption_style,
             "voice_id": brief.voice_id,
             "tts_model": brief.tts_model,
             "voice_style": brief.voice_style,
