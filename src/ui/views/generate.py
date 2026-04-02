@@ -451,18 +451,6 @@ def _render_step1() -> None:
     _preset_key = st.session_state.get("caption_style", "bold_white")
     _preset = CAPTION_PRESETS.get(_preset_key, CaptionStyle.BOLD_WHITE)
 
-    # Caption preview
-    _preview_color = ass_to_rgb_hex(_preset.primary_color)
-    _preview_size = max(16, min(36, _preset.font_size // 2))
-    st.markdown(
-        f'<div style="text-align:center; padding:12px 20px; '
-        f'background:#1a1a2e; border-radius:8px; margin-bottom:8px;">'
-        f'<span style="color:{_preview_color}; font-size:{_preview_size}px; '
-        f'font-weight:bold; letter-spacing:0.5px;">'
-        f'This is how your captions look</span></div>',
-        unsafe_allow_html=True,
-    )
-
     with st.expander("Customize captions"):
         _font_names = list(CAPTION_FONTS.keys())
         _saved_font = _form_val("caption_font_name", _preset.font_name)
@@ -535,6 +523,30 @@ def _render_step1() -> None:
                 value=ass_to_rgb_hex(_form_val("caption_back_color", _preset.back_color)),
                 key="caption_back_color_picker",
             )
+
+    # Caption preview — reads live widget values from session state
+    _pv_color = st.session_state.get("caption_text_color_picker") or ass_to_rgb_hex(_preset.primary_color)
+    _pv_font = st.session_state.get("caption_font_name") or _preset.font_name
+    _pv_size = st.session_state.get("caption_font_size") or _preset.font_size
+    _pv_outline = st.session_state.get("caption_outline_color_picker") or ass_to_rgb_hex(_preset.outline_color)
+    _pv_outline_w = st.session_state.get("caption_outline_width")
+    _pv_outline_w = _pv_outline_w if _pv_outline_w is not None else _preset.outline_width
+    _pv_display_size = max(16, min(40, _pv_size // 2))
+    _pv_bold = "bold" if _preset.bold == -1 else "normal"
+    _pv_shadow = f"-1px -1px 0 {_pv_outline}, 1px -1px 0 {_pv_outline}, -1px 1px 0 {_pv_outline}, 1px 1px 0 {_pv_outline}" if _pv_outline_w > 0 else "none"
+    _pv_use_box = st.session_state.get("caption_use_box", _preset.border_style == 3)
+    _pv_bg = st.session_state.get("caption_back_color_picker", "#000000") if _pv_use_box else "transparent"
+    _pv_bg_style = f"background:{_pv_bg}; padding:4px 12px; border-radius:4px; display:inline-block;" if _pv_use_box else ""
+    st.markdown(
+        f'<div style="text-align:center; padding:16px 20px; '
+        f'background:#1a1a2e; border-radius:8px; margin:8px 0;">'
+        f'<div style="{_pv_bg_style}">'
+        f'<span style="color:{_pv_color}; font-size:{_pv_display_size}px; '
+        f'font-family:\'{_pv_font}\', sans-serif; font-weight:{_pv_bold}; '
+        f'text-shadow:{_pv_shadow}; letter-spacing:0.5px;">'
+        f'This is how your captions look</span></div></div>',
+        unsafe_allow_html=True,
+    )
 
     if st.button("Process Brief", disabled=st.session_state.get("running", False)):
         runner = _get_runner()
