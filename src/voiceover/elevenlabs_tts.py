@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +62,18 @@ def _chars_to_words(
         ))
 
     return words
+
+
+_AUDIO_TAG_RE = re.compile(r"^\[.*\]$")
+
+
+def _strip_audio_tags(words: list[WordTimestamp]) -> list[WordTimestamp]:
+    """Remove V3 audio tags (e.g. [sighs], [excited]) from word timestamps.
+
+    Tags are square-bracketed words that ElevenLabs V3 interprets as stage
+    directions rather than spoken text. They should not appear in captions.
+    """
+    return [w for w in words if not _AUDIO_TAG_RE.match(w.word)]
 
 
 def _distribute_words(text: str, duration_seconds: float) -> list[WordTimestamp]:
@@ -171,6 +184,8 @@ class VoiceoverGenerator:
         else:
             logger.warning("No alignment data, falling back to even distribution")
             word_timestamps = _distribute_words(text, duration)
+
+        word_timestamps = _strip_audio_tags(word_timestamps)
 
         return VoiceoverResult(
             audio_path=output_path,

@@ -10,6 +10,7 @@ from src.voiceover.elevenlabs_tts import (
     WordTimestamp,
     _chars_to_words,
     _distribute_words,
+    _strip_audio_tags,
 )
 
 
@@ -281,3 +282,90 @@ def test_v2_allows_longer_text(tmp_path):
         gen.generate(text=text, voice_id="v", output_path=output)
 
     mock_client.text_to_speech.convert_with_timestamps.assert_called_once()
+
+
+# --- _strip_audio_tags tests ---
+
+
+def test_strip_audio_tags_removes_tags():
+    words = [
+        WordTimestamp(word="[sighs]", start_ms=0, end_ms=100),
+        WordTimestamp(word="Hello", start_ms=100, end_ms=300),
+        WordTimestamp(word="[excited]", start_ms=300, end_ms=400),
+        WordTimestamp(word="world", start_ms=400, end_ms=600),
+    ]
+    result = _strip_audio_tags(words)
+    assert len(result) == 2
+    assert result[0].word == "Hello"
+    assert result[1].word == "world"
+
+
+def test_strip_audio_tags_keeps_normal_words():
+    words = [
+        WordTimestamp(word="Hello", start_ms=0, end_ms=200),
+        WordTimestamp(word="world", start_ms=200, end_ms=400),
+    ]
+    result = _strip_audio_tags(words)
+    assert len(result) == 2
+
+
+def test_strip_audio_tags_keeps_brackets_in_words():
+    """Words containing brackets but not fully wrapped should be kept."""
+    words = [
+        WordTimestamp(word="hello[world", start_ms=0, end_ms=200),
+        WordTimestamp(word="test]", start_ms=200, end_ms=400),
+    ]
+    result = _strip_audio_tags(words)
+    assert len(result) == 2
+
+
+def test_strip_audio_tags_removes_multi_word_tags():
+    words = [
+        WordTimestamp(word="[laughs softly]", start_ms=0, end_ms=100),
+        WordTimestamp(word="That's", start_ms=100, end_ms=300),
+        WordTimestamp(word="funny", start_ms=300, end_ms=500),
+    ]
+    result = _strip_audio_tags(words)
+    assert len(result) == 2
+    assert result[0].word == "That's"
+
+
+def test_strip_audio_tags_empty_list():
+    assert _strip_audio_tags([]) == []
+
+
+def test_strip_audio_tags_all_tags():
+    words = [
+        WordTimestamp(word="[pause]", start_ms=0, end_ms=100),
+        WordTimestamp(word="[whispers]", start_ms=100, end_ms=200),
+    ]
+    result = _strip_audio_tags(words)
+    assert len(result) == 0
+
+
+def test_generate_strips_tags_from_timestamps(tmp_path):
+    """Tags in word timestamps should be stripped during generate()."""
+    mock_client = MagicMock()
+    response = MagicMock()
+    response.audio_base_64 = base64.b64encode(b"fake-mp3-data").decode()
+    # Simulate V3 alignment that includes tag characters
+    response.alignment.characters = [
+        "[", "s", "i", "g", "h", "s", "]", " ", "H", "i",
+    ]
+    response.alignment.character_start_times_seconds = [
+        0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.1, 0.15, 0.2,
+    ]
+    response.alignment.character_end_times_seconds = [
+        0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.1, 0.15, 0.2, 0.3,
+    ]
+    mock_client.text_to_speech.convert_with_timestamps.return_value = response
+
+    gen = VoiceoverGenerator(client=mock_client)
+    output = tmp_path / "voice.mp3"
+
+    with patch("src.voiceover.elevenlabs_tts._get_duration", return_value=0.3):
+        result = gen.generate(text="[sighs] Hi", voice_id="v", output_path=output)
+
+    # [sighs] should be stripped, only "Hi" remains
+    assert len(result.word_timestamps) == 1
+    assert result.word_timestamps[0].word == "Hi"
