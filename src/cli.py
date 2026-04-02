@@ -314,7 +314,13 @@ def build_parser() -> argparse.ArgumentParser:
     gen_parser.add_argument("--transition", default=None, help="Transition effect name.")
     gen_parser.add_argument("--transition-duration", type=float, default=0.5, help="Transition duration (default: %(default)s).")
     gen_parser.add_argument("--duration", type=int, default=30, help="Target duration in seconds (default: %(default)s).")
-    gen_parser.add_argument("--caption-style", default="bold_white", help="Caption style preset (default: %(default)s).")
+    gen_parser.add_argument(
+        "--caption-style", default="bold_white",
+        help="Caption style preset: bold_white, yellow_highlight, minimal_clean, "
+             "word_highlight, big_center_white, big_center_yellow, big_center_highlight, "
+             "tiktok_classic, reels_bold, neon_pop, minimal_dark, subtitle_bar "
+             "(default: %(default)s).",
+    )
     gen_parser.add_argument("--voice-id", default="default", help="ElevenLabs voice ID (default: %(default)s).")
     gen_parser.add_argument(
         "--tts-model",
