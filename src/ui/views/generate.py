@@ -696,6 +696,10 @@ def _render_step3() -> None:
         st.warning(f"Style Coherence: {score:.2f} (mixed)")
     else:
         st.error(f"Style Coherence: {score:.2f} (inconsistent)")
+    st.caption(
+        "**Style Coherence** — tech score (0-1) measuring how visually consistent "
+        "the selected clips look together. Higher = more uniform color/lighting/mood."
+    )
 
     # Detect asset reuse across segments
     _asset_segments: dict[str, list[str]] = {}
@@ -759,6 +763,11 @@ def _render_step3() -> None:
                 })
             if rows:
                 st.table(rows)
+                st.caption(
+                    "**Content Score** — how well the clip matches the segment's search query (higher = better match). "
+                    "**Style Score** — how visually similar the clip is to the style anchor (higher = more consistent look). "
+                    "Both are tech scores from 0 to 1."
+                )
 
         # Transition selector between this segment and the next
         if i < len(segment_assets) - 1 and default_transition is not None:
@@ -902,6 +911,11 @@ def _render_step4() -> None:
             "Avg Style": f"{sa.avg_style_score:.2f}",
         })
     st.table(breakdown_rows)
+    st.caption(
+        "**Avg Content** — average relevance of clips to the script. "
+        "**Avg Style** — average visual consistency with the style anchor. "
+        "Tech scores from 0 to 1; higher is better."
+    )
 
     # Download — cache the video bytes so they aren't re-read on every rerun
     if result.output_path.exists():
