@@ -56,6 +56,29 @@ CAPTION_PRESETS: dict[str, CaptionStyle] = {
     "word_highlight": CaptionStyle.WORD_HIGHLIGHT,
 }
 
+# Safe zones for 1080x1920 vertical video (TikTok/Meta/Reels)
+SAFE_ZONE = {
+    "top": 150,      # px from top edge (status bar, platform UI)
+    "bottom": 350,   # px from bottom edge (engagement buttons, swipe zone)
+    "left": 60,      # px from left edge
+    "right": 60,     # px from right edge
+}
+
+
+def rgb_hex_to_ass(hex_color: str) -> str:
+    """Convert '#RRGGBB' to ASS '&H00BBGGRR&' format (alpha=00, opaque)."""
+    hex_color = hex_color.lstrip("#").upper()
+    r, g, b = hex_color[0:2], hex_color[2:4], hex_color[4:6]
+    return f"&H00{b}{g}{r}&"
+
+
+def ass_to_rgb_hex(ass_color: str) -> str:
+    """Convert ASS '&HAABBGGRR&' to '#RRGGBB' format (alpha stripped)."""
+    inner = ass_color.replace("&H", "").replace("&", "").upper()
+    # inner is AABBGGRR — skip alpha (first 2 chars)
+    bb, gg, rr = inner[2:4], inner[4:6], inner[6:8]
+    return f"#{rr}{gg}{bb}"
+
 
 def _group_words(
     word_timestamps: list[WordTimestamp],

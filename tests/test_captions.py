@@ -1,6 +1,15 @@
 import pytest
 
-from src.captions.ass_generator import _format_ass_time, _position_to_alignment, CaptionStyle, _group_words, CaptionGenerator
+from src.captions.ass_generator import (
+    _format_ass_time,
+    _position_to_alignment,
+    CaptionStyle,
+    _group_words,
+    CaptionGenerator,
+    rgb_hex_to_ass,
+    ass_to_rgb_hex,
+    SAFE_ZONE,
+)
 from src.voiceover.elevenlabs_tts import WordTimestamp
 
 
@@ -205,3 +214,40 @@ def test_save_writes_file(tmp_path):
     assert result == out
     assert out.exists()
     assert out.read_text(encoding="utf-8") == content
+
+
+class TestColorConversion:
+    def test_rgb_to_ass_white(self):
+        assert rgb_hex_to_ass("#FFFFFF") == "&H00FFFFFF&"
+
+    def test_rgb_to_ass_red(self):
+        assert rgb_hex_to_ass("#FF0000") == "&H000000FF&"
+
+    def test_rgb_to_ass_green(self):
+        assert rgb_hex_to_ass("#00FF00") == "&H0000FF00&"
+
+    def test_rgb_to_ass_blue(self):
+        assert rgb_hex_to_ass("#0000FF") == "&H00FF0000&"
+
+    def test_ass_to_rgb_white(self):
+        assert ass_to_rgb_hex("&H00FFFFFF&") == "#FFFFFF"
+
+    def test_ass_to_rgb_red(self):
+        assert ass_to_rgb_hex("&H000000FF&") == "#FF0000"
+
+    def test_round_trip(self):
+        for hex_color in ("#FF0000", "#00FF00", "#0000FF", "#ABCDEF"):
+            assert ass_to_rgb_hex(rgb_hex_to_ass(hex_color)) == hex_color.upper()
+
+    def test_ass_to_rgb_with_alpha(self):
+        # Alpha byte is skipped
+        assert ass_to_rgb_hex("&H80000000&") == "#000000"
+
+
+class TestSafeZone:
+    def test_safe_zone_keys(self):
+        assert set(SAFE_ZONE.keys()) == {"top", "bottom", "left", "right"}
+
+    def test_safe_zone_positive_values(self):
+        for key, val in SAFE_ZONE.items():
+            assert isinstance(val, int) and val > 0, f"SAFE_ZONE[{key}] must be positive int"
