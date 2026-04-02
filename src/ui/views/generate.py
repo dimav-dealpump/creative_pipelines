@@ -8,6 +8,9 @@ from pathlib import Path
 
 import streamlit as st
 
+from src.captions.ass_generator import (
+    CAPTION_PRESETS, CaptionStyle, rgb_hex_to_ass, ass_to_rgb_hex,
+)
 from src.ffmpeg.music_mixer import DEFAULT_MUSIC_DIR, probe_duration, discover_music
 from src.pipeline.llm_provider import LLMOverloadedError
 from src.ffmpeg.transitions import CURATED_TRANSITIONS, TRANSITION_CATEGORIES
@@ -19,6 +22,9 @@ from src.ui.state import reset_to_step
 from src.voiceover.segment_mapper import map_words_to_segments
 
 _TRANSITION_GIF_DIR = Path(__file__).resolve().parent.parent / "static" / "transitions"
+
+_POSITION_MAP = {"Bottom": "bottom", "Center": "center", "Top": "top"}
+_POSITION_REVERSE = {v: k for k, v in _POSITION_MAP.items()}
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +76,25 @@ def _save_step1_form() -> None:
         "music_fade": st.session_state.get("music_fade", 2.0),
         "music_trim_start": st.session_state.get("music_trim_start", 0.0),
         "music_trim_end": st.session_state.get("music_trim_end", None),
+        "caption_font_size": st.session_state.get("caption_font_size"),
+        "caption_position": _POSITION_MAP.get(
+            st.session_state.get("caption_position_display", "Bottom"), "bottom"
+        ),
+        "caption_text_color": rgb_hex_to_ass(
+            st.session_state.get("caption_text_color_picker", "#FFFFFF")
+        ) if st.session_state.get("caption_text_color_picker") else None,
+        "caption_outline_color": rgb_hex_to_ass(
+            st.session_state.get("caption_outline_color_picker", "#000000")
+        ) if st.session_state.get("caption_outline_color_picker") else None,
+        "caption_outline_width": st.session_state.get("caption_outline_width"),
+        "caption_animation": "word" if st.session_state.get("caption_animation_radio") == "Word highlight" else "none",
+        "caption_highlight_color": rgb_hex_to_ass(
+            st.session_state.get("caption_highlight_color_picker", "#FFFF00")
+        ) if st.session_state.get("caption_highlight_color_picker") else None,
+        "caption_use_box": st.session_state.get("caption_use_box", False),
+        "caption_back_color": rgb_hex_to_ass(
+            st.session_state.get("caption_back_color_picker", "#000000")
+        ) if st.session_state.get("caption_back_color_picker") else None,
     }
 
 
@@ -116,6 +141,61 @@ def _navigate_to(step: int) -> None:
         _save_step2_form()
     st.session_state["wizard_step"] = step
     st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Caption style resolver
+# ---------------------------------------------------------------------------
+
+def _resolve_caption_style() -> str | CaptionStyle:
+    """Return preset key if no overrides, or a custom CaptionStyle if user customized."""
+    preset_key = st.session_state.get("caption_style", "bold_white")
+    preset = CAPTION_PRESETS.get(preset_key, CaptionStyle.BOLD_WHITE)
+    form = st.session_state.get("_form", {})
+
+    # Check if any caption override differs from preset
+    font_size = form.get("caption_font_size")
+    position = form.get("caption_position")
+    text_color = form.get("caption_text_color")
+    outline_color = form.get("caption_outline_color")
+    outline_width = form.get("caption_outline_width")
+    animation = form.get("caption_animation")
+    highlight_color = form.get("caption_highlight_color")
+    use_box = form.get("caption_use_box")
+    back_color = form.get("caption_back_color")
+
+    has_override = any([
+        font_size is not None and font_size != preset.font_size,
+        position is not None and position != preset.position,
+        text_color is not None and text_color != preset.primary_color,
+        outline_color is not None and outline_color != preset.outline_color,
+        outline_width is not None and outline_width != preset.outline_width,
+        animation is not None and animation != preset.animation,
+        highlight_color is not None and highlight_color != preset.highlight_color,
+        use_box is not None and (use_box != (preset.border_style == 3)),
+        back_color is not None and use_box and back_color != preset.back_color,
+    ])
+
+    if not has_override:
+        return preset_key
+
+    return CaptionStyle(
+        font_name=preset.font_name,
+        font_size=font_size if font_size is not None else preset.font_size,
+        primary_color=text_color if text_color is not None else preset.primary_color,
+        highlight_color=highlight_color if highlight_color is not None else preset.highlight_color,
+        outline_color=outline_color if outline_color is not None else preset.outline_color,
+        back_color=back_color if (use_box and back_color is not None) else preset.back_color,
+        outline_width=outline_width if outline_width is not None else preset.outline_width,
+        border_style=3 if use_box else preset.border_style,
+        shadow_depth=preset.shadow_depth,
+        bold=preset.bold,
+        position=position if position is not None else preset.position,
+        margin_v=preset.margin_v,
+        margin_l=preset.margin_l,
+        margin_r=preset.margin_r,
+        animation=animation if animation is not None else preset.animation,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +258,7 @@ def _build_brief() -> CreativeBrief:
         voice_id=voice_id,
         tts_model=tts_model,
         voice_style=voice_style,
-        caption_style=st.session_state.get("caption_style", "bold_white"),
+        caption_style=_resolve_caption_style(),
         tags=tags,
     )
 
@@ -360,6 +440,78 @@ def _render_step1() -> None:
             step=0.5,
             key="music_fade",
         )
+
+    # Caption customization
+    st.markdown("---")
+    st.subheader("Caption Customization")
+
+    _preset_key = st.session_state.get("caption_style", "bold_white")
+    _preset = CAPTION_PRESETS.get(_preset_key, CaptionStyle.BOLD_WHITE)
+
+    with st.expander("Customize captions"):
+        st.slider(
+            "Font size", 12, 80,
+            value=int(_form_val("caption_font_size", _preset.font_size)),
+            step=2,
+            key="caption_font_size",
+        )
+
+        _saved_pos = _form_val("caption_position", _preset.position)
+        _pos_display = _POSITION_REVERSE.get(_saved_pos, "Bottom")
+        st.select_slider(
+            "Position",
+            options=["Bottom", "Center", "Top"],
+            value=_pos_display,
+            key="caption_position_display",
+        )
+
+        st.color_picker(
+            "Text color",
+            value=ass_to_rgb_hex(_form_val("caption_text_color", _preset.primary_color)),
+            key="caption_text_color_picker",
+        )
+
+        st.color_picker(
+            "Outline color",
+            value=ass_to_rgb_hex(_form_val("caption_outline_color", _preset.outline_color)),
+            key="caption_outline_color_picker",
+        )
+
+        st.slider(
+            "Outline width", 0, 6,
+            value=int(_form_val("caption_outline_width", _preset.outline_width)),
+            key="caption_outline_width",
+        )
+
+        _saved_anim = _form_val("caption_animation", _preset.animation)
+        _anim_display = "Word highlight" if _saved_anim == "word" else "None"
+        _anim_options = ["Word highlight", "None"]
+        _cap_animation = st.radio(
+            "Animation", _anim_options,
+            index=_anim_options.index(_anim_display),
+            horizontal=True,
+            key="caption_animation_radio",
+        )
+
+        if _cap_animation == "Word highlight":
+            _default_hl = _preset.highlight_color or _preset.primary_color
+            st.color_picker(
+                "Highlight color",
+                value=ass_to_rgb_hex(_form_val("caption_highlight_color", _default_hl)),
+                key="caption_highlight_color_picker",
+            )
+
+        _cap_use_box = st.checkbox(
+            "Background box",
+            value=bool(_form_val("caption_use_box", _preset.border_style == 3)),
+            key="caption_use_box",
+        )
+        if _cap_use_box:
+            st.color_picker(
+                "Box color",
+                value=ass_to_rgb_hex(_form_val("caption_back_color", _preset.back_color)),
+                key="caption_back_color_picker",
+            )
 
     if st.button("Process Brief", disabled=st.session_state.get("running", False)):
         runner = _get_runner()
