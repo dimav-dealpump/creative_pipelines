@@ -121,7 +121,7 @@ graph TD
   - `rgb_hex_to_ass(hex_color)` — Converts `'#RRGGBB'` (Streamlit color picker format) to ASS `'&H00BBGGRR'` (alpha=00, opaque). ASS stores channels in reversed BGR order.
   - `ass_to_rgb_hex(ass_color)` — Converts ASS `'&HAABBGGRR'` back to `'#RRGGBB'` (alpha stripped). Used to pre-populate Streamlit color pickers from a preset's stored ASS value.
 - **`CaptionStyle` direct-pass:** `CreativeBrief.caption_style` accepts `str | CaptionStyle`. When a `CaptionStyle` object is passed (from the UI caption editor), both `Stage2Pipeline._build_render_brief()` and `PipelineRunner.prepare_and_render()` detect it via `isinstance(brief.caption_style, CaptionStyle)` and pass the object directly to the render layer, bypassing the `CAPTION_PRESETS` lookup. String values still resolve via the preset dict (backward compatible).
-- **Caption customization UI:** Step 1 in the Streamlit wizard includes a "Customize captions" expander with per-field overrides: font size, position, text color (color picker), outline color/width, animation mode, highlight color, and an opaque box toggle with back-color picker. `_resolve_caption_style()` (in `src/ui/views/generate.py`) compares each override against the selected preset's defaults; if any field differs, it constructs and returns a `CaptionStyle` object. If all fields match the preset, it returns the preset key string — ensuring presets stay lightweight and only custom styles carry full objects.
+- **Caption customization UI:** Steps 1 and 4 in the Streamlit wizard share a caption customization form via `_render_caption_form(preset_key, defaults, key_prefix)` (in `src/ui/views/generate.py`). The form renders per-field overrides: font name/size, position, text color (color picker), outline color/width, animation mode, highlight color, and an opaque box toggle with back-color picker. `key_prefix` prevents widget key collisions between Step 1 (empty prefix) and Step 4's "Edit Captions" (`"reedit_"` prefix). `_build_caption_style_from_widgets(preset_key, key_prefix)` reads widget state and constructs a `CaptionStyle`. `_resolve_caption_style()` compares each override against the selected preset's defaults; if any field differs, it constructs and returns a `CaptionStyle` object. If all fields match the preset, it returns the preset key string — ensuring presets stay lightweight and only custom styles carry full objects.
 - **Config:** No config needed — pure string building, no external dependencies.
 
 ### assets
@@ -227,9 +227,11 @@ graph TD
 - **Key classes:**
   - `Stage1Pipeline` — Orchestrates a full render: compose clips → (optional) mix transition audio → generate voiceover → (optional) mix background music → generate captions → mix audio → burn subtitles. Constructor accepts optional `VideoComposer`, `VoiceoverGenerator`, `CaptionGenerator`, `AudioMixer`, `BackgroundMusicMixer` for dependency injection.
   - `RenderBrief` — Dataclass: `script_text`, `clip_paths`, `voice_id`, `caption_style`, `resolution`, `transitions` (`list[TransitionEffect] | None` — one per clip boundary, supports per-transition types), `output_path`, `sfx_paths`, `keep_clip_audio`, `background_music_path` (Path|None), `music_volume` (0.0–1.0, default 0.2), `music_fade_in`/`music_fade_out` (seconds, default 2.0), `music_loop` (bool, default True), `music_duck` (bool, default True). See [ADR-006](adr/006-background-music.md).
-  - `RenderResult` — Dataclass: `output_path`, `duration`, `voiceover_cost`, `render_time_seconds`.
+  - `RenderResult` — Dataclass: `output_path`, `duration`, `voiceover_cost`, `render_time_seconds`, `intermediate_id` (str|None — identifies the saved intermediate for caption re-editing).
+- **Caption re-editing:** After `mix_audio` and before `burn_subtitles`, the pipeline saves the pre-caption video and word timestamps to `output/.intermediates/<render_id>/` via `save_intermediate()`. This enables `reburn_captions(intermediate_id, caption_style, output_path)` — regenerates only the ASS file and burns it, skipping composition, TTS, and audio mixing (~85-90% faster than a full re-render). The intermediate is a copy of `_tmp_mixed.mp4` plus a `metadata.json` with serialized word timestamps and caption style.
 - **Error handling:** Each pipeline step is wrapped with `_run_step()` which logs timing and raises `RuntimeError(f"Stage1 failed at step '{name}'")` with chained exception on failure.
 - **Temp files:** Intermediate files (`_tmp_*`) in the output directory are cleaned up on success, retained on failure for debugging.
+- **Intermediate files:** Pre-caption videos saved to `output/.intermediates/` for caption re-editing. Cleaned up eagerly on Approve/Reject/Start New, with a 6-hour TTL safety-net sweep at app startup and before each render. See `src/pipeline/intermediates.py`.
 
 ### pipeline/stage2
 
@@ -342,13 +344,13 @@ graph TD
 - **Architecture:** The UI does NOT import `Stage2Pipeline`. Instead, `PipelineRunner` orchestrates the same building blocks (BriefProcessor, AssetSelector, Stage1Pipeline, AssetIngestor) with human checkpoints between each step. Session state holds intermediate results.
 - **Files:**
   - `app.py` — Streamlit entry point: Google SSO gate (`_require_auth`), page config, sidebar settings (platform, caption style, voice with description caption and audio preview, TTS model, voice style, duration, style consistency, anchor mode, tags), page routing via radio selector. Default transition moved to Step 1 form; per-transition overrides in Step 3 (see [ADR-004](adr/004-per-transition-selection.md)).
-  - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `generate_voiceover`, `select_assets`, `prepare_and_render`) and asset library operations (`search_assets`, `list_assets`, `ingest_file`, etc.). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`).
-  - `state.py` — Session state helpers: `init_state()` (set defaults), `reset_to_step()` (clear downstream state for "Start New").
+  - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `generate_voiceover`, `select_assets`, `prepare_and_render`, `reburn_captions`, `delete_intermediate`) and asset library operations (`search_assets`, `list_assets`, `ingest_file`, etc.). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`). Calls `cleanup_stale_intermediates()` before each render.
+  - `state.py` — Session state helpers: `init_state()` (set defaults), `reset_to_step()` (clear downstream state for "Start New"). Tracks `intermediate_id` and `_editing_captions` in session state, cleared on step reset.
   - `views/generate.py` — **Generate Ad** page: 4-step wizard with read-only navigation between steps.
     - Step 1 (Brief Input): structured (hook/body/CTA) or free-form mode + creative direction. Default transition selector with animated GIF preview and "Browse all transitions" grid (58 transitions with GIF thumbnails, see [ADR-004](adr/004-per-transition-selection.md)). Background music controls: track selection (None/Random/specific MP3 from `assets/music/`), volume slider, ducking checkbox, loop checkbox, fade slider, trim range slider (select start/end portion of a track with formatted timestamps), and audio preview (see [ADR-006](adr/006-background-music.md)). **"Customize captions" expander:** per-field overrides for the selected preset — font size, position, text color, outline color/width, word animation toggle, highlight color, and an opaque box (border_style=3) toggle with back-color picker. Values are persisted in `st.session_state["_form"]`. `_resolve_caption_style()` compares each stored override against the selected preset's defaults; returns a `CaptionStyle` object only when at least one field differs, otherwise returns the preset key string.
     - Step 2 (Review Segments): editable voiceover text, search queries, durations per segment. On "Select Assets": generates voiceover first, maps word timestamps to segments for real durations (see [ADR-005](adr/005-voiceover-driven-duration.md)), then selects assets using those durations.
     - Step 3 (Review Assets): per-segment clip tables with content/style scores, style coherence indicator, asset reuse warning, per-transition selectors with GIF previews between scenes (see [ADR-004](adr/004-per-transition-selection.md)), re-selection controls (adjust consistency/tags). Caption tooltips explain each score: **Content Score** = how well the clip matches the search query, **Style Score** = visual similarity to the style anchor, **Style Coherence** = overall visual consistency across all selected clips. All are tech scores from 0 to 1.
-    - Step 4 (Results): video player, segment breakdown with avg content/style score tooltips, download button, approve/reject. Each render is tracked in `generated_videos` table (draft on render, approved/rejected on button click).
+    - Step 4 (Results): video player, segment breakdown with avg content/style score tooltips, download button, approve/reject/edit captions/start new. **Edit Captions** button (enabled when an intermediate exists) opens the caption customization form (shared with Step 1 via `_render_caption_form()` with `key_prefix="reedit_"`); "Apply New Captions" calls `PipelineRunner.reburn_captions()` to re-burn with the new style without regenerating the full pipeline. Each render is tracked in `generated_videos` table (draft on render, approved/rejected on button click). Intermediates are cleaned up on Approve, Reject, and Start New.
     - **Navigation:** Completed steps are clickable buttons. Clicking just switches the view — no state clearing. State only changes on action buttons (Process Brief, Select Assets, Render, Start New).
     - **Form persistence:** Widget values are saved to `_form` / `_form_segments` dicts before switching steps, surviving Streamlit's widget key cleanup.
     - **Video cleanup:** Rendered videos are auto-deleted on Reject, Start New, re-render, or re-process. Only "Approve" keeps the file.
@@ -384,11 +386,12 @@ flowchart LR
     S3 -->|Render Video| S4["Step 4: Results"]
     S4 -->|Start New| S1
     S4 -->|Reject| S3
+    S4 -->|Edit Captions| S4
     S1 <-.->|browse| S2
     S2 <-.->|browse| S3
     S3 <-.->|browse| S4
 ```
-Navigation between steps is read-only browsing (dotted arrows). State only changes on action buttons (solid arrows).
+Navigation between steps is read-only browsing (dotted arrows). State only changes on action buttons (solid arrows). "Edit Captions" is a self-loop on Step 4 — re-burns captions via the intermediate without leaving the step.
 
 ### Stage 1 (render engine — `render` command)
 ```mermaid
@@ -396,9 +399,20 @@ flowchart LR
     Input["RenderBrief\n(clips + script)"] --> Compose["VideoComposer"]
     Compose --> VO["VoiceoverGenerator"]
     VO --> Cap["CaptionGenerator"]
-    Cap --> Mix["Audio Mix\n+ Burn Subtitles"]
-    Mix --> Output["RenderResult\n(final video)"]
+    Cap --> Mix["Audio Mix"]
+    Mix --> Save["Save Intermediate\n(pre-caption video)"]
+    Save --> Burn["Burn Subtitles"]
+    Burn --> Output["RenderResult\n(final video)"]
 ```
+
+### Caption Re-editing (fast path)
+```mermaid
+flowchart LR
+    Inter["Intermediate\n(pre-caption video\n+ word timestamps)"] --> Cap2["CaptionGenerator\n(new style)"]
+    Cap2 --> Burn2["Burn Subtitles"]
+    Burn2 --> Output2["Updated video\n(same path)"]
+```
+Skips composition, TTS, and audio mixing. Uses `Stage1Pipeline.reburn_captions()` with the saved intermediate.
 
 ## Dependencies
 
