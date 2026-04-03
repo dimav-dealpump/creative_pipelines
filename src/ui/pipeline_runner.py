@@ -184,8 +184,13 @@ class PipelineRunner:
     ) -> RenderResult:
         """Prepare clips (trim if needed) and render via Stage1Pipeline.
 
+        Runs stale intermediate cleanup before each render.
+
         Auto-generates a unique output path as ``output/ad_{timestamp}.mp4``.
         """
+        # Clean up stale intermediates before each render
+        cleanup_stale_intermediates()
+
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         output_path = Path(f"output/ad_{timestamp}.mp4")
         output_path.parent.mkdir(parents=True, exist_ok=True)

@@ -17,16 +17,18 @@ _DEFAULTS: dict[str, Any] = {
     "lib_search_tags": "",
     "generated_video_id": None,
     "intermediate_id": None,
+    "_editing_captions": False,
 }
 
 # Keys to clear when resetting to a given step
 _CLEAR_FROM_STEP: dict[int, list[str]] = {
     1: ["creative_brief", "processed_brief", "edited_segments",
         "selection_result", "render_result", "download_video_bytes", "generated_video_id",
-        "intermediate_id"],
+        "intermediate_id", "_editing_captions"],
     2: ["selection_result", "render_result", "download_video_bytes", "generated_video_id",
-        "intermediate_id"],
-    3: ["render_result", "download_video_bytes", "generated_video_id", "intermediate_id"],
+        "intermediate_id", "_editing_captions"],
+    3: ["render_result", "download_video_bytes", "generated_video_id", "intermediate_id",
+        "_editing_captions"],
 }
 
 

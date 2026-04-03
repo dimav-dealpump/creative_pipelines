@@ -248,11 +248,8 @@ class Stage1Pipeline:
                     video_for_mix, audio_for_mix, tmp_mixed,
                 ))
 
-            self._run_step("burn_subtitles", lambda: self.composer.burn_subtitles(
-                tmp_mixed, tmp_ass, brief.output_path,
-            ))
-
-            # Save intermediate for caption re-editing
+            # Save intermediate for caption re-editing (before burn so
+            # a failed burn can still be retried via re-edit)
             if tmp_mixed.exists():
                 intermediate_id = save_intermediate(
                     pre_caption_video=tmp_mixed,
@@ -264,6 +261,10 @@ class Stage1Pipeline:
             else:
                 intermediate_id = None
                 logger.warning("tmp_mixed not found, skipping intermediate save")
+
+            self._run_step("burn_subtitles", lambda: self.composer.burn_subtitles(
+                tmp_mixed, tmp_ass, brief.output_path,
+            ))
 
             duration = _probe_duration(brief.output_path)
             cost = self.voiceover.estimate_cost(brief.script_text)
@@ -302,7 +303,7 @@ class Stage1Pipeline:
 
         # Generate new ASS content
         ass_content = self.captions.generate(word_timestamps, style=caption_style)
-        tmp_ass = output_path.parent / "_tmp_reburn_captions.ass"
+        tmp_ass = output_path.parent / f"_tmp_reburn_{intermediate_id}.ass"
 
         try:
             self.captions.save(ass_content, tmp_ass)
