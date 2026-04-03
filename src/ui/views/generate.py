@@ -128,6 +128,149 @@ def _seg_form_val(idx: int, key: str, fallback):
     return fallback
 
 
+def _render_caption_form(
+    preset_key: str = "bold_white",
+    defaults: dict | None = None,
+    key_prefix: str = "",
+) -> None:
+    """Render caption customization widgets.
+
+    Args:
+        preset_key: Caption preset to use as baseline.
+        defaults: Override dict of saved form values (same keys as _form caption fields).
+        key_prefix: Prefix for widget keys to avoid collisions (e.g. "reedit_").
+    """
+    _preset = CAPTION_PRESETS.get(preset_key, CaptionStyle.BOLD_WHITE)
+
+    def _val(key: str, default):
+        if defaults is not None:
+            return defaults.get(key, default)
+        return _form_val(key, default)
+
+    _font_names = list(CAPTION_FONTS.keys())
+    _saved_font = _val("caption_font_name", _preset.font_name)
+    _font_idx = _font_names.index(_saved_font) if _saved_font in _font_names else 0
+    st.selectbox(
+        "Font", _font_names, index=_font_idx,
+        key=f"{key_prefix}caption_font_name",
+    )
+
+    st.slider(
+        "Font size", 24, 100,
+        value=int(_val("caption_font_size", _preset.font_size)),
+        step=2,
+        key=f"{key_prefix}caption_font_size",
+    )
+
+    _saved_pos = _val("caption_position", _preset.position)
+    _pos_display = _POSITION_REVERSE.get(_saved_pos, "Center")
+    st.select_slider(
+        "Position",
+        options=["Bottom", "Center", "Top"],
+        value=_pos_display,
+        key=f"{key_prefix}caption_position_display",
+    )
+
+    st.color_picker(
+        "Text color",
+        value=ass_to_rgb_hex(_val("caption_text_color", _preset.primary_color)),
+        key=f"{key_prefix}caption_text_color_picker",
+    )
+
+    st.color_picker(
+        "Outline color",
+        value=ass_to_rgb_hex(_val("caption_outline_color", _preset.outline_color)),
+        key=f"{key_prefix}caption_outline_color_picker",
+    )
+
+    st.slider(
+        "Outline width", 0, 6,
+        value=int(_val("caption_outline_width", _preset.outline_width)),
+        key=f"{key_prefix}caption_outline_width",
+    )
+
+    _saved_anim = _val("caption_animation", _preset.animation)
+    _anim_display = "Word highlight" if _saved_anim == "word" else "None"
+    _anim_options = ["Word highlight", "None"]
+    _cap_animation = st.radio(
+        "Animation", _anim_options,
+        index=_anim_options.index(_anim_display),
+        horizontal=True,
+        key=f"{key_prefix}caption_animation_radio",
+    )
+
+    if _cap_animation == "Word highlight":
+        _default_hl = _preset.highlight_color or _preset.primary_color
+        st.color_picker(
+            "Highlight color",
+            value=ass_to_rgb_hex(_val("caption_highlight_color", _default_hl)),
+            key=f"{key_prefix}caption_highlight_color_picker",
+        )
+
+    _cap_use_box = st.checkbox(
+        "Background box",
+        value=bool(_val("caption_use_box", _preset.border_style == 3)),
+        key=f"{key_prefix}caption_use_box",
+    )
+    if _cap_use_box:
+        st.color_picker(
+            "Box color",
+            value=ass_to_rgb_hex(_val("caption_back_color", _preset.back_color)),
+            key=f"{key_prefix}caption_back_color_picker",
+        )
+
+
+def _build_caption_style_from_widgets(
+    preset_key: str = "bold_white",
+    key_prefix: str = "",
+) -> CaptionStyle:
+    """Build a CaptionStyle from current widget values."""
+    _preset = CAPTION_PRESETS.get(preset_key, CaptionStyle.BOLD_WHITE)
+    p = key_prefix
+
+    font_name = st.session_state.get(f"{p}caption_font_name", _preset.font_name)
+    font_size = st.session_state.get(f"{p}caption_font_size", _preset.font_size)
+    position = _POSITION_MAP.get(
+        st.session_state.get(f"{p}caption_position_display", "Center"), "center"
+    )
+    text_color = rgb_hex_to_ass(
+        st.session_state.get(f"{p}caption_text_color_picker", "#FFFFFF")
+    ) if st.session_state.get(f"{p}caption_text_color_picker") else _preset.primary_color
+    outline_color = rgb_hex_to_ass(
+        st.session_state.get(f"{p}caption_outline_color_picker", "#000000")
+    ) if st.session_state.get(f"{p}caption_outline_color_picker") else _preset.outline_color
+    outline_width = st.session_state.get(f"{p}caption_outline_width", _preset.outline_width)
+    animation = "word" if st.session_state.get(f"{p}caption_animation_radio") == "Word highlight" else "none"
+    highlight_color = rgb_hex_to_ass(
+        st.session_state.get(f"{p}caption_highlight_color_picker", "#FFFF00")
+    ) if st.session_state.get(f"{p}caption_highlight_color_picker") else None
+    use_box = st.session_state.get(f"{p}caption_use_box", False)
+    back_color = rgb_hex_to_ass(
+        st.session_state.get(f"{p}caption_back_color_picker", "#000000")
+    ) if (use_box and st.session_state.get(f"{p}caption_back_color_picker")) else (
+        "&H00000000" if not use_box else _preset.back_color
+    )
+
+    return CaptionStyle(
+        font_name=font_name,
+        font_size=font_size,
+        primary_color=text_color,
+        highlight_color=highlight_color,
+        outline_color=outline_color,
+        back_color=back_color,
+        outline_width=outline_width,
+        border_style=3 if use_box else 1,
+        shadow_depth=_preset.shadow_depth,
+        bold=_preset.bold,
+        position=position,
+        margin_v=_preset.margin_v,
+        margin_l=_preset.margin_l,
+        margin_r=_preset.margin_r,
+        animation=animation,
+    )
+
+
+
 def _navigate_to(step: int) -> None:
     """Navigate to a step — read-only browsing, no state clearing.
 
@@ -452,77 +595,7 @@ def _render_step1() -> None:
     _preset = CAPTION_PRESETS.get(_preset_key, CaptionStyle.BOLD_WHITE)
 
     with st.expander("Customize captions"):
-        _font_names = list(CAPTION_FONTS.keys())
-        _saved_font = _form_val("caption_font_name", _preset.font_name)
-        _font_idx = _font_names.index(_saved_font) if _saved_font in _font_names else 0
-        st.selectbox(
-            "Font", _font_names, index=_font_idx,
-            key="caption_font_name",
-        )
-
-        st.slider(
-            "Font size", 24, 100,
-            value=int(_form_val("caption_font_size", _preset.font_size)),
-            step=2,
-            key="caption_font_size",
-        )
-
-        _saved_pos = _form_val("caption_position", _preset.position)
-        _pos_display = _POSITION_REVERSE.get(_saved_pos, "Center")
-        st.select_slider(
-            "Position",
-            options=["Bottom", "Center", "Top"],
-            value=_pos_display,
-            key="caption_position_display",
-        )
-
-        st.color_picker(
-            "Text color",
-            value=ass_to_rgb_hex(_form_val("caption_text_color", _preset.primary_color)),
-            key="caption_text_color_picker",
-        )
-
-        st.color_picker(
-            "Outline color",
-            value=ass_to_rgb_hex(_form_val("caption_outline_color", _preset.outline_color)),
-            key="caption_outline_color_picker",
-        )
-
-        st.slider(
-            "Outline width", 0, 6,
-            value=int(_form_val("caption_outline_width", _preset.outline_width)),
-            key="caption_outline_width",
-        )
-
-        _saved_anim = _form_val("caption_animation", _preset.animation)
-        _anim_display = "Word highlight" if _saved_anim == "word" else "None"
-        _anim_options = ["Word highlight", "None"]
-        _cap_animation = st.radio(
-            "Animation", _anim_options,
-            index=_anim_options.index(_anim_display),
-            horizontal=True,
-            key="caption_animation_radio",
-        )
-
-        if _cap_animation == "Word highlight":
-            _default_hl = _preset.highlight_color or _preset.primary_color
-            st.color_picker(
-                "Highlight color",
-                value=ass_to_rgb_hex(_form_val("caption_highlight_color", _default_hl)),
-                key="caption_highlight_color_picker",
-            )
-
-        _cap_use_box = st.checkbox(
-            "Background box",
-            value=bool(_form_val("caption_use_box", _preset.border_style == 3)),
-            key="caption_use_box",
-        )
-        if _cap_use_box:
-            st.color_picker(
-                "Box color",
-                value=ass_to_rgb_hex(_form_val("caption_back_color", _preset.back_color)),
-                key="caption_back_color_picker",
-            )
+        _render_caption_form(preset_key=_preset_key)
 
     # Caption preview — reads live widget values from session state
     _pv_color = st.session_state.get("caption_text_color_picker") or ass_to_rgb_hex(_preset.primary_color)
