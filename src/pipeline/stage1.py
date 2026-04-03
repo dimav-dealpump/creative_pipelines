@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.captions.ass_generator import CaptionGenerator, CaptionStyle
-from src.pipeline.intermediates import save_intermediate
+from src.pipeline.intermediates import save_intermediate, load_intermediate
 from src.ffmpeg.audio_mixer import AudioMixer
 from src.ffmpeg.music_mixer import BackgroundMusicMixer
 from src.ffmpeg.composer import VideoComposer
@@ -282,3 +282,34 @@ class Stage1Pipeline:
                 for f in tmp_files:
                     if f.exists():
                         f.unlink()
+
+    def reburn_captions(
+        self,
+        intermediate_id: str,
+        caption_style: CaptionStyle,
+        output_path: Path,
+        intermediates_dir: Path = Path("output/.intermediates"),
+    ) -> Path:
+        """Re-burn captions on a previously rendered video with a new style.
+
+        Loads the pre-caption video and word timestamps from the intermediate
+        storage, generates a new ASS file, and burns it onto the video.
+        Skips composition, TTS, and audio mixing entirely.
+        """
+        data = load_intermediate(intermediate_id, intermediates_dir)
+        pre_caption_video = data["pre_caption_video"]
+        word_timestamps = data["word_timestamps"]
+
+        # Generate new ASS content
+        ass_content = self.captions.generate(word_timestamps, style=caption_style)
+        tmp_ass = output_path.parent / "_tmp_reburn_captions.ass"
+
+        try:
+            self.captions.save(ass_content, tmp_ass)
+            self.composer.burn_subtitles(pre_caption_video, tmp_ass, output_path)
+        finally:
+            if tmp_ass.exists():
+                tmp_ass.unlink()
+
+        logger.info("Re-burned captions with new style -> %s", output_path)
+        return output_path

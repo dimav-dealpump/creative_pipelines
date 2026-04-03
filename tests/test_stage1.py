@@ -492,6 +492,45 @@ class TestRenderResultIntermediateId:
 
 
 @requires_ffmpeg
+class TestReburnCaptions:
+    def test_reburn_produces_output(self, tmp_path: Path) -> None:
+        """Full integration: render, then reburn with different style."""
+        clip1 = make_clip(tmp_path / "clip1.mp4", "blue", duration=2)
+        mock_vo = _make_mock_voiceover(tmp_path)
+        output = tmp_path / "output" / "final.mp4"
+
+        pipeline = Stage1Pipeline(voiceover=mock_vo)
+        brief = RenderBrief(
+            script_text="hello world",
+            clip_paths=[clip1],
+            output_path=output,
+        )
+        result = pipeline.render(brief)
+
+        # Reburn with a different style
+        new_output = pipeline.reburn_captions(
+            intermediate_id=result.intermediate_id,
+            caption_style=CaptionStyle.YELLOW_HIGHLIGHT,
+            output_path=output,
+            intermediates_dir=tmp_path / "output" / ".intermediates",
+        )
+
+        assert new_output == output
+        assert output.exists()
+        assert output.stat().st_size > 0
+
+    def test_reburn_missing_intermediate_raises(self, tmp_path: Path) -> None:
+        pipeline = Stage1Pipeline(voiceover=MagicMock(spec=VoiceoverGenerator))
+        with pytest.raises(FileNotFoundError):
+            pipeline.reburn_captions(
+                intermediate_id="nonexistent",
+                caption_style=CaptionStyle(),
+                output_path=tmp_path / "out.mp4",
+                intermediates_dir=tmp_path / ".intermediates",
+            )
+
+
+@requires_ffmpeg
 class TestRenderSavesIntermediate:
     def test_render_saves_intermediate(self, tmp_path: Path) -> None:
         clip1 = make_clip(tmp_path / "clip1.mp4", "blue", duration=2)
