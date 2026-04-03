@@ -1120,6 +1120,7 @@ def _render_step3() -> None:
                     status.update(label="Render complete!", state="complete")
 
                 st.session_state["render_result"] = result
+                st.session_state["intermediate_id"] = result.intermediate_id
                 st.session_state["download_video_bytes"] = None
                 # Track the generated video
                 try:
@@ -1190,12 +1191,17 @@ def _render_step4() -> None:
 
     runner = st.session_state["pipeline_runner"]
 
-    # Approve / Reject
-    col1, col2, col3 = st.columns(3)
+    # Approve / Reject / Edit Captions / Start New
+    col1, col2, col3, col4 = st.columns(4)
     with col1:
         if st.button("Approve"):
             logger.info("Ad APPROVED: %s", result.output_path)
             st.session_state["_video_approved"] = True
+            # Clean up intermediate on approve
+            inter_id = st.session_state.get("intermediate_id")
+            if inter_id:
+                runner.delete_intermediate(inter_id, result.output_path.parent)
+                st.session_state["intermediate_id"] = None
             st.success(f"Ad approved! Saved at `{result.output_path}`")
             gv_id = st.session_state.get("generated_video_id")
             if gv_id:
@@ -1212,6 +1218,11 @@ def _render_step4() -> None:
                     runner.database.update_generated_video_status(gv_id, "rejected")
                 except Exception:
                     logger.exception("Failed to update tracking status")
+            # Clean up intermediate on reject
+            inter_id = st.session_state.get("intermediate_id")
+            if inter_id:
+                runner.delete_intermediate(inter_id, result.output_path.parent)
+                st.session_state["intermediate_id"] = None
             _cleanup_render()
             st.session_state["render_result"] = None
             st.session_state["download_video_bytes"] = None
@@ -1219,12 +1230,54 @@ def _render_step4() -> None:
             st.session_state["wizard_step"] = 3
             st.rerun()
     with col3:
+        _has_intermediate = st.session_state.get("intermediate_id") is not None
+        if st.button("Edit Captions", disabled=not _has_intermediate):
+            st.session_state["_editing_captions"] = True
+            st.rerun()
+    with col4:
         if st.button("Start New"):
+            # Clean up intermediate on start new
+            inter_id = st.session_state.get("intermediate_id")
+            if inter_id:
+                runner.delete_intermediate(inter_id, result.output_path.parent)
             _cleanup_render()
             reset_to_step(st.session_state, 1)
             st.session_state["_form"] = None
             st.session_state["_form_segments"] = None
+            st.session_state["_editing_captions"] = False
             st.rerun()
+
+    # Caption re-edit section
+    if st.session_state.get("_editing_captions"):
+        st.markdown("---")
+        st.subheader("Edit Caption Style")
+
+        _preset_key = st.session_state.get("caption_style", "bold_white")
+
+        with st.expander("Caption settings", expanded=True):
+            _render_caption_form(preset_key=_preset_key, key_prefix="reedit_")
+
+        if st.button("Apply New Captions"):
+            new_style = _build_caption_style_from_widgets(
+                preset_key=_preset_key, key_prefix="reedit_",
+            )
+            inter_id = st.session_state["intermediate_id"]
+
+            with st.spinner("Re-burning captions..."):
+                try:
+                    runner.reburn_captions(
+                        intermediate_id=inter_id,
+                        caption_style=new_style,
+                        output_path=result.output_path,
+                    )
+                    # Clear cached video bytes so player refreshes
+                    st.session_state["download_video_bytes"] = None
+                    st.session_state["_editing_captions"] = False
+                    st.success("Captions updated!")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Caption re-burn failed: {e}")
+                    logger.exception("Caption re-burn failed")
 
 
 # ---------------------------------------------------------------------------
