@@ -13,6 +13,7 @@ if _PROJECT_ROOT not in sys.path:
 
 import streamlit as st  # noqa: E402
 
+from src.pipeline.intermediates import cleanup_stale_intermediates  # noqa: E402
 from src.ui.pipeline_runner import PipelineRunner, get_voice_meta, TTS_MODEL_OPTIONS  # noqa: E402
 from src.ui.state import init_state  # noqa: E402
 
@@ -66,6 +67,8 @@ def main() -> None:
     # Store runner in session state for pages to access
     if st.session_state.get("pipeline_runner") is None:
         st.session_state["pipeline_runner"] = get_runner()
+        # Clean up stale intermediates on first load
+        cleanup_stale_intermediates()
 
     runner: PipelineRunner = st.session_state["pipeline_runner"]
 

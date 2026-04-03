@@ -34,6 +34,7 @@ from src.pipeline.brief_processor import (
     ScriptSegment,
     StyleConfig,
 )
+from src.pipeline.intermediates import delete_intermediate, cleanup_stale_intermediates
 from src.pipeline.stage1 import RenderBrief, RenderResult, Stage1Pipeline
 from src.voiceover.elevenlabs_tts import VoiceoverResult, WordTimestamp
 from src.voiceover.segment_mapper import map_words_to_segments
@@ -243,6 +244,25 @@ class PipelineRunner:
         except Exception:
             logger.warning("Render failed — temp files at %s", temp_dir)
             raise
+
+    def reburn_captions(
+        self,
+        intermediate_id: str,
+        caption_style: CaptionStyle,
+        output_path: Path,
+    ) -> Path:
+        """Re-burn captions on a previously rendered video with a new style."""
+        intermediates_dir = output_path.parent / ".intermediates"
+        return self.stage1.reburn_captions(
+            intermediate_id=intermediate_id,
+            caption_style=caption_style,
+            output_path=output_path,
+            intermediates_dir=intermediates_dir,
+        )
+
+    def delete_intermediate(self, intermediate_id: str, output_dir: Path = Path("output")) -> None:
+        """Delete an intermediate directory."""
+        delete_intermediate(intermediate_id, output_dir / ".intermediates")
 
     def build_tracking_record(
         self,
