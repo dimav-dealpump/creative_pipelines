@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.captions.ass_generator import CaptionGenerator, CaptionStyle
+from src.pipeline.intermediates import save_intermediate
 from src.ffmpeg.audio_mixer import AudioMixer
 from src.ffmpeg.music_mixer import BackgroundMusicMixer
 from src.ffmpeg.composer import VideoComposer
@@ -47,6 +48,7 @@ class RenderResult:
     duration: float
     voiceover_cost: float
     render_time_seconds: float
+    intermediate_id: str | None = None
 
 
 def _probe_duration(path: Path) -> float:
@@ -250,6 +252,19 @@ class Stage1Pipeline:
                 tmp_mixed, tmp_ass, brief.output_path,
             ))
 
+            # Save intermediate for caption re-editing
+            if tmp_mixed.exists():
+                intermediate_id = save_intermediate(
+                    pre_caption_video=tmp_mixed,
+                    word_timestamps=vo_result.word_timestamps,
+                    caption_style=brief.caption_style,
+                    output_path=brief.output_path,
+                    intermediates_dir=out_dir / ".intermediates",
+                )
+            else:
+                intermediate_id = None
+                logger.warning("tmp_mixed not found, skipping intermediate save")
+
             duration = _probe_duration(brief.output_path)
             cost = self.voiceover.estimate_cost(brief.script_text)
             elapsed = time.monotonic() - start_time
@@ -260,6 +275,7 @@ class Stage1Pipeline:
                 duration=duration,
                 voiceover_cost=cost,
                 render_time_seconds=elapsed,
+                intermediate_id=intermediate_id,
             )
         finally:
             if brief.output_path.exists():

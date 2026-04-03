@@ -287,7 +287,8 @@ class TestStage1SkipsVoiceover:
         with patch("src.pipeline.stage1._probe_duration", return_value=10.0):
             with patch("src.pipeline.stage1.Path.exists", return_value=True):
                 with patch("src.pipeline.stage1.Path.unlink"):
-                    pipeline.render(brief)
+                    with patch("src.pipeline.stage1.save_intermediate", return_value="fake-id"):
+                        pipeline.render(brief)
 
         # Voiceover.generate should NOT have been called
         mock_voiceover.generate.assert_not_called()
@@ -325,7 +326,8 @@ class TestStage1SkipsVoiceover:
         with patch("src.pipeline.stage1._probe_duration", return_value=10.0):
             with patch("src.pipeline.stage1.Path.exists", return_value=True):
                 with patch("src.pipeline.stage1.Path.unlink"):
-                    pipeline.render(brief)
+                    with patch("src.pipeline.stage1.save_intermediate", return_value="fake-id"):
+                        pipeline.render(brief)
 
         # Voiceover.generate SHOULD have been called
         mock_voiceover.generate.assert_called_once()
@@ -476,3 +478,36 @@ class TestRenderBriefVoiceoverFields:
         )
         assert brief.voiceover_path == Path("/tmp/vo.mp3")
         assert len(brief.word_timestamps) == 1
+
+
+class TestRenderResultIntermediateId:
+    def test_intermediate_id_default_none(self) -> None:
+        result = RenderResult(
+            output_path=Path("out.mp4"),
+            duration=10.5,
+            voiceover_cost=0.03,
+            render_time_seconds=5.2,
+        )
+        assert result.intermediate_id is None
+
+
+@requires_ffmpeg
+class TestRenderSavesIntermediate:
+    def test_render_saves_intermediate(self, tmp_path: Path) -> None:
+        clip1 = make_clip(tmp_path / "clip1.mp4", "blue", duration=2)
+        mock_vo = _make_mock_voiceover(tmp_path)
+        output = tmp_path / "output" / "final.mp4"
+
+        pipeline = Stage1Pipeline(voiceover=mock_vo)
+        brief = RenderBrief(
+            script_text="hello world",
+            clip_paths=[clip1],
+            output_path=output,
+        )
+        result = pipeline.render(brief)
+
+        assert result.intermediate_id is not None
+        inter_dir = tmp_path / "output" / ".intermediates" / result.intermediate_id
+        assert inter_dir.exists()
+        assert (inter_dir / "pre_caption.mp4").exists()
+        assert (inter_dir / "metadata.json").exists()
