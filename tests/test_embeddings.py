@@ -389,3 +389,53 @@ class TestComputeStyleFromFrame:
         style_vec = service.compute_style_from_frame(frames[0])
         assert style_vec.shape == (149,)
         assert abs(np.linalg.norm(style_vec) - 1.0) < 1e-4
+
+
+# ---------------------------------------------------------------------------
+# auto_tag with pre-computed embeddings
+# ---------------------------------------------------------------------------
+
+
+@requires_ffmpeg
+@requires_ml
+class TestAutoTagPrecomputed:
+    def test_auto_tag_with_precomputed_matches_fresh(self, tmp_path):
+        """auto_tag with pre-computed embeddings returns same tags as fresh extraction."""
+        video = _make_test_video(tmp_path / "autotag.mp4", duration=3.0, color="green")
+        from src.assets.database import AssetDatabase
+        from src.assets.embeddings import EmbeddingService, extract_frames
+        from src.assets.ingest import AssetIngestor
+        from unittest.mock import MagicMock
+
+        mock_db = MagicMock(spec=AssetDatabase)
+        service = EmbeddingService()
+        ingestor = AssetIngestor(mock_db, service, tmp_path)
+
+        # Fresh tags (extracts frames internally)
+        tags_fresh = ingestor.auto_tag(video_path=video)
+
+        # Pre-computed embeddings
+        frames = extract_frames(video, num_frames=3)
+        frame_embeddings = [service.embed_image(f) for f in frames]
+        tags_precomputed = ingestor.auto_tag(frame_embeddings=frame_embeddings)
+
+        assert tags_fresh == tags_precomputed
+
+    def test_auto_tag_precomputed_skips_frame_extraction(self, tmp_path):
+        """When frame_embeddings is provided, no ffmpeg calls are made."""
+        from src.assets.database import AssetDatabase
+        from src.assets.embeddings import EmbeddingService
+        from src.assets.ingest import AssetIngestor
+        from unittest.mock import MagicMock, patch
+
+        mock_db = MagicMock(spec=AssetDatabase)
+        service = EmbeddingService()
+        ingestor = AssetIngestor(mock_db, service, tmp_path)
+
+        fake_embeddings = [np.random.randn(1152).astype(np.float32) for _ in range(3)]
+        for i in range(len(fake_embeddings)):
+            fake_embeddings[i] = fake_embeddings[i] / np.linalg.norm(fake_embeddings[i])
+
+        with patch("src.assets.embeddings.extract_frames") as mock_extract:
+            ingestor.auto_tag(frame_embeddings=fake_embeddings)
+            mock_extract.assert_not_called()

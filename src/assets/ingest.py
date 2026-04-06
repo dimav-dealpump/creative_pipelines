@@ -220,29 +220,31 @@ class AssetIngestor:
             }
         return self._desc_embeddings
 
-    def auto_tag(self, video_path: Path) -> list[str]:
+    def auto_tag(
+        self,
+        video_path: Path | None = None,
+        frame_embeddings: list[np.ndarray] | None = None,
+    ) -> list[str]:
         """Auto-tag a video by matching frames against predefined scene descriptions.
 
-        Samples 3 frames, embeds each with SigLIP, computes similarity against
-        predefined description embeddings, returns top-3 tags with avg similarity > 0.15.
+        If frame_embeddings are provided, uses them directly (no frame extraction).
+        Otherwise, samples 3 frames from video_path, embeds each with SigLIP.
+        Returns top-3 tags with avg similarity > 0.15.
         """
-        from src.assets.embeddings import extract_frames
+        if frame_embeddings is None:
+            if video_path is None:
+                raise ValueError("Either video_path or frame_embeddings must be provided")
+            from src.assets.embeddings import extract_frames
+            frames = extract_frames(video_path, num_frames=3)
+            frame_embeddings = [self.embedding_service.embed_image(f) for f in frames]
 
-        frames = extract_frames(video_path, num_frames=3)
-
-        # Embed each frame
-        frame_embeddings = [self.embedding_service.embed_image(f) for f in frames]
-
-        # Use cached description embeddings
         desc_embeddings = self._get_desc_embeddings()
 
-        # Compute average similarity per description across frames
         scores: dict[str, float] = {}
         for desc, desc_vec in desc_embeddings.items():
             sims = [float(np.dot(fv, desc_vec)) for fv in frame_embeddings]
             scores[desc] = sum(sims) / len(sims)
 
-        # Filter by threshold and take top 3
         filtered = [(desc, score) for desc, score in scores.items() if score > 0.15]
         filtered.sort(key=lambda x: x[1], reverse=True)
         return [desc for desc, _ in filtered[:3]]
