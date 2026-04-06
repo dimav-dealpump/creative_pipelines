@@ -74,7 +74,8 @@ def main() -> None:
 
     # Page navigation
     page = st.sidebar.radio(
-        "Navigation", ["Generate Ad", "Asset Library"], label_visibility="collapsed",
+        "Navigation", ["Generate Ad", "Asset Library", "Asset Search"],
+        label_visibility="collapsed",
     )
 
     # --- Sidebar settings ---
@@ -130,6 +131,9 @@ def main() -> None:
     elif page == "Asset Library":
         from src.ui.views.library import render_library_page
         render_library_page()
+    elif page == "Asset Search":
+        from src.ui.views.search import render_search_page
+        render_search_page()
 
 
 main()
