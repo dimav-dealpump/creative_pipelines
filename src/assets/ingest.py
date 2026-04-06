@@ -19,7 +19,7 @@ import numpy as np
 
 from typing import TYPE_CHECKING
 
-from src.assets.database import AssetDatabase, AssetRecord, SourceVideoRecord
+from src.assets.database import AssetDatabase, AssetRecord, KeyframeRecord, SourceVideoRecord
 from src.assets.embeddings import EmbeddingService
 
 if TYPE_CHECKING:
@@ -331,15 +331,14 @@ class AssetIngestor:
             # Extract scene metadata
             scene_meta = _ffprobe_metadata(scene_path)
 
-            # Generate embeddings
-            content_embedding = self.embedding_service.embed_video_representative(scene_path)
-            style_embedding = self.embedding_service.compute_style_vector(scene_path)
+            # Single-pass embedding: content + style + keyframes
+            embeddings = self.embedding_service.embed_asset_full(scene_path, num_frames=5)
 
-            # Auto-tag (combine provided tags with auto-detected)
-            auto_tags = self.auto_tag(scene_path)
+            # Auto-tag using pre-computed content embeddings (no extra frame extraction)
+            auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings)
             all_tags = list(set((tags or []) + auto_tags))
 
-            # Create asset record
+            # Create asset record with aggregate embeddings
             asset_record = AssetRecord(
                 file_path=str(scene_path),
                 filename=scene_filename,
@@ -352,13 +351,28 @@ class AssetIngestor:
                 resolution_h=scene_meta["resolution_h"],
                 fps=scene_meta["fps"],
                 file_size_bytes=scene_meta["file_size_bytes"],
-                content_embedding=content_embedding,
-                style_embedding=style_embedding,
+                content_embedding=embeddings.content_embedding,
+                style_embedding=embeddings.style_embedding,
                 scene_type=scene_type,
                 tags=all_tags,
                 source=source,
             )
             asset_id = self.db.insert_asset(asset_record)
+
+            # Store per-keyframe embeddings
+            keyframes = [
+                KeyframeRecord(
+                    id=None,
+                    asset_id=asset_id,
+                    frame_index=fi,
+                    timestamp_sec=embeddings.keyframe_timestamps[fi],
+                    content_embedding=embeddings.keyframe_embeddings[fi],
+                    style_embedding=embeddings.keyframe_style_embeddings[fi],
+                )
+                for fi in range(len(embeddings.keyframe_embeddings))
+            ]
+            self.db.insert_keyframes(keyframes)
+
             asset_ids.append(asset_id)
             logger.info("Inserted asset %s (scene %d/%d)", asset_id, i + 1, len(scenes))
 
@@ -456,9 +470,12 @@ class AssetIngestor:
                 scene_path = self.scenes_dir / scene_filename
                 _split_and_reencode(temp_path, scene_path, start_sec, end_sec)
                 scene_meta = _ffprobe_metadata(scene_path)
-                content_embedding = self.embedding_service.embed_video_representative(scene_path)
-                style_embedding = self.embedding_service.compute_style_vector(scene_path)
-                auto_tags = self.auto_tag(scene_path)
+
+                # Single-pass embedding
+                embeddings = self.embedding_service.embed_asset_full(scene_path, num_frames=5)
+
+                # Auto-tag using pre-computed embeddings
+                auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings)
                 all_tags = list(set((tags or []) + auto_tags))
 
                 asset_record = AssetRecord(
@@ -468,10 +485,24 @@ class AssetIngestor:
                     duration_seconds=scene_meta["duration_seconds"],
                     resolution_w=scene_meta["resolution_w"], resolution_h=scene_meta["resolution_h"],
                     fps=scene_meta["fps"], file_size_bytes=scene_meta["file_size_bytes"],
-                    content_embedding=content_embedding, style_embedding=style_embedding,
+                    content_embedding=embeddings.content_embedding,
+                    style_embedding=embeddings.style_embedding,
                     scene_type=scene_type, tags=all_tags, source=source,
                 )
                 asset_id = self.db.insert_asset(asset_record)
+
+                # Store keyframes
+                keyframes = [
+                    KeyframeRecord(
+                        id=None, asset_id=asset_id, frame_index=fi,
+                        timestamp_sec=embeddings.keyframe_timestamps[fi],
+                        content_embedding=embeddings.keyframe_embeddings[fi],
+                        style_embedding=embeddings.keyframe_style_embeddings[fi],
+                    )
+                    for fi in range(len(embeddings.keyframe_embeddings))
+                ]
+                self.db.insert_keyframes(keyframes)
+
                 asset_ids.append(asset_id)
                 logger.info("Inserted asset %s (scene %d/%d)", asset_id, i + 1, len(scenes))
 
@@ -648,15 +679,14 @@ class AssetIngestor:
             # Get scene metadata
             scene_meta = _ffprobe_metadata(scene_path)
 
-            # Embed
-            content_embedding = self.embedding_service.embed_video_representative(scene_path)
-            style_embedding = self.embedding_service.compute_style_vector(scene_path)
+            # Single-pass embedding
+            embeddings = self.embedding_service.embed_asset_full(scene_path, num_frames=5)
 
-            # Auto-tag
-            auto_tags = self.auto_tag(scene_path)
+            # Auto-tag using pre-computed embeddings
+            auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings)
             all_tags = list(set((tags or []) + auto_tags))
 
-            # Insert asset
+            # Insert asset with aggregate embeddings
             asset_record = AssetRecord(
                 file_path=str(scene_path),
                 filename=scene_filename,
@@ -669,14 +699,27 @@ class AssetIngestor:
                 resolution_h=scene_meta["resolution_h"],
                 fps=scene_meta["fps"],
                 file_size_bytes=scene_meta["file_size_bytes"],
-                content_embedding=content_embedding,
-                style_embedding=style_embedding,
+                content_embedding=embeddings.content_embedding,
+                style_embedding=embeddings.style_embedding,
                 tags=all_tags,
                 source=source,
             )
             asset_id = self.db.insert_asset(asset_record)
+
+            # Store keyframes
+            keyframes = [
+                KeyframeRecord(
+                    id=None, asset_id=asset_id, frame_index=fi,
+                    timestamp_sec=embeddings.keyframe_timestamps[fi],
+                    content_embedding=embeddings.keyframe_embeddings[fi],
+                    style_embedding=embeddings.keyframe_style_embeddings[fi],
+                )
+                for fi in range(len(embeddings.keyframe_embeddings))
+            ]
+            self.db.insert_keyframes(keyframes)
+
             asset_ids.append(asset_id)
-            logger.info("Ingested precut clip %s → asset %s", clip_path.name, asset_id)
+            logger.info("Ingested precut clip %s -> asset %s", clip_path.name, asset_id)
 
         return asset_ids
 
