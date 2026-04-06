@@ -15,7 +15,7 @@ import json
 import logging
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import warnings
@@ -56,9 +56,11 @@ logger = logging.getLogger(__name__)
 class AssetEmbeddings:
     """Combined embeddings for a single video asset."""
 
-    content_embedding: np.ndarray  # 1152d SigLIP 2
-    style_embedding: np.ndarray  # 149d HSV histogram + stats
+    content_embedding: np.ndarray  # 1152d SigLIP 2 (mean of keyframes)
+    style_embedding: np.ndarray  # 149d HSV histogram + stats (mean of keyframes)
     keyframe_embeddings: list[np.ndarray]  # per-frame SigLIP embeddings
+    keyframe_style_embeddings: list[np.ndarray] = field(default_factory=list)  # per-frame 149d style
+    keyframe_timestamps: list[float] = field(default_factory=list)  # per-frame timestamps in seconds
 
 
 # ---------------------------------------------------------------------------
@@ -342,6 +344,29 @@ class EmbeddingService:
         vec = vec / np.linalg.norm(vec)
         return vec
 
+    def compute_style_from_frame(self, frame: Image.Image) -> np.ndarray:
+        """Compute a 149d style embedding from a single PIL Image frame.
+
+        Same formula as compute_style_vector but for one frame instead of
+        averaging across multiple frames.
+        """
+        pixels_hsv = np.array(frame.convert("HSV")).reshape(-1, 3).astype(np.float32)
+        histogram = self._hsv_histogram(pixels_hsv)
+        stats = self._frame_stats(pixels_hsv, frame)
+
+        hist_norm = np.linalg.norm(histogram)
+        stats_norm = np.linalg.norm(stats)
+        if hist_norm > 0:
+            histogram = histogram / hist_norm
+        if stats_norm > 0:
+            stats = stats / stats_norm
+
+        vec = np.concatenate([histogram, stats])
+        norm = np.linalg.norm(vec)
+        if norm > 0:
+            vec = vec / norm
+        return vec
+
     def embed_asset(self, video_path: Path) -> AssetEmbeddings:
         """Compute all embeddings for a video asset.
 
@@ -364,6 +389,48 @@ class EmbeddingService:
             content_embedding=content,
             style_embedding=style,
             keyframe_embeddings=keyframes,
+        )
+
+    def embed_asset_full(
+        self, video_path: Path, num_frames: int = 5,
+    ) -> AssetEmbeddings:
+        """Extract frames once, compute all embeddings in a single pass.
+
+        Returns AssetEmbeddings with:
+        - content_embedding: L2-normalized mean of keyframe content vectors
+        - style_embedding: L2-normalized mean of keyframe style vectors
+        - keyframe_embeddings: list of per-frame content vectors (1152d each)
+        - keyframe_style_embeddings: list of per-frame style vectors (149d each)
+        - keyframe_timestamps: list of per-frame timestamps in seconds
+        """
+        duration = _probe_duration(video_path)
+        timestamps = [
+            duration * (i + 1) / (num_frames + 1)
+            for i in range(num_frames)
+        ]
+        frames = extract_frames(video_path, num_frames=num_frames)
+
+        keyframe_embeddings = [self.embed_image(frame) for frame in frames]
+        keyframe_style_embeddings = [
+            self.compute_style_from_frame(frame) for frame in frames
+        ]
+
+        mean_content = np.mean(keyframe_embeddings, axis=0).astype(np.float32)
+        norm = np.linalg.norm(mean_content)
+        if norm > 0:
+            mean_content = mean_content / norm
+
+        mean_style = np.mean(keyframe_style_embeddings, axis=0).astype(np.float32)
+        norm = np.linalg.norm(mean_style)
+        if norm > 0:
+            mean_style = mean_style / norm
+
+        return AssetEmbeddings(
+            content_embedding=mean_content,
+            style_embedding=mean_style,
+            keyframe_embeddings=keyframe_embeddings,
+            keyframe_style_embeddings=keyframe_style_embeddings,
+            keyframe_timestamps=timestamps,
         )
 
     @staticmethod

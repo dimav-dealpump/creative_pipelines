@@ -328,3 +328,64 @@ def test_embed_asset_keyframes(tmp_path):
     assert len(result.keyframe_embeddings) == 3
     for kf in result.keyframe_embeddings:
         assert kf.shape == (1152,)
+
+
+# ---------------------------------------------------------------------------
+# embed_asset_full interface
+# ---------------------------------------------------------------------------
+
+
+@requires_ffmpeg
+@requires_ml
+class TestEmbedAssetFull:
+    def test_returns_five_keyframe_content_embeddings(self, tmp_path):
+        video = _make_test_video(tmp_path / "full.mp4", duration=5.0)
+        from src.assets.embeddings import EmbeddingService
+        service = EmbeddingService()
+        result = service.embed_asset_full(video, num_frames=5)
+        assert len(result.keyframe_embeddings) == 5
+        for kf in result.keyframe_embeddings:
+            assert kf.shape == (1152,)
+            assert abs(np.linalg.norm(kf) - 1.0) < 1e-4
+
+    def test_returns_five_keyframe_style_embeddings(self, tmp_path):
+        video = _make_test_video(tmp_path / "full_style.mp4", duration=5.0)
+        from src.assets.embeddings import EmbeddingService
+        service = EmbeddingService()
+        result = service.embed_asset_full(video, num_frames=5)
+        assert len(result.keyframe_style_embeddings) == 5
+        for sv in result.keyframe_style_embeddings:
+            assert sv.shape == (149,)
+            assert abs(np.linalg.norm(sv) - 1.0) < 1e-4
+
+    def test_aggregate_is_normalized_mean(self, tmp_path):
+        video = _make_test_video(tmp_path / "full_mean.mp4", duration=5.0)
+        from src.assets.embeddings import EmbeddingService
+        service = EmbeddingService()
+        result = service.embed_asset_full(video, num_frames=5)
+        expected_mean = np.mean(result.keyframe_embeddings, axis=0)
+        expected_mean = expected_mean / np.linalg.norm(expected_mean)
+        np.testing.assert_allclose(result.content_embedding, expected_mean, atol=1e-5)
+
+    def test_timestamps_are_correct(self, tmp_path):
+        video = _make_test_video(tmp_path / "full_ts.mp4", duration=6.0)
+        from src.assets.embeddings import EmbeddingService
+        service = EmbeddingService()
+        result = service.embed_asset_full(video, num_frames=5)
+        assert len(result.keyframe_timestamps) == 5
+        for i, ts in enumerate(result.keyframe_timestamps):
+            expected = 6.0 * (i + 1) / 6
+            assert abs(ts - expected) < 0.1
+
+
+@requires_ffmpeg
+@requires_ml
+class TestComputeStyleFromFrame:
+    def test_single_frame_style_vector(self, tmp_path):
+        video = _make_test_video(tmp_path / "style_frame.mp4", duration=2.0, color="blue")
+        from src.assets.embeddings import EmbeddingService, extract_frames
+        frames = extract_frames(video, num_frames=1)
+        service = EmbeddingService()
+        style_vec = service.compute_style_from_frame(frames[0])
+        assert style_vec.shape == (149,)
+        assert abs(np.linalg.norm(style_vec) - 1.0) < 1e-4
