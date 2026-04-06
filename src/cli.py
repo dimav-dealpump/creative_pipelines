@@ -430,6 +430,22 @@ def build_parser() -> argparse.ArgumentParser:
     drive_reingest_parser.add_argument("--threshold", type=float, default=27.0, help="New scene detection threshold (default: %(default)s).")
     drive_reingest_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
 
+    # -- backfill-keyframes subcommand -----------------------------------------
+    backfill_parser = subparsers.add_parser(
+        "backfill-keyframes",
+        help="Backfill keyframe embeddings for existing assets.",
+    )
+    backfill_parser.add_argument(
+        "--batch-size", type=int, default=50,
+        help="Number of assets per batch (default: %(default)s).",
+    )
+    backfill_parser.add_argument(
+        "--num-frames", type=int, default=5,
+        help="Number of keyframes per asset (default: %(default)s).",
+    )
+    backfill_parser.add_argument("-v", "--verbose", action="store_true")
+    backfill_parser.set_defaults(func=cmd_backfill_keyframes)
+
     return parser
 
 
@@ -844,6 +860,33 @@ def cmd_ingest_file(args: argparse.Namespace) -> None:
             if result.asset_ids:
                 ids_str = ", ".join(str(a) for a in result.asset_ids)
                 print(f"  Asset IDs: {ids_str}")
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
+def cmd_backfill_keyframes(args: argparse.Namespace) -> None:
+    """Backfill keyframe embeddings for existing assets."""
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO)
+
+    from src.assets.database import AssetDatabase
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    database = AssetDatabase(settings.database_url)
+    try:
+        database.migrate()
+        embedding_service = EmbeddingService()
+        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+        count = ingestor.backfill_keyframes(
+            batch_size=args.batch_size,
+            num_frames=args.num_frames,
+        )
+        print(f"Backfilled keyframes for {count} assets.")
     finally:
         try:
             database.close()

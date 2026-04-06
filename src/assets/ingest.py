@@ -747,6 +747,75 @@ class AssetIngestor:
             "avg_scenes_per_source": scenes_count / max(originals_count, 1),
         }
 
+    def backfill_keyframes(
+        self,
+        batch_size: int = 50,
+        num_frames: int = 5,
+    ) -> int:
+        """Backfill keyframe embeddings for assets that don't have them.
+
+        Also updates aggregate embeddings (content_embedding, style_embedding)
+        to be the L2-normalized mean of keyframes.
+
+        Returns the number of assets backfilled.
+        """
+        from tqdm import tqdm
+
+        # Find assets without keyframes
+        with self.db._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT a.id, a.file_path FROM assets a "
+                "LEFT JOIN asset_keyframes ak ON a.id = ak.asset_id "
+                "WHERE ak.id IS NULL AND a.content_embedding IS NOT NULL "
+                "ORDER BY a.created_at;"
+            )
+            assets_to_backfill = cur.fetchall()
+
+        if not assets_to_backfill:
+            logger.info("No assets need keyframe backfill")
+            return 0
+
+        logger.info("Backfilling keyframes for %d assets", len(assets_to_backfill))
+        count = 0
+        for asset_id_raw, file_path in tqdm(assets_to_backfill, desc="Backfilling keyframes"):
+            asset_id = uuid.UUID(asset_id_raw) if not isinstance(asset_id_raw, uuid.UUID) else asset_id_raw
+            scene_path = Path(file_path)
+            if not scene_path.exists():
+                logger.warning("Skipping asset %s: file not found at %s", asset_id, file_path)
+                continue
+
+            try:
+                embeddings = self.embedding_service.embed_asset_full(scene_path, num_frames=num_frames)
+
+                # Insert keyframes
+                keyframes = [
+                    KeyframeRecord(
+                        id=None, asset_id=asset_id, frame_index=fi,
+                        timestamp_sec=embeddings.keyframe_timestamps[fi],
+                        content_embedding=embeddings.keyframe_embeddings[fi],
+                        style_embedding=embeddings.keyframe_style_embeddings[fi],
+                    )
+                    for fi in range(len(embeddings.keyframe_embeddings))
+                ]
+                self.db.insert_keyframes(keyframes)
+
+                # Update aggregate embeddings on asset
+                with self.db._conn() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        "UPDATE assets SET content_embedding = %s, style_embedding = %s "
+                        "WHERE id = %s;",
+                        (embeddings.content_embedding, embeddings.style_embedding, str(asset_id)),
+                    )
+
+                count += 1
+            except Exception:
+                logger.exception("Failed to backfill asset %s", asset_id)
+
+        logger.info("Backfilled %d/%d assets", count, len(assets_to_backfill))
+        return count
+
     def ingest_directory(
         self,
         dir_path: Path,
