@@ -1,7 +1,7 @@
 # Max Scene Duration Limit — Design Spec
 
 **Date:** 2026-04-06  
-**Status:** Draft
+**Status:** Implemented
 
 **Problem:** Scene clips from PySceneDetect can be arbitrarily long (10s, 30s+). Long clips hurt ad quality — they don't fit segment durations well, force excessive trimming, and waste screen time on a single shot.
 
