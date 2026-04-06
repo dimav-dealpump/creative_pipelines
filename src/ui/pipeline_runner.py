@@ -477,6 +477,19 @@ class PipelineRunner:
         filters = {"tags": tags} if tags else None
         return self.database.search_by_content(embedding, limit=limit, filters=filters)
 
+    def search_assets_with_scores(
+        self,
+        query: str,
+        tags: list[str] | None = None,
+        limit: int = 30,
+    ) -> list[tuple[AssetRecord, float]]:
+        """Semantic search returning (asset, content_score) pairs."""
+        embedding = self.embedding_service.embed_text(query)
+        filters = {"tags": tags} if tags else None
+        return self.database.search_by_content_with_scores(
+            embedding, limit=limit, filters=filters,
+        )
+
     def list_assets(self, page: int = 1, page_size: int = 20) -> list[AssetRecord]:
         """Paginated listing of all assets."""
         return self.database.list_assets(page=page, page_size=page_size)
