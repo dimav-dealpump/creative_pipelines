@@ -947,7 +947,7 @@ class AssetDatabase:
                     (status, output_path, external_id, platform, actual_duration,
                      style_coherence, total_cost, hook_asset_ids,
                      settings, segments, costs, metadata)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s::uuid[], %s, %s, %s, %s)
                 RETURNING id;
                 """,
                 (
