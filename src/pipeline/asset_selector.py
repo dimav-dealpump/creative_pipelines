@@ -8,7 +8,7 @@ from uuid import UUID
 
 import numpy as np
 
-from src.assets.database import AssetDatabase, AssetRecord
+from src.assets.database import AssetDatabase, AssetRecord, KeyframeRecord
 from src.assets.embeddings import EmbeddingService
 from src.pipeline.brief_processor import ScriptSegment, StyleConfig
 
@@ -87,8 +87,13 @@ class AssetSelector:
         style_consistency: float,
         segment_target_duration: float,
         selected_asset_ids: set[UUID],
+        keyframes: list[KeyframeRecord] | None = None,
     ) -> float:
-        """Score a candidate asset with composite formula."""
+        """Score a candidate asset with composite formula.
+
+        When keyframes are provided, uses max-keyframe similarity for content
+        and style scores. Falls back to aggregate embeddings otherwise.
+        """
         if asset.content_embedding is None:
             return 0.0
         if not query_embeddings:
@@ -97,12 +102,29 @@ class AssetSelector:
         content_weight = (1 - style_consistency) * self.content_style_budget
         style_weight = style_consistency * self.content_style_budget
 
-        content_score = max(
-            float(np.dot(q, asset.content_embedding)) for q in query_embeddings
-        )
+        # Content score: max across keyframes (or aggregate fallback)
+        if keyframes:
+            content_score = max(
+                float(np.dot(q, kf.content_embedding))
+                for q in query_embeddings
+                for kf in keyframes
+            )
+        else:
+            content_score = max(
+                float(np.dot(q, asset.content_embedding)) for q in query_embeddings
+            )
 
-        if style_anchor is not None and asset.style_embedding is not None:
-            style_score = float(np.dot(style_anchor, asset.style_embedding))
+        # Style score: max across keyframes (or aggregate fallback)
+        if style_anchor is not None:
+            if keyframes:
+                style_score = max(
+                    float(np.dot(style_anchor, kf.style_embedding))
+                    for kf in keyframes
+                )
+            elif asset.style_embedding is not None:
+                style_score = float(np.dot(style_anchor, asset.style_embedding))
+            else:
+                style_score = 0.0
         else:
             style_score = 0.0
 
@@ -196,18 +218,23 @@ class AssetSelector:
                 f"No assets found for segment '{segment.segment_text[:50]}'"
             )
 
+        # Batch-fetch keyframes for candidates
+        candidate_ids = [a.id for a in valid if a.id is not None]
+        keyframes_map = database.get_keyframes_for_assets(candidate_ids)
+
         scored = [
             (self._score_candidate(
                 asset=a, query_embeddings=query_embeddings, style_anchor=style_anchor,
                 style_consistency=style_consistency,
                 segment_target_duration=segment.target_duration,
                 selected_asset_ids=selected_asset_ids,
+                keyframes=keyframes_map.get(a.id),
             ), a)
             for a in valid
         ]
         scored.sort(key=lambda x: x[0], reverse=True)
 
-        return self._fill_duration(segment, scored, query_embeddings, style_anchor)
+        return self._fill_duration(segment, scored, query_embeddings, style_anchor, keyframes_map=keyframes_map)
 
     def _fill_duration(
         self,
@@ -215,6 +242,7 @@ class AssetSelector:
         scored: list[tuple[float, AssetRecord]],
         query_embeddings: list[np.ndarray],
         style_anchor: np.ndarray | None,
+        keyframes_map: dict[UUID, list[KeyframeRecord]] | None = None,
     ) -> SegmentAssets:
         """Pick top-scored assets until segment duration is filled."""
         picked: list[tuple[float, AssetRecord]] = []
@@ -233,13 +261,28 @@ class AssetSelector:
         content_scores: list[float] = []
         style_scores: list[float] = []
         for _, asset in picked:
-            if asset.content_embedding is not None and query_embeddings:
+            kfs = keyframes_map.get(asset.id) if keyframes_map else None
+            if kfs:
+                cs = max(
+                    float(np.dot(q, kf.content_embedding))
+                    for q in query_embeddings
+                    for kf in kfs
+                )
+            elif asset.content_embedding is not None and query_embeddings:
                 cs = max(float(np.dot(q, asset.content_embedding)) for q in query_embeddings)
             else:
                 cs = 0.0
             content_scores.append(cs)
-            if style_anchor is not None and asset.style_embedding is not None:
-                style_scores.append(float(np.dot(style_anchor, asset.style_embedding)))
+
+            if style_anchor is not None:
+                if kfs:
+                    style_scores.append(max(
+                        float(np.dot(style_anchor, kf.style_embedding)) for kf in kfs
+                    ))
+                elif asset.style_embedding is not None:
+                    style_scores.append(float(np.dot(style_anchor, asset.style_embedding)))
+                else:
+                    style_scores.append(0.0)
             else:
                 style_scores.append(0.0)
 
@@ -492,16 +535,25 @@ class AssetSelector:
         else:
             mean_style = None
 
+        # Batch-fetch all keyframes for all candidates across segments
+        all_candidate_ids: set[UUID] = set()
+        for _, _, valid in per_segment_candidates:
+            for a in valid:
+                if a.id is not None:
+                    all_candidate_ids.add(a.id)
+        keyframes_map = database.get_keyframes_for_assets(list(all_candidate_ids))
+
         # Second pass: re-rank cached candidates with style anchor
         selected_asset_ids: set[UUID] = set()
         segment_assets_list: list[SegmentAssets] = []
         for seg, query_embeddings, valid in per_segment_candidates:
             scored = [(self._score_candidate(a, query_embeddings, mean_style,
                                             style_config.consistency, seg.target_duration,
-                                            selected_asset_ids), a) for a in valid]
+                                            selected_asset_ids,
+                                            keyframes=keyframes_map.get(a.id)), a) for a in valid]
             scored.sort(key=lambda x: x[0], reverse=True)
 
-            sa = self._fill_duration(seg, scored, query_embeddings, mean_style)
+            sa = self._fill_duration(seg, scored, query_embeddings, mean_style, keyframes_map=keyframes_map)
             segment_assets_list.append(sa)
             for a in sa.assets:
                 if a.id:

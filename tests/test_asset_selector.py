@@ -239,6 +239,7 @@ def _mock_db_returning(assets: list):
     """Create a mock AssetDatabase that returns given assets for search_by_content."""
     db = MagicMock()
     db.search_by_content.return_value = assets
+    db.get_keyframes_for_assets.return_value = {}
     return db
 
 
@@ -383,6 +384,7 @@ def _setup_select_mocks(assets_by_segment=None, num_assets=3):
 
     db = MagicMock()
     db.search_by_content.return_value = assets_by_segment
+    db.get_keyframes_for_assets.return_value = {}
     svc = MagicMock()
     text_emb = np.zeros(1152, dtype=np.float32)
     text_emb[0] = 1.0
@@ -726,6 +728,7 @@ class TestTagFiltering:
 
         db = MagicMock()
         db.search_by_content.return_value = [asset]
+        db.get_keyframes_for_assets.return_value = {}
         svc = _mock_embedding_service()
 
         selector._select_for_segment(
@@ -747,6 +750,7 @@ class TestTagFiltering:
 
         db = MagicMock()
         db.search_by_content.return_value = [asset]
+        db.get_keyframes_for_assets.return_value = {}
         svc = _mock_embedding_service()
 
         selector._select_for_segment(
@@ -774,6 +778,7 @@ class TestTagFiltering:
                 return []
             return [good_asset]
         db.search_by_content.side_effect = side_effect
+        db.get_keyframes_for_assets.return_value = {}
         svc = _mock_embedding_service()
 
         with caplog.at_level(logging.WARNING):
@@ -844,3 +849,105 @@ class TestPipelineExports:
         assert AssetSelector is not None
         assert SegmentAssets is not None
         assert SelectionResult is not None
+
+
+from src.assets.database import KeyframeRecord
+
+
+def _make_keyframe(asset_id, frame_index, content_dir=0.0, style_dir=0.0):
+    """Create a KeyframeRecord with deterministic embeddings."""
+    content = np.random.randn(1152).astype(np.float32)
+    content[0] += content_dir
+    content = content / np.linalg.norm(content)
+    style = np.random.randn(149).astype(np.float32)
+    style[0] += style_dir
+    style = style / np.linalg.norm(style)
+    return KeyframeRecord(
+        id=None,
+        asset_id=asset_id,
+        frame_index=frame_index,
+        timestamp_sec=frame_index * 0.5,
+        content_embedding=content,
+        style_embedding=style,
+    )
+
+
+class TestKeyframeScoring:
+    def test_keyframe_score_uses_max_across_frames(self):
+        """With keyframes, content score is max(dot(q, kf)) across all keyframes."""
+        selector = AssetSelector()
+        asset = _make_asset_record()
+
+        query_vec = np.random.randn(1152).astype(np.float32)
+        query_vec = query_vec / np.linalg.norm(query_vec)
+
+        keyframes = [_make_keyframe(asset.id, i) for i in range(3)]
+        # Make frame 2 highly similar to query
+        keyframes[2] = KeyframeRecord(
+            id=None, asset_id=asset.id, frame_index=2,
+            timestamp_sec=1.0,
+            content_embedding=query_vec.copy(),
+            style_embedding=keyframes[2].style_embedding,
+        )
+
+        score_with_kf = selector._score_candidate(
+            asset=asset, query_embeddings=[query_vec],
+            style_anchor=None, style_consistency=0.0,
+            segment_target_duration=5.0, selected_asset_ids=set(),
+            keyframes=keyframes,
+        )
+        score_without_kf = selector._score_candidate(
+            asset=asset, query_embeddings=[query_vec],
+            style_anchor=None, style_consistency=0.0,
+            segment_target_duration=5.0, selected_asset_ids=set(),
+            keyframes=None,
+        )
+        assert score_with_kf > score_without_kf
+
+    def test_keyframe_style_uses_max(self):
+        """With keyframes and style_anchor, style score is max across keyframe styles."""
+        selector = AssetSelector()
+        asset = _make_asset_record()
+
+        style_anchor = np.random.randn(149).astype(np.float32)
+        style_anchor = style_anchor / np.linalg.norm(style_anchor)
+
+        keyframes = [_make_keyframe(asset.id, i) for i in range(3)]
+        keyframes[1] = KeyframeRecord(
+            id=None, asset_id=asset.id, frame_index=1,
+            timestamp_sec=0.5,
+            content_embedding=keyframes[1].content_embedding,
+            style_embedding=style_anchor.copy(),
+        )
+
+        query_vec = np.random.randn(1152).astype(np.float32)
+        query_vec = query_vec / np.linalg.norm(query_vec)
+
+        score = selector._score_candidate(
+            asset=asset, query_embeddings=[query_vec],
+            style_anchor=style_anchor, style_consistency=0.5,
+            segment_target_duration=5.0, selected_asset_ids=set(),
+            keyframes=keyframes,
+        )
+        assert score > 0.3
+
+    def test_fallback_when_no_keyframes(self):
+        """Without keyframes, scoring falls back to aggregate embedding."""
+        selector = AssetSelector()
+        asset = _make_asset_record()
+        query_vec = np.random.randn(1152).astype(np.float32)
+        query_vec = query_vec / np.linalg.norm(query_vec)
+
+        score_none = selector._score_candidate(
+            asset=asset, query_embeddings=[query_vec],
+            style_anchor=None, style_consistency=0.0,
+            segment_target_duration=5.0, selected_asset_ids=set(),
+            keyframes=None,
+        )
+        score_empty = selector._score_candidate(
+            asset=asset, query_embeddings=[query_vec],
+            style_anchor=None, style_consistency=0.0,
+            segment_target_duration=5.0, selected_asset_ids=set(),
+            keyframes=[],
+        )
+        assert abs(score_none - score_empty) < 1e-6
