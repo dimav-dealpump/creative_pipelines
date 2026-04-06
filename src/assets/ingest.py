@@ -341,8 +341,7 @@ class AssetIngestor:
 
         # Step 5: Detect scenes
         scenes = _detect_scenes(video_path, threshold=scene_threshold)
-        if max_scene_duration > 0:
-            scenes = _enforce_max_duration(scenes, max_scene_duration)
+        scenes = _enforce_max_duration(scenes, max_scene_duration)
         logger.info("Detected %d scene(s) in %s", len(scenes), filename)
 
         # Step 6-7: Split and process each scene
@@ -491,8 +490,7 @@ class AssetIngestor:
 
         try:
             scenes = _detect_scenes(temp_path, threshold=scene_threshold)
-            if max_scene_duration > 0:
-                scenes = _enforce_max_duration(scenes, max_scene_duration)
+            scenes = _enforce_max_duration(scenes, max_scene_duration)
             logger.info("Detected %d scene(s) in Drive file %s", len(scenes), drive_info.name)
 
             asset_ids: list[uuid.UUID] = []
@@ -574,6 +572,7 @@ class AssetIngestor:
 
     def reingest_from_drive(
         self, source_video_id: uuid.UUID, scene_threshold: float = 27.0,
+        max_scene_duration: float = 5.0,
     ) -> IngestResult:
         """Re-ingest a Drive-sourced video with a new scene threshold."""
         if self.drive is None:
@@ -598,6 +597,7 @@ class AssetIngestor:
         return self.ingest_from_drive(
             source.drive_file_id, scene_type=old_scene_type, tags=old_tags,
             source=old_source_field, scene_threshold=scene_threshold,
+            max_scene_duration=max_scene_duration,
             force=False,  # Old data already deleted above; no need to force-delete again
         )
 
@@ -605,6 +605,7 @@ class AssetIngestor:
         self,
         source_video_id: uuid.UUID,
         scene_threshold: float = 27.0,
+        max_scene_duration: float = 5.0,
     ) -> IngestResult:
         """Re-ingest a source video with a new scene detection threshold.
 
@@ -644,6 +645,7 @@ class AssetIngestor:
             tags=old_tags,
             source=old_source_field,
             scene_threshold=scene_threshold,
+            max_scene_duration=max_scene_duration,
         )
 
     def ingest_precut_clips(
@@ -653,10 +655,11 @@ class AssetIngestor:
         tags: list[str] | None = None,
         max_scene_duration: float = 5.0,
     ) -> list[uuid.UUID]:
-        """Ingest pre-cut clips — each file becomes one asset, no scene detection.
+        """Ingest pre-cut clips — no scene detection, but clips > max_scene_duration are sub-split.
 
         Copies original to originals/, re-encodes to scenes/ in uniform format,
-        embeds, and stores. Faster path for pre-cut stock footage.
+        embeds, and stores. Clips exceeding max_scene_duration are split into
+        equal chunks. Faster path for pre-cut stock footage.
         """
         dir_path = Path(dir_path)
         if not dir_path.is_dir():
