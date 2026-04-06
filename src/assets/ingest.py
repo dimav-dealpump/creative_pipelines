@@ -749,7 +749,6 @@ class AssetIngestor:
 
     def backfill_keyframes(
         self,
-        batch_size: int = 50,
         num_frames: int = 5,
     ) -> int:
         """Backfill keyframe embeddings for assets that don't have them.
@@ -761,16 +760,7 @@ class AssetIngestor:
         """
         from tqdm import tqdm
 
-        # Find assets without keyframes
-        with self.db._conn() as conn:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT a.id, a.file_path FROM assets a "
-                "LEFT JOIN asset_keyframes ak ON a.id = ak.asset_id "
-                "WHERE ak.id IS NULL AND a.content_embedding IS NOT NULL "
-                "ORDER BY a.created_at;"
-            )
-            assets_to_backfill = cur.fetchall()
+        assets_to_backfill = self.db.find_assets_without_keyframes()
 
         if not assets_to_backfill:
             logger.info("No assets need keyframe backfill")
@@ -778,8 +768,7 @@ class AssetIngestor:
 
         logger.info("Backfilling keyframes for %d assets", len(assets_to_backfill))
         count = 0
-        for asset_id_raw, file_path in tqdm(assets_to_backfill, desc="Backfilling keyframes"):
-            asset_id = uuid.UUID(asset_id_raw) if not isinstance(asset_id_raw, uuid.UUID) else asset_id_raw
+        for asset_id, file_path in tqdm(assets_to_backfill, desc="Backfilling keyframes"):
             scene_path = Path(file_path)
             if not scene_path.exists():
                 logger.warning("Skipping asset %s: file not found at %s", asset_id, file_path)
@@ -801,13 +790,9 @@ class AssetIngestor:
                 self.db.insert_keyframes(keyframes)
 
                 # Update aggregate embeddings on asset
-                with self.db._conn() as conn:
-                    cur = conn.cursor()
-                    cur.execute(
-                        "UPDATE assets SET content_embedding = %s, style_embedding = %s "
-                        "WHERE id = %s;",
-                        (embeddings.content_embedding, embeddings.style_embedding, str(asset_id)),
-                    )
+                self.db.update_asset_embeddings(
+                    asset_id, embeddings.content_embedding, embeddings.style_embedding,
+                )
 
                 count += 1
             except Exception:

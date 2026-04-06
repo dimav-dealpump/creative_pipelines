@@ -724,6 +724,32 @@ class AssetDatabase:
                 result.setdefault(kf.asset_id, []).append(kf)
             return result
 
+    def find_assets_without_keyframes(self) -> list[tuple[uuid.UUID, str]]:
+        """Find assets that have content_embedding but no keyframes."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT a.id, a.file_path FROM assets a "
+                "LEFT JOIN asset_keyframes ak ON a.id = ak.asset_id "
+                "WHERE ak.id IS NULL AND a.content_embedding IS NOT NULL "
+                "ORDER BY a.created_at;"
+            )
+            return [
+                (uuid.UUID(row[0]) if not isinstance(row[0], uuid.UUID) else row[0], row[1])
+                for row in cur.fetchall()
+            ]
+
+    def update_asset_embeddings(
+        self, asset_id: uuid.UUID, content_embedding: np.ndarray, style_embedding: np.ndarray,
+    ) -> None:
+        """Update the aggregate content and style embeddings for an asset."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE assets SET content_embedding = %s, style_embedding = %s WHERE id = %s;",
+                (content_embedding, style_embedding, str(asset_id)),
+            )
+
     # -----------------------------------------------------------------------
     # Vector search
     # -----------------------------------------------------------------------

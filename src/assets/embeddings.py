@@ -129,6 +129,20 @@ def extract_frames(video_path: Path, num_frames: int = 3) -> list[Image.Image]:
     return frames
 
 
+def extract_frames_with_timestamps(
+    video_path: Path, num_frames: int = 3,
+) -> tuple[list[Image.Image], list[float]]:
+    """Extract frames and return (frames, timestamps_in_seconds).
+
+    Uses a single ``_probe_duration`` call so that timestamps are guaranteed
+    to match the seek positions used by ``extract_frames``.
+    """
+    duration = _probe_duration(video_path)
+    timestamps = [duration * (i + 1) / (num_frames + 1) for i in range(num_frames)]
+    frames = extract_frames(video_path, num_frames=num_frames)
+    return frames, timestamps
+
+
 # ---------------------------------------------------------------------------
 # Model singleton — lazy-loaded on first use
 # ---------------------------------------------------------------------------
@@ -403,12 +417,7 @@ class EmbeddingService:
         - keyframe_style_embeddings: list of per-frame style vectors (149d each)
         - keyframe_timestamps: list of per-frame timestamps in seconds
         """
-        duration = _probe_duration(video_path)
-        timestamps = [
-            duration * (i + 1) / (num_frames + 1)
-            for i in range(num_frames)
-        ]
-        frames = extract_frames(video_path, num_frames=num_frames)
+        frames, timestamps = extract_frames_with_timestamps(video_path, num_frames=num_frames)
 
         keyframe_embeddings = [self.embed_image(frame) for frame in frames]
         keyframe_style_embeddings = [
