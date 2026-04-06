@@ -104,6 +104,18 @@ class AssetRecord:
     source_video: SourceVideoRecord | None = None
 
 
+@dataclass
+class KeyframeRecord:
+    """A single keyframe embedding for a video asset."""
+
+    asset_id: uuid.UUID
+    frame_index: int
+    timestamp_sec: float
+    content_embedding: np.ndarray  # 1152d SigLIP 2
+    style_embedding: np.ndarray    # 149d HSV histogram + stats
+    id: uuid.UUID | None = None
+
+
 # ---------------------------------------------------------------------------
 # Database class
 # ---------------------------------------------------------------------------
@@ -242,6 +254,34 @@ class AssetDatabase:
                 CREATE INDEX IF NOT EXISTS idx_file_hash
                 ON source_videos ((metadata->>'file_hash'));
             """)
+            # -- asset_keyframes table ------------------------------------------
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS asset_keyframes (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    asset_id UUID NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+                    frame_index INT NOT NULL,
+                    timestamp_sec FLOAT NOT NULL,
+                    content_embedding vector(1152) NOT NULL,
+                    style_embedding vector(149) NOT NULL,
+                    UNIQUE (asset_id, frame_index)
+                );
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_kf_asset
+                    ON asset_keyframes (asset_id);
+            """)
+            cur.execute("SELECT COUNT(*) FROM asset_keyframes;")
+            kf_count = cur.fetchone()[0]
+            if kf_count >= 1000:
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_kf_content_emb
+                        ON asset_keyframes USING ivfflat (content_embedding vector_cosine_ops)
+                        WITH (lists = 30);
+                """)
+            else:
+                logger.info(
+                    "Skipping keyframe IVFFlat index (%d rows, need >= 1000).", kf_count
+                )
             # Additive migration: add Drive columns if they don't exist
             _drive_columns = [
                 ("drive_file_id", "TEXT UNIQUE"),
@@ -616,6 +656,73 @@ class AssetDatabase:
                 (page_size, offset),
             )
             return [self._row_to_asset(row) for row in cur.fetchall()]
+
+    # -----------------------------------------------------------------------
+    # CRUD — asset keyframes
+    # -----------------------------------------------------------------------
+
+    _KEYFRAME_COLS = (
+        "id, asset_id, frame_index, timestamp_sec, content_embedding, style_embedding"
+    )
+
+    @staticmethod
+    def _row_to_keyframe(row: tuple) -> KeyframeRecord:
+        return KeyframeRecord(
+            id=uuid.UUID(row[0]) if row[0] and not isinstance(row[0], uuid.UUID) else row[0],
+            asset_id=uuid.UUID(row[1]) if row[1] and not isinstance(row[1], uuid.UUID) else row[1],
+            frame_index=row[2],
+            timestamp_sec=row[3],
+            content_embedding=row[4],
+            style_embedding=row[5],
+        )
+
+    def insert_keyframes(self, keyframes: list[KeyframeRecord]) -> None:
+        """Batch-insert keyframe records for one or more assets."""
+        if not keyframes:
+            return
+        with self._conn() as conn:
+            cur = conn.cursor()
+            for kf in keyframes:
+                cur.execute(
+                    """
+                    INSERT INTO asset_keyframes
+                        (asset_id, frame_index, timestamp_sec,
+                         content_embedding, style_embedding)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (asset_id, frame_index) DO UPDATE SET
+                        timestamp_sec = EXCLUDED.timestamp_sec,
+                        content_embedding = EXCLUDED.content_embedding,
+                        style_embedding = EXCLUDED.style_embedding;
+                    """,
+                    (
+                        str(kf.asset_id),
+                        kf.frame_index,
+                        kf.timestamp_sec,
+                        kf.content_embedding,
+                        kf.style_embedding,
+                    ),
+                )
+
+    def get_keyframes_for_assets(
+        self, asset_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, list[KeyframeRecord]]:
+        """Batch-fetch keyframe embeddings for a set of assets."""
+        if not asset_ids:
+            return {}
+        with self._conn() as conn:
+            cur = conn.cursor()
+            placeholders = ",".join(["%s"] * len(asset_ids))
+            cur.execute(
+                f"SELECT {self._KEYFRAME_COLS} FROM asset_keyframes "
+                f"WHERE asset_id IN ({placeholders}) "
+                "ORDER BY asset_id, frame_index;",
+                [str(aid) for aid in asset_ids],
+            )
+            result: dict[uuid.UUID, list[KeyframeRecord]] = {}
+            for row in cur.fetchall():
+                kf = self._row_to_keyframe(row)
+                result.setdefault(kf.asset_id, []).append(kf)
+            return result
 
     # -----------------------------------------------------------------------
     # Vector search

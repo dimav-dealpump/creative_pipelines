@@ -7,7 +7,7 @@ import uuid
 import numpy as np
 import pytest
 
-from src.assets.database import AssetRecord, GeneratedVideoRecord, SourceVideoRecord
+from src.assets.database import AssetRecord, GeneratedVideoRecord, KeyframeRecord, SourceVideoRecord
 
 # ---------------------------------------------------------------------------
 # Skip marker
@@ -73,10 +73,11 @@ def db():
     database = AssetDatabase(database_url)
     database.migrate()
     yield database
-    # Clean up
+    # Clean up — asset_keyframes must be deleted before assets (FK constraint)
     with database._conn() as conn:
         cur = conn.cursor()
         cur.execute("DELETE FROM generated_videos;")
+        cur.execute("DELETE FROM asset_keyframes;")
         cur.execute("DELETE FROM assets;")
         cur.execute("DELETE FROM source_videos;")
     database.close()
@@ -905,3 +906,108 @@ class TestGeneratedVideoCRUD:
 
     def test_get_nonexistent_returns_none(self, db):
         assert db.get_generated_video(uuid.uuid4()) is None
+
+
+# ---------------------------------------------------------------------------
+# Keyframe CRUD
+# ---------------------------------------------------------------------------
+
+
+def _make_keyframe(
+    asset_id: uuid.UUID,
+    frame_index: int,
+    timestamp_sec: float = 0.0,
+) -> KeyframeRecord:
+    """Create a KeyframeRecord with deterministic embeddings."""
+    content = np.zeros(1152, dtype=np.float32)
+    content[frame_index % 1152] = 1.0
+    norm = np.linalg.norm(content)
+    if norm > 0:
+        content = content / norm
+
+    style = np.zeros(149, dtype=np.float32)
+    style[frame_index % 149] = 1.0
+    norm = np.linalg.norm(style)
+    if norm > 0:
+        style = style / norm
+
+    return KeyframeRecord(
+        asset_id=asset_id,
+        frame_index=frame_index,
+        timestamp_sec=timestamp_sec,
+        content_embedding=content,
+        style_embedding=style,
+    )
+
+
+@requires_db
+class TestKeyframeCRUD:
+    """Tests for asset_keyframes table CRUD operations."""
+
+    def test_insert_and_fetch_keyframes(self, db):
+        """Insert 5 keyframes and verify shape and ordering on fetch."""
+        asset = _make_asset_with_embeddings("/clips/kf_test.mp4")
+        asset_id = db.insert_asset(asset)
+
+        keyframes = [
+            _make_keyframe(asset_id, i, timestamp_sec=float(i) * 0.5)
+            for i in range(5)
+        ]
+        db.insert_keyframes(keyframes)
+
+        result = db.get_keyframes_for_assets([asset_id])
+        assert asset_id in result
+        fetched = result[asset_id]
+        assert len(fetched) == 5
+
+        # Ordered by frame_index
+        assert [kf.frame_index for kf in fetched] == [0, 1, 2, 3, 4]
+
+        # Check embedding shapes
+        for kf in fetched:
+            assert kf.content_embedding.shape == (1152,)
+            assert kf.style_embedding.shape == (149,)
+            assert kf.asset_id == asset_id
+            assert kf.id is not None
+
+        # Timestamps are correct
+        assert fetched[0].timestamp_sec == pytest.approx(0.0)
+        assert fetched[2].timestamp_sec == pytest.approx(1.0)
+
+    def test_fetch_keyframes_empty(self, db):
+        """Fetching keyframes for a non-existent asset returns an empty dict."""
+        result = db.get_keyframes_for_assets([uuid.uuid4()])
+        assert result == {}
+
+    def test_keyframes_cascade_delete(self, db):
+        """Deleting an asset cascades to its keyframes."""
+        asset = _make_asset_with_embeddings("/clips/kf_cascade.mp4")
+        asset_id = db.insert_asset(asset)
+
+        keyframes = [_make_keyframe(asset_id, i) for i in range(3)]
+        db.insert_keyframes(keyframes)
+
+        # Confirm keyframes exist
+        result = db.get_keyframes_for_assets([asset_id])
+        assert len(result[asset_id]) == 3
+
+        # Delete the asset — keyframes should cascade-delete
+        db.delete_asset(asset_id)
+
+        result_after = db.get_keyframes_for_assets([asset_id])
+        assert result_after == {}
+
+    def test_fetch_keyframes_multiple_assets(self, db):
+        """Batch-fetch keyframes for 2 different assets."""
+        asset_a = _make_asset_with_embeddings("/clips/kf_multi_a.mp4")
+        asset_b = _make_asset_with_embeddings("/clips/kf_multi_b.mp4")
+        id_a = db.insert_asset(asset_a)
+        id_b = db.insert_asset(asset_b)
+
+        db.insert_keyframes([_make_keyframe(id_a, i) for i in range(3)])
+        db.insert_keyframes([_make_keyframe(id_b, i) for i in range(2)])
+
+        result = db.get_keyframes_for_assets([id_a, id_b])
+        assert len(result) == 2
+        assert len(result[id_a]) == 3
+        assert len(result[id_b]) == 2
