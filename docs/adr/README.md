@@ -24,3 +24,4 @@ Each ADR follows a fixed format:
 | [ADR-006](006-background-music.md) | Background music | Accepted |
 | [ADR-007](007-elevenlabs-v3-model-support.md) | ElevenLabs V3 model support | Accepted |
 | [ADR-008](008-caption-re-editing.md) | Post-generation caption re-editing via intermediate storage | Accepted |
+| [ADR-009](009-multi-vector-keyframe-embeddings.md) | Multi-Vector Keyframe Embeddings | Accepted |
