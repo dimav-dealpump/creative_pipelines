@@ -1011,3 +1011,39 @@ class TestKeyframeCRUD:
         assert len(result) == 2
         assert len(result[id_a]) == 3
         assert len(result[id_b]) == 2
+
+
+@requires_db
+class TestTwoStageKeyframes:
+    def test_two_stage_uses_keyframes_for_reranking(self, db):
+        """search_two_stage re-ranks using keyframe embeddings when available."""
+        source = SourceVideoRecord(file_path="/tmp/ts_kf.mp4", filename="ts_kf.mp4")
+        source_id = db.insert_source_video(source)
+
+        # Asset A: mediocre aggregate, but one keyframe is perfect match
+        asset_a = _make_asset_with_embeddings("/tmp/ts_kf_a.mp4", content_dir=0.3)
+        asset_a.source_video_id = source_id
+        aid_a = db.insert_asset(asset_a)
+
+        # Asset B: decent aggregate, no keyframes
+        asset_b = _make_asset_with_embeddings("/tmp/ts_kf_b.mp4", content_dir=0.1)
+        asset_b.source_video_id = source_id
+        aid_b = db.insert_asset(asset_b)
+
+        # Create a keyframe for asset A that perfectly matches query
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        query = query / np.linalg.norm(query)
+
+        perfect_kf_content = query.copy()
+        style = np.random.randn(149).astype(np.float32)
+        style = style / np.linalg.norm(style)
+        db.insert_keyframes([KeyframeRecord(
+            id=None, asset_id=aid_a, frame_index=0,
+            timestamp_sec=0.5,
+            content_embedding=perfect_kf_content,
+            style_embedding=style,
+        )])
+
+        results = db.search_two_stage(query, limit=2)
+        assert results[0].id == aid_a
