@@ -436,10 +436,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Backfill keyframe embeddings for existing assets.",
     )
     backfill_parser.add_argument(
-        "--batch-size", type=int, default=50,
-        help="Number of assets per batch (default: %(default)s).",
-    )
-    backfill_parser.add_argument(
         "--num-frames", type=int, default=5,
         help="Number of keyframes per asset (default: %(default)s).",
     )
@@ -883,7 +879,6 @@ def cmd_backfill_keyframes(args: argparse.Namespace) -> None:
         embedding_service = EmbeddingService()
         ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
         count = ingestor.backfill_keyframes(
-            batch_size=args.batch_size,
             num_frames=args.num_frames,
         )
         print(f"Backfilled keyframes for {count} assets.")
