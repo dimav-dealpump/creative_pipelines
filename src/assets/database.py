@@ -117,6 +117,43 @@ class KeyframeRecord:
 
 
 # ---------------------------------------------------------------------------
+# Keyframe scoring helpers
+# ---------------------------------------------------------------------------
+
+
+def keyframe_content_score(
+    query_embeddings: list[np.ndarray],
+    keyframes: list[KeyframeRecord] | None,
+    fallback_embedding: np.ndarray | None,
+) -> float:
+    """Compute content similarity: max across keyframes, or fallback to aggregate."""
+    if keyframes:
+        return max(
+            float(np.dot(q, kf.content_embedding))
+            for q in query_embeddings
+            for kf in keyframes
+        )
+    if fallback_embedding is not None and query_embeddings:
+        return max(float(np.dot(q, fallback_embedding)) for q in query_embeddings)
+    return 0.0
+
+
+def keyframe_style_score(
+    style_anchor: np.ndarray | None,
+    keyframes: list[KeyframeRecord] | None,
+    fallback_embedding: np.ndarray | None,
+) -> float:
+    """Compute style similarity: max across keyframes, or fallback to aggregate."""
+    if style_anchor is None:
+        return 0.0
+    if keyframes:
+        return max(float(np.dot(style_anchor, kf.style_embedding)) for kf in keyframes)
+    if fallback_embedding is not None:
+        return float(np.dot(style_anchor, fallback_embedding))
+    return 0.0
+
+
+# ---------------------------------------------------------------------------
 # Database class
 # ---------------------------------------------------------------------------
 
@@ -869,30 +906,8 @@ class AssetDatabase:
         scored: list[tuple[float, AssetRecord]] = []
         for asset in candidates:
             kfs = keyframes_map.get(asset.id) if asset.id else None
-
-            # Content score: max across keyframes or aggregate fallback
-            if kfs:
-                content_score = max(
-                    float(np.dot(content_emb, kf.content_embedding)) for kf in kfs
-                )
-            elif asset.content_embedding is not None:
-                content_score = float(np.dot(content_emb, asset.content_embedding))
-            else:
-                content_score = 0.0
-
-            # Style score: max across keyframes or aggregate fallback
-            if style_anchor is not None:
-                if kfs:
-                    style_score = max(
-                        float(np.dot(style_anchor, kf.style_embedding)) for kf in kfs
-                    )
-                elif asset.style_embedding is not None:
-                    style_score = float(np.dot(style_anchor, asset.style_embedding))
-                else:
-                    style_score = 0.0
-            else:
-                style_score = 0.0
-
+            content_score = keyframe_content_score([content_emb], kfs, asset.content_embedding)
+            style_score = keyframe_style_score(style_anchor, kfs, asset.style_embedding)
             final_score = (1 - style_weight) * content_score + style_weight * style_score
             scored.append((final_score, asset))
 

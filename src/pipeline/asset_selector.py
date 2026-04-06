@@ -8,7 +8,13 @@ from uuid import UUID
 
 import numpy as np
 
-from src.assets.database import AssetDatabase, AssetRecord, KeyframeRecord
+from src.assets.database import (
+    AssetDatabase,
+    AssetRecord,
+    KeyframeRecord,
+    keyframe_content_score,
+    keyframe_style_score,
+)
 from src.assets.embeddings import EmbeddingService
 from src.pipeline.brief_processor import ScriptSegment, StyleConfig
 
@@ -102,31 +108,8 @@ class AssetSelector:
         content_weight = (1 - style_consistency) * self.content_style_budget
         style_weight = style_consistency * self.content_style_budget
 
-        # Content score: max across keyframes (or aggregate fallback)
-        if keyframes:
-            content_score = max(
-                float(np.dot(q, kf.content_embedding))
-                for q in query_embeddings
-                for kf in keyframes
-            )
-        else:
-            content_score = max(
-                float(np.dot(q, asset.content_embedding)) for q in query_embeddings
-            )
-
-        # Style score: max across keyframes (or aggregate fallback)
-        if style_anchor is not None:
-            if keyframes:
-                style_score = max(
-                    float(np.dot(style_anchor, kf.style_embedding))
-                    for kf in keyframes
-                )
-            elif asset.style_embedding is not None:
-                style_score = float(np.dot(style_anchor, asset.style_embedding))
-            else:
-                style_score = 0.0
-        else:
-            style_score = 0.0
+        content_score = keyframe_content_score(query_embeddings, keyframes, asset.content_embedding)
+        style_score = keyframe_style_score(style_anchor, keyframes, asset.style_embedding)
 
         dur = asset.duration_seconds or 0.0
         if segment_target_duration > 0:
@@ -262,29 +245,8 @@ class AssetSelector:
         style_scores: list[float] = []
         for _, asset in picked:
             kfs = keyframes_map.get(asset.id) if keyframes_map else None
-            if kfs:
-                cs = max(
-                    float(np.dot(q, kf.content_embedding))
-                    for q in query_embeddings
-                    for kf in kfs
-                )
-            elif asset.content_embedding is not None and query_embeddings:
-                cs = max(float(np.dot(q, asset.content_embedding)) for q in query_embeddings)
-            else:
-                cs = 0.0
-            content_scores.append(cs)
-
-            if style_anchor is not None:
-                if kfs:
-                    style_scores.append(max(
-                        float(np.dot(style_anchor, kf.style_embedding)) for kf in kfs
-                    ))
-                elif asset.style_embedding is not None:
-                    style_scores.append(float(np.dot(style_anchor, asset.style_embedding)))
-                else:
-                    style_scores.append(0.0)
-            else:
-                style_scores.append(0.0)
+            content_scores.append(keyframe_content_score(query_embeddings, kfs, asset.content_embedding))
+            style_scores.append(keyframe_style_score(style_anchor, kfs, asset.style_embedding))
 
         return SegmentAssets(
             segment=segment,
