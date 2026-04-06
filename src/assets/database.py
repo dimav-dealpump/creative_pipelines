@@ -843,6 +843,57 @@ class AssetDatabase:
             cur.execute(sql, params)
             return [self._row_to_asset(row) for row in cur.fetchall()]
 
+    def search_by_content_with_scores(
+        self,
+        embedding: np.ndarray,
+        limit: int = 10,
+        filters: dict[str, Any] | None = None,
+    ) -> list[tuple[AssetRecord, float]]:
+        """Search assets by content embedding, returning (asset, similarity_score) pairs.
+
+        Score is ``1 - cosine_distance``, range [0, 1].  Results ordered
+        descending by score (best match first).
+        """
+        where_clauses = ["content_embedding IS NOT NULL"]
+        params: list[Any] = []
+
+        if filters:
+            if "scene_type" in filters:
+                where_clauses.append("scene_type = %s")
+                params.append(filters["scene_type"])
+            if "tags" in filters:
+                where_clauses.append("tags && %s")
+                params.append(filters["tags"])
+            if "min_duration" in filters:
+                where_clauses.append("duration_seconds >= %s")
+                params.append(filters["min_duration"])
+            if "max_duration" in filters:
+                where_clauses.append("duration_seconds <= %s")
+                params.append(filters["max_duration"])
+
+        where_sql = " AND ".join(where_clauses)
+        # Pass embedding three times: score computation, ORDER BY, and LIMIT
+        params.extend([embedding, embedding, limit])
+
+        sql = (
+            f"SELECT {self._ASSET_COLS}, 1 - (content_embedding <=> %s) AS score "
+            f"FROM assets "
+            f"WHERE {where_sql} "
+            "ORDER BY content_embedding <=> %s ASC "
+            "LIMIT %s;"
+        )
+
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(sql, params)
+            results = []
+            for row in cur.fetchall():
+                # row has _ASSET_COLS (19 columns) + score (1 column) = 20 total
+                asset = self._row_to_asset(row[:19])
+                score = float(row[19])
+                results.append((asset, score))
+            return results
+
     def search_by_style(
         self,
         style_vec: np.ndarray,

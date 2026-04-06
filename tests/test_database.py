@@ -455,6 +455,33 @@ def test_search_by_content_duration_filter(db):
     assert results[0].file_path == "/clips/long.mp4"
 
 
+@requires_db
+def test_search_by_content_with_scores(db):
+    """search_by_content_with_scores returns (AssetRecord, float) tuples ordered by score."""
+    close = _make_asset_with_embeddings("/clips/scored_close.mp4", content_dir=0.0)
+    far = _make_asset_with_embeddings("/clips/scored_far.mp4", content_dir=5.0)
+
+    db.insert_asset(close)
+    db.insert_asset(far)
+
+    results = db.search_by_content_with_scores(close.content_embedding, limit=2)
+
+    assert len(results) == 2
+    # Each result is a (AssetRecord, float) tuple
+    asset_0, score_0 = results[0]
+    asset_1, score_1 = results[1]
+
+    assert asset_0.file_path == "/clips/scored_close.mp4"
+    assert asset_1.file_path == "/clips/scored_far.mp4"
+
+    # Scores are floats in [0, 1], descending order
+    assert isinstance(score_0, float)
+    assert isinstance(score_1, float)
+    assert 0.0 <= score_1 <= score_0 <= 1.0
+    # Close should have higher score than far
+    assert score_0 > score_1
+
+
 # ---------------------------------------------------------------------------
 # Style search
 # ---------------------------------------------------------------------------
