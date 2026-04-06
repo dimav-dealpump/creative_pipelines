@@ -482,6 +482,28 @@ def test_search_by_content_with_scores(db):
     assert score_0 > score_1
 
 
+@requires_db
+def test_search_by_content_with_scores_filters(db):
+    """search_by_content_with_scores works correctly with filters active."""
+    a1 = _make_asset_with_embeddings("/clips/scored_tagged.mp4", content_dir=0.0)
+    a1.tags = ["outdoor"]
+    db.insert_asset(a1)
+
+    a2 = _make_asset_with_embeddings("/clips/scored_untagged.mp4", content_dir=0.1)
+    a2.tags = ["indoor"]
+    db.insert_asset(a2)
+
+    # Filter by tags — should only return the matching asset
+    results = db.search_by_content_with_scores(
+        a1.content_embedding, limit=10, filters={"tags": ["outdoor"]},
+    )
+    assert len(results) == 1
+    asset, score = results[0]
+    assert asset.file_path == "/clips/scored_tagged.mp4"
+    assert isinstance(score, float)
+    assert 0.0 <= score <= 1.0
+
+
 # ---------------------------------------------------------------------------
 # Style search
 # ---------------------------------------------------------------------------

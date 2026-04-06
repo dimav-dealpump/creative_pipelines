@@ -872,8 +872,10 @@ class AssetDatabase:
                 params.append(filters["max_duration"])
 
         where_sql = " AND ".join(where_clauses)
-        # Pass embedding three times: score computation, ORDER BY, and LIMIT
-        params.extend([embedding, embedding, limit])
+
+        # Param order must match SQL placeholder order:
+        # SELECT %s (score embedding), WHERE %s... (filters), ORDER BY %s (embedding), LIMIT %s
+        all_params: list[Any] = [embedding] + params + [embedding, limit]
 
         sql = (
             f"SELECT {self._ASSET_COLS}, 1 - (content_embedding <=> %s) AS score "
@@ -885,7 +887,7 @@ class AssetDatabase:
 
         with self._conn() as conn:
             cur = conn.cursor()
-            cur.execute(sql, params)
+            cur.execute(sql, all_params)
             results = []
             for row in cur.fetchall():
                 # row has _ASSET_COLS (19 columns) + score (1 column) = 20 total
