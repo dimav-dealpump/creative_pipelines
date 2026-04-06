@@ -335,7 +335,7 @@ class AssetIngestor:
             embeddings = self.embedding_service.embed_asset_full(scene_path, num_frames=5)
 
             # Auto-tag using pre-computed content embeddings (no extra frame extraction)
-            auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings)
+            auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings[:3])
             all_tags = list(set((tags or []) + auto_tags))
 
             # Create asset record with aggregate embeddings
@@ -475,7 +475,7 @@ class AssetIngestor:
                 embeddings = self.embedding_service.embed_asset_full(scene_path, num_frames=5)
 
                 # Auto-tag using pre-computed embeddings
-                auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings)
+                auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings[:3])
                 all_tags = list(set((tags or []) + auto_tags))
 
                 asset_record = AssetRecord(
@@ -683,7 +683,7 @@ class AssetIngestor:
             embeddings = self.embedding_service.embed_asset_full(scene_path, num_frames=5)
 
             # Auto-tag using pre-computed embeddings
-            auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings)
+            auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings[:3])
             all_tags = list(set((tags or []) + auto_tags))
 
             # Insert asset with aggregate embeddings

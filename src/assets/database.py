@@ -121,6 +121,12 @@ class KeyframeRecord:
 # ---------------------------------------------------------------------------
 
 
+def _safe_dot(a: np.ndarray, b: np.ndarray) -> float:
+    """Dot product with NaN/inf guard. Returns 0.0 for non-finite results."""
+    val = float(np.dot(a, b))
+    return val if np.isfinite(val) else 0.0
+
+
 def keyframe_content_score(
     query_embeddings: list[np.ndarray],
     keyframes: list[KeyframeRecord] | None,
@@ -129,12 +135,12 @@ def keyframe_content_score(
     """Compute content similarity: max across keyframes, or fallback to aggregate."""
     if keyframes:
         return max(
-            float(np.dot(q, kf.content_embedding))
+            _safe_dot(q, kf.content_embedding)
             for q in query_embeddings
             for kf in keyframes
         )
     if fallback_embedding is not None and query_embeddings:
-        return max(float(np.dot(q, fallback_embedding)) for q in query_embeddings)
+        return max(_safe_dot(q, fallback_embedding) for q in query_embeddings)
     return 0.0
 
 
@@ -147,9 +153,9 @@ def keyframe_style_score(
     if style_anchor is None:
         return 0.0
     if keyframes:
-        return max(float(np.dot(style_anchor, kf.style_embedding)) for kf in keyframes)
+        return max(_safe_dot(style_anchor, kf.style_embedding) for kf in keyframes)
     if fallback_embedding is not None:
-        return float(np.dot(style_anchor, fallback_embedding))
+        return _safe_dot(style_anchor, fallback_embedding)
     return 0.0
 
 
