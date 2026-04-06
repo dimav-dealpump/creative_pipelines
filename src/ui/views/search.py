@@ -47,24 +47,24 @@ def render_search_page() -> None:
 
     tags = [t.strip() for t in tags_input.split(",") if t.strip()] if tags_input else None
 
-    if not st.button("Search", key="search_btn") and "search_results" not in st.session_state:
-        return
+    search_clicked = st.button("Search", key="search_btn")
 
-    if not query.strip():
-        st.warning("Enter a search query.")
-        return
-
-    # --- Execute search ---
-    with st.spinner("Searching..."):
-        try:
-            results = runner.search_assets_with_scores(
-                query.strip(), tags=tags, limit=result_count,
-            )
-        except Exception as e:
-            st.error(f"Search failed: {e}")
+    # Only re-execute search on explicit button click; otherwise show cached results
+    if search_clicked:
+        if not query.strip():
+            st.warning("Enter a search query.")
             return
-
-    st.session_state["search_results"] = results
+        with st.spinner("Searching..."):
+            try:
+                results = runner.search_assets_with_scores(
+                    query.strip(), tags=tags, limit=result_count,
+                )
+            except Exception as e:
+                st.error(f"Search failed: {e}")
+                return
+        st.session_state["search_results"] = results
+    else:
+        results = st.session_state.get("search_results")
 
     if not results:
         st.info("No matching assets found.")
@@ -92,7 +92,7 @@ def render_search_page() -> None:
             st.write(f"**{asset.filename}**")
             st.write(f"Duration: {asset.duration_seconds or 0:.1f}s")
             st.write(
-                f"Resolution: {asset.resolution_w}x{asset.resolution_h}"
+                f"Resolution: {asset.resolution_w or '?'}x{asset.resolution_h or '?'}"
             )
             tags_display = ", ".join(asset.tags) if asset.tags else "none"
             st.write(f"Tags: {tags_display}")
