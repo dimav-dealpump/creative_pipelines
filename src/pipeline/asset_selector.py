@@ -55,6 +55,7 @@ class AssetSelector:
         content_style_budget: float = 0.8,
         duration_weight: float = 0.1,
         variety_weight: float = 0.1,
+        max_asset_duration: float = 5.0,
     ) -> None:
         total = content_style_budget + duration_weight + variety_weight
         if abs(total - 1.0) > 0.01:
@@ -67,6 +68,7 @@ class AssetSelector:
         self.content_style_budget = content_style_budget
         self.duration_weight = duration_weight
         self.variety_weight = variety_weight
+        self.max_asset_duration = max_asset_duration
 
     def _compute_coherence(self, assets: list[AssetRecord]) -> float:
         """Compute mean pairwise style similarity across all assets."""
@@ -136,7 +138,12 @@ class AssetSelector:
         tags: list[str] | None = None,
     ) -> dict[UUID, AssetRecord]:
         """Fetch candidate assets via content search, with optional tag filter + fallback."""
-        filters = {"tags": tags} if tags else None
+        filters: dict = {}
+        if tags:
+            filters["tags"] = tags
+        if self.max_asset_duration > 0:
+            filters["max_duration"] = self.max_asset_duration
+        filters = filters or None
         candidates: dict[UUID, AssetRecord] = {}
         for q_emb in query_embeddings:
             results = database.search_by_content(
@@ -155,8 +162,12 @@ class AssetSelector:
                 tags, len(candidates), MIN_TAG_CANDIDATES,
             )
             candidates.clear()
+            # Keep max_duration filter even when dropping tag filter
+            fallback_filters: dict | None = None
+            if self.max_asset_duration > 0:
+                fallback_filters = {"max_duration": self.max_asset_duration}
             for q_emb in query_embeddings:
-                results = database.search_by_content(embedding=q_emb, limit=limit)
+                results = database.search_by_content(embedding=q_emb, limit=limit, filters=fallback_filters)
                 for asset in results:
                     if asset.id is not None and asset.id not in candidates:
                         candidates[asset.id] = asset

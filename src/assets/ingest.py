@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import shutil
 import subprocess
 import uuid
@@ -119,6 +120,28 @@ def _detect_scenes(video_path: Path, threshold: float = 27.0) -> list[tuple[floa
     finally:
         if hasattr(video, 'release'):
             video.release()
+
+
+def _enforce_max_duration(
+    scenes: list[tuple[float, float]],
+    max_duration: float,
+) -> list[tuple[float, float]]:
+    """Split any scene longer than max_duration into equal chunks <= max_duration."""
+    if max_duration <= 0:
+        return scenes
+    result: list[tuple[float, float]] = []
+    for start, end in scenes:
+        duration = end - start
+        if duration <= max_duration:
+            result.append((start, end))
+        else:
+            num_chunks = math.ceil(duration / max_duration)
+            chunk_dur = duration / num_chunks
+            for i in range(num_chunks):
+                chunk_start = start + i * chunk_dur
+                chunk_end = start + (i + 1) * chunk_dur
+                result.append((chunk_start, min(chunk_end, end)))
+    return result
 
 
 def _has_audio_stream(path: Path) -> bool:
@@ -256,6 +279,7 @@ class AssetIngestor:
         tags: list[str] | None = None,
         source: str | None = None,
         scene_threshold: float = 27.0,
+        max_scene_duration: float = 5.0,
     ) -> IngestResult:
         """Ingest a video file: copy original, detect scenes, split, embed, store.
 
@@ -317,6 +341,8 @@ class AssetIngestor:
 
         # Step 5: Detect scenes
         scenes = _detect_scenes(video_path, threshold=scene_threshold)
+        if max_scene_duration > 0:
+            scenes = _enforce_max_duration(scenes, max_scene_duration)
         logger.info("Detected %d scene(s) in %s", len(scenes), filename)
 
         # Step 6-7: Split and process each scene
@@ -393,6 +419,7 @@ class AssetIngestor:
         tags: list[str] | None = None,
         source: str | None = None,
         scene_threshold: float = 27.0,
+        max_scene_duration: float = 5.0,
         force: bool = False,
     ) -> IngestResult:
         """Ingest a video from Google Drive: download to temp, process, cleanup."""
@@ -414,6 +441,7 @@ class AssetIngestor:
                 temp_path=temp_path, file_id=file_id, drive_info=drive_info,
                 scene_type=scene_type, tags=tags, source=source,
                 scene_threshold=scene_threshold,
+                max_scene_duration=max_scene_duration,
             )
         finally:
             temp_dir = temp_path.parent
@@ -430,6 +458,7 @@ class AssetIngestor:
         tags: list[str] | None = None,
         source: str | None = None,
         scene_threshold: float = 27.0,
+        max_scene_duration: float = 5.0,
     ) -> IngestResult:
         """Process a downloaded Drive video: ffprobe, scene detect, embed, store."""
         h = hashlib.sha256()
@@ -462,6 +491,8 @@ class AssetIngestor:
 
         try:
             scenes = _detect_scenes(temp_path, threshold=scene_threshold)
+            if max_scene_duration > 0:
+                scenes = _enforce_max_duration(scenes, max_scene_duration)
             logger.info("Detected %d scene(s) in Drive file %s", len(scenes), drive_info.name)
 
             asset_ids: list[uuid.UUID] = []
@@ -620,6 +651,7 @@ class AssetIngestor:
         dir_path: Path,
         source: str | None = None,
         tags: list[str] | None = None,
+        max_scene_duration: float = 5.0,
     ) -> list[uuid.UUID]:
         """Ingest pre-cut clips — each file becomes one asset, no scene detection.
 
@@ -671,55 +703,61 @@ class AssetIngestor:
             )
             source_video_id = self.db.insert_source_video(source_record)
 
-            # Re-encode to uniform format
-            scene_filename = f"{source_video_id}_scene_000.mp4"
-            scene_path = self.scenes_dir / scene_filename
-            _split_and_reencode(clip_path, scene_path, 0.0, meta["duration_seconds"])
+            # Sub-split if clip exceeds max_scene_duration
+            scenes = [(0.0, meta["duration_seconds"])]
+            if max_scene_duration > 0:
+                scenes = _enforce_max_duration(scenes, max_scene_duration)
 
-            # Get scene metadata
-            scene_meta = _ffprobe_metadata(scene_path)
+            for i, (start_sec, end_sec) in enumerate(scenes):
+                scene_filename = f"{source_video_id}_scene_{i:03d}.mp4"
+                scene_path = self.scenes_dir / scene_filename
+                _split_and_reencode(clip_path, scene_path, start_sec, end_sec)
 
-            # Single-pass embedding
-            embeddings = self.embedding_service.embed_asset_full(scene_path, num_frames=5)
+                scene_meta = _ffprobe_metadata(scene_path)
 
-            # Auto-tag using pre-computed embeddings
-            auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings[:3])
-            all_tags = list(set((tags or []) + auto_tags))
+                # Single-pass embedding
+                embeddings = self.embedding_service.embed_asset_full(scene_path, num_frames=5)
 
-            # Insert asset with aggregate embeddings
-            asset_record = AssetRecord(
-                file_path=str(scene_path),
-                filename=scene_filename,
-                source_video_id=source_video_id,
-                scene_index=0,
-                start_sec=0.0,
-                end_sec=meta["duration_seconds"],
-                duration_seconds=scene_meta["duration_seconds"],
-                resolution_w=scene_meta["resolution_w"],
-                resolution_h=scene_meta["resolution_h"],
-                fps=scene_meta["fps"],
-                file_size_bytes=scene_meta["file_size_bytes"],
-                content_embedding=embeddings.content_embedding,
-                style_embedding=embeddings.style_embedding,
-                tags=all_tags,
-                source=source,
-            )
-            asset_id = self.db.insert_asset(asset_record)
+                # Auto-tag using pre-computed embeddings
+                auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings[:3])
+                all_tags = list(set((tags or []) + auto_tags))
 
-            # Store keyframes
-            keyframes = [
-                KeyframeRecord(
-                    id=None, asset_id=asset_id, frame_index=fi,
-                    timestamp_sec=embeddings.keyframe_timestamps[fi],
-                    content_embedding=embeddings.keyframe_embeddings[fi],
-                    style_embedding=embeddings.keyframe_style_embeddings[fi],
+                asset_record = AssetRecord(
+                    file_path=str(scene_path),
+                    filename=scene_filename,
+                    source_video_id=source_video_id,
+                    scene_index=i,
+                    start_sec=start_sec,
+                    end_sec=end_sec,
+                    duration_seconds=scene_meta["duration_seconds"],
+                    resolution_w=scene_meta["resolution_w"],
+                    resolution_h=scene_meta["resolution_h"],
+                    fps=scene_meta["fps"],
+                    file_size_bytes=scene_meta["file_size_bytes"],
+                    content_embedding=embeddings.content_embedding,
+                    style_embedding=embeddings.style_embedding,
+                    tags=all_tags,
+                    source=source,
                 )
-                for fi in range(len(embeddings.keyframe_embeddings))
-            ]
-            self.db.insert_keyframes(keyframes)
+                asset_id = self.db.insert_asset(asset_record)
 
-            asset_ids.append(asset_id)
-            logger.info("Ingested precut clip %s -> asset %s", clip_path.name, asset_id)
+                # Store keyframes
+                keyframes = [
+                    KeyframeRecord(
+                        id=None, asset_id=asset_id, frame_index=fi,
+                        timestamp_sec=embeddings.keyframe_timestamps[fi],
+                        content_embedding=embeddings.keyframe_embeddings[fi],
+                        style_embedding=embeddings.keyframe_style_embeddings[fi],
+                    )
+                    for fi in range(len(embeddings.keyframe_embeddings))
+                ]
+                self.db.insert_keyframes(keyframes)
+
+                asset_ids.append(asset_id)
+                logger.info("Ingested precut clip %s (scene %d/%d) -> asset %s",
+                            clip_path.name, i + 1, len(scenes), asset_id)
+
+            self.db.update_scene_count(source_video_id, len(scenes))
 
         return asset_ids
 

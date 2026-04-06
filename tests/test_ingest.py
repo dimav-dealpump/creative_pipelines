@@ -12,7 +12,41 @@ import numpy as np
 import pytest
 
 from src.assets.database import SourceVideoRecord
-from src.assets.ingest import IngestResult
+from src.assets.ingest import IngestResult, _enforce_max_duration
+
+
+class TestEnforceMaxDuration:
+    def test_scenes_under_limit_pass_through(self):
+        scenes = [(0.0, 3.0), (3.0, 5.0)]
+        result = _enforce_max_duration(scenes, 5.0)
+        assert result == [(0.0, 3.0), (3.0, 5.0)]
+
+    def test_scene_over_limit_gets_split(self):
+        scenes = [(0.0, 12.0)]
+        result = _enforce_max_duration(scenes, 5.0)
+        assert len(result) == 3  # 12/5 = 2.4, ceil = 3, each 4s
+        assert abs(result[0][0] - 0.0) < 0.01
+        assert abs(result[0][1] - 4.0) < 0.01
+        assert abs(result[1][0] - 4.0) < 0.01
+        assert abs(result[1][1] - 8.0) < 0.01
+        assert abs(result[2][0] - 8.0) < 0.01
+        assert abs(result[2][1] - 12.0) < 0.01
+
+    def test_scene_exactly_at_limit(self):
+        scenes = [(0.0, 5.0)]
+        result = _enforce_max_duration(scenes, 5.0)
+        assert result == [(0.0, 5.0)]
+
+    def test_zero_max_disables(self):
+        scenes = [(0.0, 20.0)]
+        result = _enforce_max_duration(scenes, 0)
+        assert result == [(0.0, 20.0)]
+
+    def test_mixed_scenes(self):
+        scenes = [(0.0, 3.0), (3.0, 15.0), (15.0, 18.0)]
+        result = _enforce_max_duration(scenes, 5.0)
+        # 3s passes, 12s splits into 3x4s, 3s passes
+        assert len(result) == 5
 
 
 def test_ingest_result_defaults():

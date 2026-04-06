@@ -329,6 +329,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="ElevenLabs TTS model (default: %(default)s).",
     )
     gen_parser.add_argument("--output", default="output/generated_ad.mp4", help="Output path (default: %(default)s).")
+    gen_parser.add_argument("--max-asset-duration", type=float, default=5.0, help="Max asset clip duration in seconds for selection (default: %(default)s).")
     gen_parser.add_argument("--tags", default=None, help="Comma-separated tags to filter assets (e.g. fashion,beauty).")
     gen_parser.add_argument("--background-music", default=None, help="Background music file or 'random' (default: none).")
     gen_parser.add_argument("--music-volume", type=float, default=0.2, help="Music volume 0.0-1.0 (default: %(default)s).")
@@ -362,6 +363,7 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_file_parser.add_argument("--tags", nargs="+", default=None, help="Tags for scenes.")
     ingest_file_parser.add_argument("--threshold", type=float, default=27.0, help="Scene detection threshold (default: %(default)s).")
     ingest_file_parser.add_argument("--source", default=None, help="Source attribution.")
+    ingest_file_parser.add_argument("--max-scene-duration", type=float, default=5.0, help="Max scene clip duration in seconds (default: %(default)s).")
     ingest_file_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
 
     # assets ingest directory
@@ -372,6 +374,7 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_dir_parser.add_argument("--tags", nargs="+", default=None, help="Tags for scenes.")
     ingest_dir_parser.add_argument("--threshold", type=float, default=27.0, help="Scene detection threshold (default: %(default)s).")
     ingest_dir_parser.add_argument("--source", default=None, help="Source attribution.")
+    ingest_dir_parser.add_argument("--max-scene-duration", type=float, default=5.0, help="Max scene clip duration in seconds (default: %(default)s).")
     ingest_dir_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
 
     # assets ingest precut
@@ -379,6 +382,7 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_precut_parser.add_argument("path", help="Path to directory of clips.")
     ingest_precut_parser.add_argument("--tags", nargs="+", default=None, help="Tags for clips.")
     ingest_precut_parser.add_argument("--source", default=None, help="Source attribution.")
+    ingest_precut_parser.add_argument("--max-scene-duration", type=float, default=5.0, help="Max clip duration in seconds (default: %(default)s).")
     ingest_precut_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
 
     # assets ingest reingest
@@ -412,6 +416,7 @@ def build_parser() -> argparse.ArgumentParser:
     drive_ingest_parser.add_argument("--scene-type", default=None, help="Scene type label.")
     drive_ingest_parser.add_argument("--tags", nargs="+", default=None, help="Tags for scenes.")
     drive_ingest_parser.add_argument("--source", default=None, help="Source attribution.")
+    drive_ingest_parser.add_argument("--max-scene-duration", type=float, default=5.0, help="Max scene clip duration in seconds (default: %(default)s).")
     drive_ingest_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
 
     # drive ingest-folder
@@ -422,6 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
     drive_ingest_folder_parser.add_argument("--scene-type", default=None, help="Scene type label.")
     drive_ingest_folder_parser.add_argument("--tags", nargs="+", default=None, help="Tags for scenes.")
     drive_ingest_folder_parser.add_argument("--source", default=None, help="Source attribution.")
+    drive_ingest_folder_parser.add_argument("--max-scene-duration", type=float, default=5.0, help="Max scene clip duration in seconds (default: %(default)s).")
     drive_ingest_folder_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
 
     # drive reingest
@@ -690,7 +696,9 @@ def cmd_generate(args: argparse.Namespace) -> None:
     )
 
     try:
-        pipeline = Stage2Pipeline()
+        from src.pipeline.asset_selector import AssetSelector
+        selector = AssetSelector(max_asset_duration=args.max_asset_duration)
+        pipeline = Stage2Pipeline(asset_selector=selector)
         try:
             result = pipeline.render(brief)
         finally:
@@ -841,6 +849,7 @@ def cmd_ingest_file(args: argparse.Namespace) -> None:
                 tags=args.tags,
                 source=args.source,
                 scene_threshold=args.threshold,
+                max_scene_duration=args.max_scene_duration,
             )
         except Exception as exc:
             print(f"Error: {exc}", file=sys.stderr)
@@ -918,6 +927,7 @@ def cmd_ingest_directory(args: argparse.Namespace) -> None:
                 tags=args.tags,
                 source=args.source,
                 scene_threshold=args.threshold,
+                max_scene_duration=args.max_scene_duration,
             )
         except Exception as exc:
             print(f"Error: {exc}", file=sys.stderr)
@@ -960,6 +970,7 @@ def cmd_ingest_precut(args: argparse.Namespace) -> None:
                 path,
                 source=args.source,
                 tags=args.tags,
+                max_scene_duration=args.max_scene_duration,
             )
         except Exception as exc:
             print(f"Error: {exc}", file=sys.stderr)
@@ -1119,7 +1130,8 @@ def cmd_drive_ingest(args: argparse.Namespace) -> None:
         )
         result = ingestor.ingest_from_drive(
             args.file, scene_type=args.scene_type, tags=args.tags,
-            source=args.source, scene_threshold=args.threshold, force=args.force,
+            source=args.source, scene_threshold=args.threshold,
+            max_scene_duration=args.max_scene_duration, force=args.force,
         )
         if result.skipped:
             print(f"Skipped (already ingested): {args.file}")
@@ -1158,6 +1170,7 @@ def cmd_drive_ingest_folder(args: argparse.Namespace) -> None:
             folder_id=args.folder, recursive=args.recursive,
             scene_type=args.scene_type, tags=args.tags, source=args.source,
             scene_threshold=args.threshold,
+            max_scene_duration=args.max_scene_duration,
         )
         ingested = sum(1 for r in results if not r.skipped)
         total_scenes = sum(r.scene_count for r in results)

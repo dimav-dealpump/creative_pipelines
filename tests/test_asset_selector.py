@@ -738,10 +738,10 @@ class TestTagFiltering:
             tags=["fashion", "beauty"],
         )
         first_call = db.search_by_content.call_args_list[0]
-        assert first_call.kwargs.get("filters") == {"tags": ["fashion", "beauty"]}
+        assert first_call.kwargs.get("filters") == {"tags": ["fashion", "beauty"], "max_duration": 5.0}
 
     def test_no_tags_no_filter(self):
-        """When tags are empty, search_by_content is called without filters."""
+        """When no tags, search_by_content is called with only max_duration filter."""
         selector = AssetSelector()
         segment = _make_segment(target_duration=3.0)
         asset = _make_asset_record(duration_seconds=5.0)
@@ -760,7 +760,7 @@ class TestTagFiltering:
             tags=[],
         )
         first_call = db.search_by_content.call_args_list[0]
-        assert first_call.kwargs.get("filters") is None
+        assert first_call.kwargs.get("filters") == {"max_duration": 5.0}
 
     def test_fallback_when_too_few_filtered_results(self, caplog):
         """When filtered search returns < MIN_TAG_CANDIDATES, falls back to unfiltered."""
@@ -774,8 +774,9 @@ class TestTagFiltering:
 
         db = MagicMock()
         def side_effect(**kwargs):
-            if "filters" in kwargs and kwargs["filters"]:
-                return []
+            filters = kwargs.get("filters") or {}
+            if "tags" in filters:
+                return []  # tag filter returns nothing
             return [good_asset]
         db.search_by_content.side_effect = side_effect
         db.get_keyframes_for_assets.return_value = {}
@@ -803,7 +804,7 @@ class TestTagFiltering:
         style_config = StyleConfig(consistency=0.4, anchor_mode="first_clip", reference_path=None, tags=["fashion"])
         result = selector.select(segments, style_config, db, svc)
         for call in db.search_by_content.call_args_list:
-            assert call.kwargs.get("filters") == {"tags": ["fashion"]}
+            assert call.kwargs.get("filters") == {"tags": ["fashion"], "max_duration": 5.0}
 
     def test_tags_work_in_select_reference_clip_mode(self):
         """Tags flow through select() in reference_clip mode."""
@@ -818,7 +819,7 @@ class TestTagFiltering:
         with patch("src.pipeline.asset_selector.Path.exists", return_value=True):
             result = selector.select(segments, style_config, db, svc)
         for call in db.search_by_content.call_args_list:
-            assert call.kwargs.get("filters") == {"tags": ["fashion"]}
+            assert call.kwargs.get("filters") == {"tags": ["fashion"], "max_duration": 5.0}
 
     def test_tags_work_in_select_average_mode(self):
         """Tags flow through select() in average mode."""
@@ -831,7 +832,7 @@ class TestTagFiltering:
         style_config = StyleConfig(consistency=0.4, anchor_mode="average", reference_path=None, tags=["beauty"])
         result = selector.select(segments, style_config, db, svc)
         for call in db.search_by_content.call_args_list:
-            assert call.kwargs.get("filters") == {"tags": ["beauty"]}
+            assert call.kwargs.get("filters") == {"tags": ["beauty"], "max_duration": 5.0}
 
     def test_tags_default_empty_backward_compatible(self):
         """StyleConfig without tags works (backward compatible)."""
