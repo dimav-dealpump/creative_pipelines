@@ -65,6 +65,10 @@ def _render_scene_clips_tab() -> None:
             f"[{tags_display}]"
         )
         with st.expander(header):
+            if search_query:
+                video_path = Path(asset.file_path)
+                if video_path.exists():
+                    st.video(str(video_path))
             col_a, col_b = st.columns(2)
             with col_a:
                 st.write(f"**Scene type:** {asset.scene_type or 'N/A'}")
