@@ -346,7 +346,7 @@ graph TD
 - **Architecture:** The UI does NOT import `Stage2Pipeline`. Instead, `PipelineRunner` orchestrates the same building blocks (BriefProcessor, AssetSelector, Stage1Pipeline, AssetIngestor) with human checkpoints between each step. Session state holds intermediate results.
 - **Files:**
   - `app.py` — Streamlit entry point: Google SSO gate (`_require_auth`), page config, sidebar settings (platform, caption style, voice with description caption and audio preview, TTS model, voice style, duration, style consistency, anchor mode, tags), page routing via radio selector. Default transition moved to Step 1 form; per-transition overrides in Step 3 (see [ADR-004](adr/004-per-transition-selection.md)).
-  - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `generate_voiceover`, `select_assets`, `prepare_and_render`, `reburn_captions`, `delete_intermediate`) and asset library operations (`search_assets`, `list_assets`, `ingest_file`, etc.). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`). Calls `cleanup_stale_intermediates()` before each render.
+  - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `generate_voiceover`, `select_assets`, `prepare_and_render`, `reburn_captions`, `delete_intermediate`) and asset library operations (`search_assets`, `search_assets_with_scores`, `list_assets`, `ingest_file`, etc.). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`). Calls `cleanup_stale_intermediates()` before each render.
   - `state.py` — Session state helpers: `init_state()` (set defaults), `reset_to_step()` (clear downstream state for "Start New"). Tracks `intermediate_id` and `_editing_captions` in session state, cleared on step reset.
   - `views/generate.py` — **Generate Ad** page: 4-step wizard with read-only navigation between steps.
     - Step 1 (Brief Input): structured (hook/body/CTA) or free-form mode + creative direction. Default transition selector with animated GIF preview and "Browse all transitions" grid (58 transitions with GIF thumbnails, see [ADR-004](adr/004-per-transition-selection.md)). Background music controls: track selection (None/Random/specific MP3 from `assets/music/`), volume slider, ducking checkbox, loop checkbox, fade slider, trim range slider (select start/end portion of a track with formatted timestamps), and audio preview (see [ADR-006](adr/006-background-music.md)). **"Customize captions" expander:** per-field overrides for the selected preset — font size, position, text color, outline color/width, word animation toggle, highlight color, and an opaque box (border_style=3) toggle with back-color picker. Values are persisted in `st.session_state["_form"]`. `_resolve_caption_style()` compares each stored override against the selected preset's defaults; returns a `CaptionStyle` object only when at least one field differs, otherwise returns the preset key string.
@@ -357,14 +357,15 @@ graph TD
     - **Form persistence:** Widget values are saved to `_form` / `_form_segments` dicts before switching steps, surviving Streamlit's widget key cleanup.
     - **Video cleanup:** Rendered videos are auto-deleted on Reject, Start New, re-render, or re-process. Only "Approve" keeps the file.
   - `views/library.py` — **Asset Library** page:
-    - Scene Clips tab: semantic search + tag filter, paginated browse, per-clip expander with metadata.
+    - Scene Clips tab: semantic search + tag filter, paginated browse, per-clip expander with metadata. Search results include inline video previews via `st.video()`.
     - Source Videos tab: list with expand-to-scenes, re-ingest with threshold slider.
     - Upload section: single video, directory path, or multi-file pre-cut clips. Temp files cleaned up after ingest.
     - Storage stats: originals/scenes/total size in GB.
+  - `views/search.py` — **Asset Search** page: dedicated embedding quality inspection tool. Text query input, result count slider (10/20/30/50), optional tags filter. Results displayed as video player + color-coded similarity score (green ≥0.7, orange ≥0.4, red <0.4) + metadata (filename, duration, resolution, tags). Uses `search_by_content_with_scores()` for score-returning search. Cached results in session state to avoid re-execution on reruns.
 - **Key constants:**
   - `VOICE_OPTIONS` — voice name-to-ID mapping loaded from `src/ui/static/voices.json` at import time. Display names include a gender marker suffix (`· W` for female, `· M` for male, `· N` for neutral). Default selection is Sarah (W). `get_voice_meta(name)` returns description and preview URL for the selected voice.
   - `VOICE_STYLE_OPTIONS` — display name-to-slug mapping for 10 voice style presets (Auto/Energetic/Calm/Urgent/Playful/Cinematic/Warm/Mysterious/Professional/Raw). Only effective when TTS model is `eleven_v3`; selectbox is disabled in sidebar for V2 models.
-- **DB methods added:** `AssetDatabase.list_assets(page, page_size)` and `AssetDatabase.list_source_videos()` for paginated UI listing.
+- **DB methods added:** `AssetDatabase.list_assets(page, page_size)` and `AssetDatabase.list_source_videos()` for paginated UI listing. `AssetDatabase.search_by_content_with_scores()` returns `list[tuple[AssetRecord, float]]` with cosine similarity scores for embedding quality inspection.
 
 ## Data Flow
 
@@ -563,6 +564,7 @@ Note: Google OAuth requires a domain name (not a raw IP). Use `nip.io` for quick
 | `src/ui/state.py` | Session state helpers (init, reset) |
 | `src/ui/views/generate.py` | Generate Ad page — 4-step wizard |
 | `src/ui/views/library.py` | Asset Library page — browse, search, upload |
+| `src/ui/views/search.py` | Asset Search page — embedding quality inspection with scored results |
 | `src/pipeline/asset_selector.py` | AssetSelector, SegmentAssets, SelectionResult — clip selection via embedding similarity |
 | `src/pipeline/llm_provider.py` | LLMProvider protocol, GeminiProvider, OpenAIProvider, create_llm_provider factory |
 | `src/pipeline/brief_processor.py` | BriefProcessor, CreativeBrief, ProcessedBrief, ScriptSegment, PlatformSpecs, StyleConfig |
@@ -696,7 +698,7 @@ make lint          # or: poetry run ruff check src tests
 - `src/ui/pipeline_runner.py` — covered by `tests/test_pipeline_runner.py`:
   - Init/close: creation, DB close delegation, close error swallowing.
   - Option accessors: caption presets, transition types, voice options (returns copy), asset count delegation.
-  - Delegation: process_brief, select_assets, list_assets, list_source_videos, get_scenes_for_source, search_assets (with/without tags), ingest_file, ingest_directory, ingest_precut_clips, reingest_source, get_storage_stats.
+  - Delegation: process_brief, select_assets, list_assets, list_source_videos, get_scenes_for_source, search_assets (with/without tags), search_assets_with_scores, ingest_file, ingest_directory, ingest_precut_clips, reingest_source, get_storage_stats.
   - _prepare_clips: no-trimming passthrough, empty assets error, missing clip error, drop excess clips, trim last clip via ffmpeg, ffmpeg failure, missing duration.
   - build_tracking_record (TestBuildTrackingRecord): field mapping from brief/selection/render_result, hook asset IDs extracted from hook segment, segments structure with per-asset scores, costs structure.
 
@@ -709,7 +711,7 @@ docker compose up -d --build    # DB + UI with auto-migration
 
 # Launch the Streamlit UI (local dev):
 make ui
-# Opens at http://localhost:8501 with Generate Ad and Asset Library pages.
+# Opens at http://localhost:8501 with Generate Ad, Asset Library, and Asset Search pages.
 
 # Verify ffmpeg setup:
 python -m src.cli test-ffmpeg

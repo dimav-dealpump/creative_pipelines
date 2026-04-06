@@ -1,7 +1,7 @@
 # Asset Search UI — Design Spec
 
 **Date:** 2026-04-06  
-**Status:** Draft
+**Status:** Implemented
 
 **Problem:** There's no way to visually inspect embedding quality. The existing library search shows text-only results with no scores. When asset selection in generated videos is poor, there's no tool to diagnose whether the embeddings or the selection logic is at fault.
 
