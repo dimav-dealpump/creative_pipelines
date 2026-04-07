@@ -8,11 +8,39 @@ import streamlit as st
 # Clip card
 # ---------------------------------------------------------------------------
 
+def _estimate_voiceover_slice(
+    segment_text: str,
+    clip_durations: list[float],
+    clip_index: int,
+) -> str:
+    """Estimate which portion of the voiceover text plays during a given clip."""
+    words = segment_text.split()
+    if not words or not clip_durations:
+        return ""
+    total_dur = sum(clip_durations)
+    if total_dur <= 0:
+        return ""
+    # Calculate word boundaries for each clip based on duration proportion
+    start_word = 0
+    for i in range(clip_index):
+        frac = clip_durations[i] / total_dur
+        start_word += round(frac * len(words))
+    frac = clip_durations[clip_index] / total_dur
+    end_word = start_word + round(frac * len(words))
+    # Clamp
+    start_word = min(start_word, len(words))
+    end_word = min(end_word, len(words))
+    if start_word >= end_word:
+        return ""
+    return " ".join(words[start_word:end_word])
+
+
 def render_clip_card(
     asset,
     content_score: float,
     style_score: float,
     clip_key: str,
+    voiceover_slice: str = "",
 ) -> bool:
     """Render a single clip card with video preview and scores.
 
@@ -25,7 +53,9 @@ def render_clip_card(
         except Exception:
             st.caption(f"[{asset.filename}]")
     with col_info:
-        st.markdown(f"**{asset.filename}**")
+        if voiceover_slice:
+            st.markdown(f':blue["{voiceover_slice}"]')
+        st.caption(f"{asset.filename}")
         dur = asset.duration_seconds or 0.0
         st.caption(
             f"Duration: {dur:.1f}s  ·  "
@@ -208,21 +238,25 @@ def render_segment_clips(
 
     replacing_key = f"replacing_seg{segment_index}"
 
+    # Pre-compute clip durations for voiceover slicing
+    clip_durations = [a.duration_seconds or 0.0 for a in sa.assets]
+
     for j, asset in enumerate(sa.assets):
         cs = sa.per_asset_content_scores[j] if j < len(sa.per_asset_content_scores) else 0.0
         ss = sa.per_asset_style_scores[j] if j < len(sa.per_asset_style_scores) else 0.0
         clip_key = f"s{segment_index}_c{j}"
         is_replacing = st.session_state.get(replacing_key) == j
+        vo_slice = _estimate_voiceover_slice(sa.segment.segment_text, clip_durations, j)
 
         if is_replacing:
             # Side-by-side: clip card on left, replacement panel on right
             col_left, col_right = st.columns([2, 3])
             with col_left:
-                replace_clicked = render_clip_card(asset, cs, ss, clip_key)
+                replace_clicked = render_clip_card(asset, cs, ss, clip_key, voiceover_slice=vo_slice)
             with col_right:
                 render_replacement_panel(segment_index, j, sa, selection)
         else:
-            replace_clicked = render_clip_card(asset, cs, ss, clip_key)
+            replace_clicked = render_clip_card(asset, cs, ss, clip_key, voiceover_slice=vo_slice)
 
         if replace_clicked:
             # Toggle: click again to collapse
