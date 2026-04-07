@@ -1,7 +1,7 @@
 # Step 3 UI Polish — Design Spec
 
 **Date:** 2026-04-07  
-**Status:** Draft
+**Status:** Implemented
 
 **Problem:** Video previews are too large, the replacement panel appears below the clip (losing context), and there's no indication of what voiceover text or search queries each segment's clips should match.
 

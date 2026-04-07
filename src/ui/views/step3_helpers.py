@@ -18,7 +18,7 @@ def render_clip_card(
 
     Returns True when the Replace button is clicked.
     """
-    col_video, col_info = st.columns([1, 2])
+    col_video, col_info = st.columns([1, 3])
     with col_video:
         try:
             st.video(asset.file_path)
@@ -193,6 +193,11 @@ def render_segment_clips(
     """
     clip_overrides: list[dict] = []
 
+    # Show segment context: voiceover text and search queries
+    st.markdown(f"*{sa.segment.segment_text}*")
+    queries = ", ".join(sa.segment.visual_search_queries)
+    st.caption(f"Search queries: {queries}")
+
     # "Customize transitions" checkbox — only when >1 clip and a default is set
     show_trans = False
     if len(sa.assets) > 1 and default_transition is not None:
@@ -207,19 +212,25 @@ def render_segment_clips(
         cs = sa.per_asset_content_scores[j] if j < len(sa.per_asset_content_scores) else 0.0
         ss = sa.per_asset_style_scores[j] if j < len(sa.per_asset_style_scores) else 0.0
         clip_key = f"s{segment_index}_c{j}"
+        is_replacing = st.session_state.get(replacing_key) == j
 
-        replace_clicked = render_clip_card(asset, cs, ss, clip_key)
+        if is_replacing:
+            # Side-by-side: clip card on left, replacement panel on right
+            col_left, col_right = st.columns([2, 3])
+            with col_left:
+                replace_clicked = render_clip_card(asset, cs, ss, clip_key)
+            with col_right:
+                render_replacement_panel(segment_index, j, sa, selection)
+        else:
+            replace_clicked = render_clip_card(asset, cs, ss, clip_key)
 
         if replace_clicked:
             # Toggle: click again to collapse
-            if st.session_state.get(replacing_key) == j:
+            if is_replacing:
                 st.session_state[replacing_key] = None
             else:
                 st.session_state[replacing_key] = j
-
-        # Show replacement panel if this clip is being replaced
-        if st.session_state.get(replacing_key) == j:
-            render_replacement_panel(segment_index, j, sa, selection)
+            st.rerun()
 
         # Transition row between clips (not after the last one)
         if j < len(sa.assets) - 1 and default_transition is not None:
