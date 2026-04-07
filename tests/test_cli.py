@@ -315,7 +315,7 @@ class TestCmdIngestFile:
             tags=None,
             source=None,
             scene_threshold=27.0,
-            max_scene_duration=5.0,
+            max_scene_duration=5.0, min_scene_duration=1.0,
         )
         mock_db.close.assert_called_once()
 
@@ -397,7 +397,7 @@ class TestCmdIngestFile:
             tags=["beauty"],
             source="stock",
             scene_threshold=20.0,
-            max_scene_duration=5.0,
+            max_scene_duration=5.0, min_scene_duration=1.0,
         )
 
 
@@ -434,7 +434,7 @@ class TestCmdIngestDirectory:
             tags=None,
             source=None,
             scene_threshold=27.0,
-            max_scene_duration=5.0,
+            max_scene_duration=5.0, min_scene_duration=1.0,
         )
         mock_db.close.assert_called_once()
 
@@ -480,7 +480,7 @@ class TestCmdIngestPrecut:
             Path(str(tmp_path)),
             source=None,
             tags=["stock"],
-            max_scene_duration=5.0,
+            max_scene_duration=5.0, min_scene_duration=1.0,
         )
         mock_db.close.assert_called_once()
 

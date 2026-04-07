@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from src.assets.database import SourceVideoRecord
-from src.assets.ingest import IngestResult, _enforce_max_duration
+from src.assets.ingest import IngestResult, _enforce_max_duration, _merge_short_scenes
 
 
 class TestEnforceMaxDuration:
@@ -47,6 +47,40 @@ class TestEnforceMaxDuration:
         result = _enforce_max_duration(scenes, 5.0)
         # 3s passes, 12s splits into 3x4s, 3s passes
         assert len(result) == 5
+
+
+class TestMergeShortScenes:
+    def test_scenes_above_min_pass_through(self):
+        scenes = [(0.0, 2.0), (2.0, 4.0)]
+        result = _merge_short_scenes(scenes, 1.0)
+        assert result == [(0.0, 2.0), (2.0, 4.0)]
+
+    def test_short_scene_merged_into_previous(self):
+        scenes = [(0.0, 3.0), (3.0, 3.5), (3.5, 6.0)]
+        result = _merge_short_scenes(scenes, 1.0)
+        # 0.5s scene merged into previous → (0.0, 3.5)
+        assert result == [(0.0, 3.5), (3.5, 6.0)]
+
+    def test_first_scene_short_kept(self):
+        """First scene can't merge backward, so it stays."""
+        scenes = [(0.0, 0.3), (0.3, 3.0)]
+        result = _merge_short_scenes(scenes, 1.0)
+        assert result == [(0.0, 0.3), (0.3, 3.0)]
+
+    def test_consecutive_short_scenes_merged(self):
+        scenes = [(0.0, 3.0), (3.0, 3.4), (3.4, 3.7), (3.7, 6.0)]
+        result = _merge_short_scenes(scenes, 1.0)
+        # Both short scenes merge into (0.0, 3.7)
+        assert result == [(0.0, 3.7), (3.7, 6.0)]
+
+    def test_zero_min_disables(self):
+        scenes = [(0.0, 0.1), (0.1, 0.2)]
+        result = _merge_short_scenes(scenes, 0)
+        assert result == [(0.0, 0.1), (0.1, 0.2)]
+
+    def test_empty_scenes(self):
+        result = _merge_short_scenes([], 1.0)
+        assert result == []
 
 
 def test_ingest_result_defaults():

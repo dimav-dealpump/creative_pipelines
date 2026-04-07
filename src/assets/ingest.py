@@ -144,6 +144,25 @@ def _enforce_max_duration(
     return result
 
 
+def _merge_short_scenes(
+    scenes: list[tuple[float, float]],
+    min_duration: float,
+) -> list[tuple[float, float]]:
+    """Merge any scene shorter than min_duration into its neighbor."""
+    if min_duration <= 0 or not scenes:
+        return scenes
+    result: list[tuple[float, float]] = []
+    for start, end in scenes:
+        duration = end - start
+        if duration >= min_duration or not result:
+            result.append((start, end))
+        else:
+            # Merge into previous scene by extending its end
+            prev_start, _prev_end = result[-1]
+            result[-1] = (prev_start, end)
+    return result
+
+
 def _has_audio_stream(path: Path) -> bool:
     """Check if a video file has an audio stream via ffprobe."""
     result = subprocess.run(
@@ -280,6 +299,7 @@ class AssetIngestor:
         source: str | None = None,
         scene_threshold: float = 27.0,
         max_scene_duration: float = 5.0,
+        min_scene_duration: float = 1.0,
     ) -> IngestResult:
         """Ingest a video file: copy original, detect scenes, split, embed, store.
 
@@ -342,6 +362,7 @@ class AssetIngestor:
         # Step 5: Detect scenes
         scenes = _detect_scenes(video_path, threshold=scene_threshold)
         scenes = _enforce_max_duration(scenes, max_scene_duration)
+        scenes = _merge_short_scenes(scenes, min_scene_duration)
         logger.info("Detected %d scene(s) in %s", len(scenes), filename)
 
         # Step 6-7: Split and process each scene
@@ -419,6 +440,7 @@ class AssetIngestor:
         source: str | None = None,
         scene_threshold: float = 27.0,
         max_scene_duration: float = 5.0,
+        min_scene_duration: float = 1.0,
         force: bool = False,
     ) -> IngestResult:
         """Ingest a video from Google Drive: download to temp, process, cleanup."""
@@ -441,6 +463,7 @@ class AssetIngestor:
                 scene_type=scene_type, tags=tags, source=source,
                 scene_threshold=scene_threshold,
                 max_scene_duration=max_scene_duration,
+                min_scene_duration=min_scene_duration,
             )
         finally:
             temp_dir = temp_path.parent
@@ -458,6 +481,7 @@ class AssetIngestor:
         source: str | None = None,
         scene_threshold: float = 27.0,
         max_scene_duration: float = 5.0,
+        min_scene_duration: float = 1.0,
     ) -> IngestResult:
         """Process a downloaded Drive video: ffprobe, scene detect, embed, store."""
         h = hashlib.sha256()
@@ -491,6 +515,7 @@ class AssetIngestor:
         try:
             scenes = _detect_scenes(temp_path, threshold=scene_threshold)
             scenes = _enforce_max_duration(scenes, max_scene_duration)
+            scenes = _merge_short_scenes(scenes, min_scene_duration)
             logger.info("Detected %d scene(s) in Drive file %s", len(scenes), drive_info.name)
 
             asset_ids: list[uuid.UUID] = []
@@ -572,7 +597,7 @@ class AssetIngestor:
 
     def reingest_from_drive(
         self, source_video_id: uuid.UUID, scene_threshold: float = 27.0,
-        max_scene_duration: float = 5.0,
+        max_scene_duration: float = 5.0, min_scene_duration: float = 1.0,
     ) -> IngestResult:
         """Re-ingest a Drive-sourced video with a new scene threshold."""
         if self.drive is None:
@@ -598,6 +623,7 @@ class AssetIngestor:
             source.drive_file_id, scene_type=old_scene_type, tags=old_tags,
             source=old_source_field, scene_threshold=scene_threshold,
             max_scene_duration=max_scene_duration,
+            min_scene_duration=min_scene_duration,
             force=False,  # Old data already deleted above; no need to force-delete again
         )
 
@@ -606,6 +632,7 @@ class AssetIngestor:
         source_video_id: uuid.UUID,
         scene_threshold: float = 27.0,
         max_scene_duration: float = 5.0,
+        min_scene_duration: float = 1.0,
     ) -> IngestResult:
         """Re-ingest a source video with a new scene detection threshold.
 
@@ -646,6 +673,7 @@ class AssetIngestor:
             source=old_source_field,
             scene_threshold=scene_threshold,
             max_scene_duration=max_scene_duration,
+            min_scene_duration=min_scene_duration,
         )
 
     def ingest_precut_clips(
@@ -654,6 +682,7 @@ class AssetIngestor:
         source: str | None = None,
         tags: list[str] | None = None,
         max_scene_duration: float = 5.0,
+        min_scene_duration: float = 1.0,
     ) -> list[uuid.UUID]:
         """Ingest pre-cut clips — no scene detection, but clips > max_scene_duration are sub-split.
 
@@ -710,6 +739,7 @@ class AssetIngestor:
             scenes = [(0.0, meta["duration_seconds"])]
             if max_scene_duration > 0:
                 scenes = _enforce_max_duration(scenes, max_scene_duration)
+            scenes = _merge_short_scenes(scenes, min_scene_duration)
 
             for i, (start_sec, end_sec) in enumerate(scenes):
                 scene_filename = f"{source_video_id}_scene_{i:03d}.mp4"
