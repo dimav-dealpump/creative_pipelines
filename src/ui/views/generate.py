@@ -854,7 +854,7 @@ def _show_transition_gif(name: str, width: int = 80) -> None:
 
 
 def _render_transition_selector(
-    index: int,
+    index: int | str,
     default_transition: str,
 ) -> str | None:
     """Render a transition selector row between two scenes.
@@ -992,7 +992,11 @@ def _render_step3() -> None:
     brief = st.session_state.get("creative_brief")
     default_transition = brief.default_transition if brief else None
 
+    from src.ui.views.step3_helpers import render_segment_clips
+
     transition_selections: list[dict | None] = []
+    all_clip_overrides: list[dict] = []
+    global_clip_offset = 0
 
     for i, sa in enumerate(segment_assets):
         seg = sa.segment
@@ -1001,35 +1005,18 @@ def _render_step3() -> None:
             f"{seg.target_duration:.1f}s target — {len(sa.assets)} clips",
             expanded=True,
         ):
-            rows = []
-            for j, asset in enumerate(sa.assets):
-                cs = (
-                    sa.per_asset_content_scores[j]
-                    if j < len(sa.per_asset_content_scores) else 0.0
-                )
-                ss = (
-                    sa.per_asset_style_scores[j]
-                    if j < len(sa.per_asset_style_scores) else 0.0
-                )
-                source_name = (
-                    str(asset.source_video_id)[:8] if asset.source_video_id else ""
-                )
-                rows.append({
-                    "Filename": asset.filename,
-                    "Duration": f"{asset.duration_seconds or 0:.1f}s",
-                    "Content Score": f"{cs:.2f}",
-                    "Style Score": f"{ss:.2f}",
-                    "Source": source_name,
-                })
-            if rows:
-                st.table(rows)
-                st.caption(
-                    "**Content Score** — how well the clip matches the segment's search query (higher = better match). "
-                    "**Style Score** — how visually similar the clip is to the style anchor (higher = more consistent look). "
-                    "Both are tech scores from 0 to 1."
-                )
+            clip_ovs = render_segment_clips(
+                segment_index=i,
+                sa=sa,
+                selection=selection,
+                default_transition=default_transition,
+                global_clip_offset=global_clip_offset,
+            )
+            all_clip_overrides.extend(clip_ovs)
 
-        # Transition selector between this segment and the next
+        global_clip_offset += len(sa.assets)
+
+        # Transition selector between this segment and the next (KEEP AS-IS)
         if i < len(segment_assets) - 1 and default_transition is not None:
             selected = _render_transition_selector(
                 index=i,
@@ -1042,6 +1029,7 @@ def _render_step3() -> None:
     # Save overrides to session state
     overrides = [s for s in transition_selections if s is not None]
     st.session_state["transition_overrides"] = overrides if overrides else None
+    st.session_state["clip_transition_overrides"] = all_clip_overrides if all_clip_overrides else None
 
     # Re-selection controls
     st.subheader("Adjust & Re-select")
@@ -1114,6 +1102,7 @@ def _render_step3() -> None:
                     st.write("Creating captions...")
                     st.write("Mixing audio...")
                     vo_result = st.session_state.get("voiceover_result")
+                    brief.clip_transition_overrides = st.session_state.get("clip_transition_overrides")
                     result = runner.prepare_and_render(
                         processed, selection, brief, voiceover_result=vo_result,
                     )
