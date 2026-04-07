@@ -206,6 +206,7 @@ class PipelineRunner:
                 brief.transition_overrides,
                 total_clips,
                 segment_clip_counts,
+                clip_transition_overrides=brief.clip_transition_overrides,
             )
             transition_overlap = calculate_transition_overlap(transitions_list)
             clip_paths = self._prepare_clips(

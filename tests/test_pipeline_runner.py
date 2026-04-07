@@ -555,6 +555,28 @@ class TestBuildTransitionsList:
         )
         assert result is None
 
+    def test_clip_transition_overrides(self):
+        """clip_transition_overrides apply directly to clip boundaries."""
+        result = build_transitions_list(
+            "dissolve", 0.3, None, total_clips=5, segment_clip_counts=[2, 3],
+            clip_transition_overrides=[{"clip_index": 0, "transition": "wipeleft"}],
+        )
+        assert len(result) == 4
+        assert result[0].name == TransitionType.WIPELEFT
+        assert result[1].name == TransitionType.DISSOLVE
+        assert result[2].name == TransitionType.DISSOLVE
+        assert result[3].name == TransitionType.DISSOLVE
+
+    def test_clip_overrides_after_segment_overrides(self):
+        """clip_transition_overrides take precedence over segment overrides."""
+        result = build_transitions_list(
+            "dissolve", 0.3,
+            [{"index": 0, "transition": "fade"}],
+            total_clips=5, segment_clip_counts=[2, 3],
+            clip_transition_overrides=[{"clip_index": 1, "transition": "wipeleft"}],
+        )
+        assert result[1].name == TransitionType.WIPELEFT
+
 
 class TestCalculateTransitionOverlap:
     def test_mixed_types(self):

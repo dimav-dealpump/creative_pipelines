@@ -17,6 +17,7 @@ def build_transitions_list(
     transition_overrides: list[dict] | None,
     total_clips: int,
     segment_clip_counts: list[int],
+    clip_transition_overrides: list[dict] | None = None,
 ) -> list[TransitionEffect] | None:
     """Build the full transitions list from default + overrides.
 
@@ -53,6 +54,21 @@ def build_transitions_list(
                     "Transition override index %d mapped to clip boundary %d "
                     "(out of range 0..%d) — skipping",
                     seg_boundary_idx, clip_idx, n_transitions - 1,
+                )
+
+    # Apply per-clip overrides (take precedence over segment overrides)
+    if clip_transition_overrides:
+        for ov in clip_transition_overrides:
+            clip_idx = ov["clip_index"]
+            if 0 <= clip_idx < len(transitions):
+                ov_tt = TransitionType(ov["transition"].lower())
+                transitions[clip_idx] = TransitionEffect(
+                    name=ov_tt, duration=default_transition_duration,
+                )
+            else:
+                logger.warning(
+                    "Clip transition override index %d out of range 0..%d — skipping",
+                    clip_idx, n_transitions - 1,
                 )
 
     return transitions

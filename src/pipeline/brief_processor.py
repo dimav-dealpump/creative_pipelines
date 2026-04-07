@@ -108,6 +108,7 @@ class CreativeBrief:
     default_transition: str | None = None
     default_transition_duration: float = 0.3
     transition_overrides: list[dict] | None = None
+    clip_transition_overrides: list[dict] | None = None
     voice_id: str = "default"
     tts_model: str = "eleven_v3"
     voice_style: str = "auto"
