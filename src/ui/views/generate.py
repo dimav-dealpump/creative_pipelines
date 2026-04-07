@@ -885,9 +885,10 @@ def _render_transition_selector(
         else:
             sel_idx = 0
 
-        label = f"Transition {index + 1}"
+        display_idx = index + 1 if isinstance(index, int) else index
+        label = f"Transition {display_idx}"
         if is_overridden:
-            label = f"Transition {index + 1} (customized)"
+            label = f"Transition {display_idx} (customized)"
 
         selected = st.selectbox(
             label,
