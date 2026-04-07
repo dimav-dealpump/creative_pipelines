@@ -47,6 +47,8 @@ class SelectionResult:
     style_coherence_score: float
     anchor_mode: str
     reference_path: Path | None = None
+    query_embeddings_per_segment: list = field(default_factory=list)
+    style_anchor_embedding: object | None = None
 
 
 class AssetSelector:

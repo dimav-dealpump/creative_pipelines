@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import tempfile
 from datetime import datetime
+
+import numpy as np
 from pathlib import Path
 from uuid import UUID
 
@@ -155,6 +157,49 @@ class PipelineRunner:
         return self.asset_selector.select(
             segments, style_config, self.database, self.embedding_service,
         )
+
+    def replace_clip_in_selection(
+        self,
+        selection: SelectionResult,
+        segment_index: int,
+        clip_index: int,
+        new_asset: AssetRecord,
+        query_embeddings: list[np.ndarray],
+        style_anchor: np.ndarray | None,
+    ) -> SelectionResult:
+        """Replace a clip in the selection and recalculate scores."""
+        from src.assets.database import keyframe_content_score, keyframe_style_score
+
+        sa = selection.segment_assets[segment_index]
+        sa.assets[clip_index] = new_asset
+
+        # Recalculate scores for the replaced clip
+        kfs_map = self.database.get_keyframes_for_assets(
+            [new_asset.id] if new_asset.id else [],
+        )
+        kfs = kfs_map.get(new_asset.id) if new_asset.id else None
+        sa.per_asset_content_scores[clip_index] = keyframe_content_score(
+            query_embeddings, kfs, new_asset.content_embedding,
+        )
+        sa.per_asset_style_scores[clip_index] = keyframe_style_score(
+            style_anchor, kfs, new_asset.style_embedding,
+        )
+
+        # Recalculate segment averages
+        if sa.per_asset_content_scores:
+            sa.avg_content_score = sum(sa.per_asset_content_scores) / len(sa.per_asset_content_scores)
+        if sa.per_asset_style_scores:
+            sa.avg_style_score = sum(sa.per_asset_style_scores) / len(sa.per_asset_style_scores)
+
+        # Recalculate total duration
+        sa.total_duration = sum(a.duration_seconds or 0.0 for a in sa.assets)
+        sa.needs_trimming = sa.total_duration > sa.segment.target_duration
+
+        # Recalculate overall style coherence
+        all_assets = [a for seg_a in selection.segment_assets for a in seg_a.assets]
+        selection.style_coherence_score = self.asset_selector._compute_coherence(all_assets)
+
+        return selection
 
     def generate_voiceover(
         self,
