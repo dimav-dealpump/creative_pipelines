@@ -952,3 +952,38 @@ class TestKeyframeScoring:
             keyframes=[],
         )
         assert abs(score_none - score_empty) < 1e-6
+
+
+class TestAlternatives:
+    def test_fill_duration_captures_alternatives(self):
+        """_fill_duration returns alternatives for each picked asset."""
+        selector = AssetSelector()
+
+        segment = _make_segment(target_duration=5.0)
+
+        assets = []
+        for i in range(6):
+            a = _make_asset_record(
+                file_path=f"/clips/alt_{i}.mp4",
+                filename=f"alt_{i}.mp4",
+                duration_seconds=3.0,
+            )
+            assets.append(a)
+
+        query_emb = [np.random.randn(1152).astype(np.float32)]
+        query_emb[0] = query_emb[0] / np.linalg.norm(query_emb[0])
+        scored = [(10.0 - i, a) for i, a in enumerate(assets)]
+
+        sa = selector._fill_duration(segment, scored, query_emb, None)
+
+        assert len(sa.assets) == 2
+        assert sa.assets[0].filename == "alt_0.mp4"
+        assert sa.assets[1].filename == "alt_1.mp4"
+
+        assert len(sa.alternatives) == 2
+        assert len(sa.alternatives[0]) <= 5
+        assert len(sa.alternatives[1]) <= 5
+        picked_ids = {a.id for a in sa.assets}
+        for alt_list in sa.alternatives:
+            for alt in alt_list:
+                assert alt.id not in picked_ids

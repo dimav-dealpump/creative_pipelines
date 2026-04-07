@@ -34,6 +34,9 @@ class SegmentAssets:
     avg_style_score: float
     per_asset_content_scores: list[float] = field(default_factory=list)
     per_asset_style_scores: list[float] = field(default_factory=list)
+    alternatives: list[list[AssetRecord]] = field(default_factory=list)
+    per_alternative_content_scores: list[list[float]] = field(default_factory=list)
+    per_alternative_style_scores: list[list[float]] = field(default_factory=list)
 
 
 @dataclass
@@ -259,6 +262,24 @@ class AssetSelector:
             content_scores.append(keyframe_content_score(query_embeddings, kfs, asset.content_embedding))
             style_scores.append(keyframe_style_score(style_anchor, kfs, asset.style_embedding))
 
+        picked_ids = {a.id for a in assets}
+
+        # Capture runner-up alternatives (up to 5 per slot, shared pool)
+        max_alternatives = 5
+        unpicked = [a for _, a in scored if a.id not in picked_ids][:max_alternatives]
+        alternatives: list[list[AssetRecord]] = [unpicked for _ in picked]
+        alt_content: list[list[float]] = []
+        alt_style: list[list[float]] = []
+        for _ in picked:
+            cs = []
+            ss = []
+            for alt in unpicked:
+                kfs = keyframes_map.get(alt.id) if keyframes_map else None
+                cs.append(keyframe_content_score(query_embeddings, kfs, alt.content_embedding))
+                ss.append(keyframe_style_score(style_anchor, kfs, alt.style_embedding))
+            alt_content.append(cs)
+            alt_style.append(ss)
+
         return SegmentAssets(
             segment=segment,
             assets=assets,
@@ -268,6 +289,9 @@ class AssetSelector:
             avg_style_score=sum(style_scores) / len(style_scores) if style_scores else 0.0,
             per_asset_content_scores=content_scores,
             per_asset_style_scores=style_scores,
+            alternatives=alternatives,
+            per_alternative_content_scores=alt_content,
+            per_alternative_style_scores=alt_style,
         )
 
     def select(
