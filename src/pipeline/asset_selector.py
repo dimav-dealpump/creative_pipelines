@@ -376,11 +376,20 @@ class AssetSelector:
         all_assets = [a for sa in segment_assets_list for a in sa.assets]
         coherence = self._compute_coherence(all_assets)
 
+        # Collect query embeddings for replacement context
+        all_query_embeddings = []
+        for seg in segments:
+            all_query_embeddings.append([
+                embedding_service.embed_text(q) for q in seg.visual_search_queries
+            ])
+
         return SelectionResult(
             segment_assets=segment_assets_list,
             style_anchor_asset_id=style_anchor_asset_id,
             style_coherence_score=coherence,
             anchor_mode="first_clip",
+            query_embeddings_per_segment=all_query_embeddings,
+            style_anchor_embedding=style_anchor,
         )
 
     def _select_reference_clip(
@@ -414,12 +423,22 @@ class AssetSelector:
                     selected_asset_ids.add(a.id)
 
         all_assets = [a for sa in segment_assets_list for a in sa.assets]
+
+        # Collect query embeddings for replacement context
+        all_query_embeddings = []
+        for seg in segments:
+            all_query_embeddings.append([
+                embedding_service.embed_text(q) for q in seg.visual_search_queries
+            ])
+
         return SelectionResult(
             segment_assets=segment_assets_list,
             style_anchor_asset_id=None,
             style_coherence_score=self._compute_coherence(all_assets),
             anchor_mode="reference_clip",
             reference_path=style_config.reference_path,
+            query_embeddings_per_segment=all_query_embeddings,
+            style_anchor_embedding=style_anchor,
         )
 
     def preview(self, result: SelectionResult) -> str:
@@ -564,4 +583,6 @@ class AssetSelector:
             style_anchor_asset_id=None,
             style_coherence_score=self._compute_coherence(all_assets),
             anchor_mode="average",
+            query_embeddings_per_segment=[qe for _, qe, _ in per_segment_candidates],
+            style_anchor_embedding=mean_style,
         )
