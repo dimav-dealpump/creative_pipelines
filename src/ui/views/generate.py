@@ -76,6 +76,8 @@ def _save_step1_form() -> None:
         "music_fade": st.session_state.get("music_fade", 2.0),
         "music_trim_start": st.session_state.get("music_trim_start", 0.0),
         "music_trim_end": st.session_state.get("music_trim_end", None),
+        "cut_rhythm_enabled": st.session_state.get("cut_rhythm_enabled", False),
+        "cut_rhythm_value": st.session_state.get("cut_rhythm_value", 1.0),
         "caption_font_name": st.session_state.get("caption_font_name"),
         "caption_font_size": st.session_state.get("caption_font_size"),
         "caption_position": _POSITION_MAP.get(
@@ -400,6 +402,14 @@ def _build_brief() -> CreativeBrief:
     kwargs["music_trim_start"] = st.session_state.get("music_trim_start", 0.0)
     kwargs["music_trim_end"] = st.session_state.get("music_trim_end", None)
 
+    # Fast-cut mode (opt-in)
+    if st.session_state.get("cut_rhythm_enabled", False):
+        kwargs["target_cut_duration"] = float(
+            st.session_state.get("cut_rhythm_value", 1.0)
+        )
+    else:
+        kwargs["target_cut_duration"] = None
+
     kwargs.update(
         voice_id=voice_id,
         tts_model=tts_model,
@@ -585,6 +595,28 @@ def _render_step1() -> None:
             value=float(_form_val("music_fade", 2.0)),
             step=0.5,
             key="music_fade",
+        )
+
+    # Pacing: opt-in fast-cut mode
+    st.markdown("---")
+    st.subheader("Pacing")
+    st.checkbox(
+        "Fast-cut mode (UGC style)",
+        value=bool(_form_val("cut_rhythm_enabled", False)),
+        key="cut_rhythm_enabled",
+        help=(
+            "Override default clip playback to cut every N seconds. "
+            "Each clip is trimmed around its best-matching keyframe."
+        ),
+    )
+    if st.session_state.get("cut_rhythm_enabled", False):
+        st.slider(
+            "Seconds per cut",
+            min_value=0.3,
+            max_value=5.0,
+            value=float(_form_val("cut_rhythm_value", 1.0)),
+            step=0.1,
+            key="cut_rhythm_value",
         )
 
     # Caption customization

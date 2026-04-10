@@ -123,6 +123,7 @@ class CreativeBrief:
     music_trim_end: float | None = None
     output_path: Path = Path("output/final.mp4")
     tags: list[str] = field(default_factory=list)
+    target_cut_duration: float | None = None
 
     def __post_init__(self) -> None:
         if not self.brief_text and not self.hook_text:
@@ -166,6 +167,12 @@ class CreativeBrief:
             logger.warning(
                 "Unknown voice_style '%s', will fall back to 'auto'", self.voice_style
             )
+        if self.target_cut_duration is not None:
+            if not 0.3 <= self.target_cut_duration <= 5.0:
+                raise ValueError(
+                    f"target_cut_duration must be between 0.3 and 5.0 seconds, "
+                    f"got {self.target_cut_duration}"
+                )
 
 
 @dataclass
@@ -330,9 +337,9 @@ class BriefProcessor:
                     f"Segment {i} has empty visual_search_queries. "
                     "Each segment needs at least one visual description."
                 )
-            if not 2 <= len(queries) <= 3:
+            if not 2 <= len(queries) <= 10:
                 logger.warning(
-                    "Segment %d has %d visual_search_queries (expected 2-3)", i, len(queries)
+                    "Segment %d has %d visual_search_queries (expected 2-10)", i, len(queries)
                 )
 
             for field in ("segment_text", "target_duration"):

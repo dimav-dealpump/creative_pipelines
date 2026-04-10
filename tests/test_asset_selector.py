@@ -83,6 +83,40 @@ class TestSegmentAssets:
         )
         assert sa.clip_duration_overrides == []
 
+    def test_clip_trim_specs_defaults_empty(self):
+        """clip_trim_specs defaults to empty list."""
+        from src.pipeline.asset_selector import TrimSpec
+        segment = _make_segment()
+        asset = _make_asset_record()
+        sa = SegmentAssets(
+            segment=segment,
+            assets=[asset],
+            total_duration=3.0,
+            needs_trimming=False,
+            avg_content_score=0.8,
+            avg_style_score=0.7,
+        )
+        assert sa.clip_trim_specs == []
+
+    def test_clip_trim_specs_stores_trim_specs(self):
+        from src.pipeline.asset_selector import TrimSpec
+        segment = _make_segment()
+        asset = _make_asset_record()
+        spec = TrimSpec(start_sec=0.5, duration_sec=1.0, anchor_keyframe_ts=1.0)
+        sa = SegmentAssets(
+            segment=segment,
+            assets=[asset],
+            total_duration=1.0,
+            needs_trimming=False,
+            avg_content_score=0.8,
+            avg_style_score=0.7,
+            clip_trim_specs=[spec],
+        )
+        assert sa.clip_trim_specs == [spec]
+        assert sa.clip_trim_specs[0].start_sec == 0.5
+        assert sa.clip_trim_specs[0].duration_sec == 1.0
+        assert sa.clip_trim_specs[0].anchor_keyframe_ts == 1.0
+
 
 class TestSelectionResult:
     def test_fields_populated(self):
@@ -154,7 +188,7 @@ class TestScoreCandidate:
         query_emb = np.zeros(1152, dtype=np.float32)
         query_emb[0] = 1.0
 
-        score = selector._score_candidate(
+        score, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_emb], style_anchor=None,
             style_consistency=0.4, segment_target_duration=10.0, selected_asset_ids=set(),
         )
@@ -185,12 +219,12 @@ class TestScoreCandidate:
         style_anchor = np.zeros(149, dtype=np.float32)
         style_anchor[0] = 1.0
 
-        score_a_low = selector._score_candidate(asset_a, [query], style_anchor, 0.2, 5.0, set())
-        score_b_low = selector._score_candidate(asset_b, [query], style_anchor, 0.2, 5.0, set())
+        score_a_low, _ = selector._score_candidate(asset_a, [query], style_anchor, 0.2, 5.0, set())
+        score_b_low, _ = selector._score_candidate(asset_b, [query], style_anchor, 0.2, 5.0, set())
         assert score_a_low > score_b_low  # content wins at low consistency
 
-        score_a_high = selector._score_candidate(asset_a, [query], style_anchor, 0.8, 5.0, set())
-        score_b_high = selector._score_candidate(asset_b, [query], style_anchor, 0.8, 5.0, set())
+        score_a_high, _ = selector._score_candidate(asset_a, [query], style_anchor, 0.8, 5.0, set())
+        score_b_high, _ = selector._score_candidate(asset_b, [query], style_anchor, 0.8, 5.0, set())
         assert score_b_high > score_a_high  # style wins at high consistency
 
     def test_duration_fit(self):
@@ -202,8 +236,8 @@ class TestScoreCandidate:
         asset_close.content_embedding = query.copy()
         asset_far = _make_asset_record(duration_seconds=2.0)
         asset_far.content_embedding = query.copy()
-        score_close = selector._score_candidate(asset_close, [query], None, 0.0, 10.0, set())
-        score_far = selector._score_candidate(asset_far, [query], None, 0.0, 10.0, set())
+        score_close, _ = selector._score_candidate(asset_close, [query], None, 0.0, 10.0, set())
+        score_far, _ = selector._score_candidate(asset_far, [query], None, 0.0, 10.0, set())
         assert score_close > score_far
 
     def test_variety_penalty(self):
@@ -214,8 +248,8 @@ class TestScoreCandidate:
         asset_id = uuid.uuid4()
         asset = _make_asset_record(id=asset_id, duration_seconds=5.0)
         asset.content_embedding = query.copy()
-        score_fresh = selector._score_candidate(asset, [query], None, 0.0, 5.0, set())
-        score_reused = selector._score_candidate(asset, [query], None, 0.0, 5.0, {asset_id})
+        score_fresh, _ = selector._score_candidate(asset, [query], None, 0.0, 5.0, set())
+        score_reused, _ = selector._score_candidate(asset, [query], None, 0.0, 5.0, {asset_id})
         assert score_fresh > score_reused
 
     def test_zero_style_consistency(self):
@@ -229,7 +263,7 @@ class TestScoreCandidate:
         asset.content_embedding = np.zeros(1152, dtype=np.float32)
         asset.content_embedding[1] = 1.0
         asset.style_embedding = style_anchor.copy()
-        score = selector._score_candidate(asset, [query], style_anchor, 0.0, 5.0, set())
+        score, _ = selector._score_candidate(asset, [query], style_anchor, 0.0, 5.0, set())
         # content_weight=0.8, content_score=0, style_weight=0, duration_fit=1.0*0.1
         assert abs(score - 0.1) < 0.01
 
@@ -244,7 +278,7 @@ class TestScoreCandidate:
         asset.content_embedding = query.copy()
         asset.style_embedding = np.zeros(149, dtype=np.float32)
         asset.style_embedding[1] = 1.0
-        score = selector._score_candidate(asset, [query], style_anchor, 1.0, 5.0, set())
+        score, _ = selector._score_candidate(asset, [query], style_anchor, 1.0, 5.0, set())
         # content_weight=0, style_weight=0.8, style_score=0, duration_fit=1.0*0.1
         assert abs(score - 0.1) < 0.01
 
@@ -601,14 +635,14 @@ class TestEdgeCases:
         asset = _make_asset_record(content_embedding=None)
         query = np.zeros(1152, dtype=np.float32)
         query[0] = 1.0
-        score = selector._score_candidate(asset, [query], None, 0.0, 5.0, set())
+        score, _ = selector._score_candidate(asset, [query], None, 0.0, 5.0, set())
         assert score == 0.0
 
     def test_score_candidate_empty_queries(self):
         """I4: _score_candidate returns 0.0 for empty query list."""
         selector = AssetSelector()
         asset = _make_asset_record()
-        score = selector._score_candidate(asset, [], None, 0.0, 5.0, set())
+        score, _ = selector._score_candidate(asset, [], None, 0.0, 5.0, set())
         assert score == 0.0
 
     def test_select_for_segment_empty_queries_raises(self):
@@ -905,13 +939,13 @@ class TestKeyframeScoring:
             style_embedding=keyframes[2].style_embedding,
         )
 
-        score_with_kf = selector._score_candidate(
+        score_with_kf, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_vec],
             style_anchor=None, style_consistency=0.0,
             segment_target_duration=5.0, selected_asset_ids=set(),
             keyframes=keyframes,
         )
-        score_without_kf = selector._score_candidate(
+        score_without_kf, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_vec],
             style_anchor=None, style_consistency=0.0,
             segment_target_duration=5.0, selected_asset_ids=set(),
@@ -938,7 +972,7 @@ class TestKeyframeScoring:
         query_vec = np.random.randn(1152).astype(np.float32)
         query_vec = query_vec / np.linalg.norm(query_vec)
 
-        score = selector._score_candidate(
+        score, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_vec],
             style_anchor=style_anchor, style_consistency=0.5,
             segment_target_duration=5.0, selected_asset_ids=set(),
@@ -953,13 +987,13 @@ class TestKeyframeScoring:
         query_vec = np.random.randn(1152).astype(np.float32)
         query_vec = query_vec / np.linalg.norm(query_vec)
 
-        score_none = selector._score_candidate(
+        score_none, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_vec],
             style_anchor=None, style_consistency=0.0,
             segment_target_duration=5.0, selected_asset_ids=set(),
             keyframes=None,
         )
-        score_empty = selector._score_candidate(
+        score_empty, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_vec],
             style_anchor=None, style_consistency=0.0,
             segment_target_duration=5.0, selected_asset_ids=set(),
@@ -986,7 +1020,7 @@ class TestAlternatives:
 
         query_emb = [np.random.randn(1152).astype(np.float32)]
         query_emb[0] = query_emb[0] / np.linalg.norm(query_emb[0])
-        scored = [(10.0 - i, a) for i, a in enumerate(assets)]
+        scored = [((10.0 - i, None), a) for i, a in enumerate(assets)]
 
         sa = selector._fill_duration(segment, scored, query_emb, None)
 
@@ -1001,3 +1035,337 @@ class TestAlternatives:
         for alt_list in sa.alternatives:
             for alt in alt_list:
                 assert alt.id not in picked_ids
+
+
+class TestScoreCandidateReturnsAnchor:
+    def test_score_candidate_returns_tuple_with_anchor_ts(self):
+        """_score_candidate returns (score, anchor_keyframe_ts)."""
+        from src.assets.database import KeyframeRecord
+
+        selector = AssetSelector()
+        aid = uuid.uuid4()
+        query = np.array([1.0, 0.0] + [0.0] * 1150, dtype=np.float32)
+        query = query / np.linalg.norm(query)
+        kf_vec = query.copy()
+        kf = KeyframeRecord(
+            asset_id=aid,
+            frame_index=0,
+            timestamp_sec=1.25,
+            content_embedding=kf_vec,
+            style_embedding=np.zeros(149, dtype=np.float32),
+        )
+        asset = _make_asset_record(id=aid, duration_seconds=3.0)
+        result = selector._score_candidate(
+            asset=asset,
+            query_embeddings=[query],
+            style_anchor=None,
+            style_consistency=0.0,
+            segment_target_duration=3.0,
+            selected_asset_ids=set(),
+            keyframes=[kf],
+        )
+        assert isinstance(result, tuple)
+        assert len(result) == 2
+        score, anchor_ts = result
+        assert anchor_ts == 1.25
+        assert score > 0.0
+
+    def test_score_candidate_returns_none_anchor_without_keyframes(self):
+        selector = AssetSelector()
+        query = np.array([1.0, 0.0] + [0.0] * 1150, dtype=np.float32)
+        query = query / np.linalg.norm(query)
+        asset = _make_asset_record(duration_seconds=3.0)
+        score, anchor_ts = selector._score_candidate(
+            asset=asset,
+            query_embeddings=[query],
+            style_anchor=None,
+            style_consistency=0.0,
+            segment_target_duration=3.0,
+            selected_asset_ids=set(),
+            keyframes=None,
+        )
+        assert anchor_ts is None
+        assert isinstance(score, float)
+
+    def test_score_candidate_returns_zero_tuple_for_missing_embedding(self):
+        selector = AssetSelector()
+        asset = _make_asset_record(content_embedding=None)
+        score, anchor_ts = selector._score_candidate(
+            asset=asset,
+            query_embeddings=[],
+            style_anchor=None,
+            style_consistency=0.0,
+            segment_target_duration=3.0,
+            selected_asset_ids=set(),
+        )
+        assert score == 0.0
+        assert anchor_ts is None
+
+
+class TestFillByCutCount:
+    def _setup_selector_and_segment(self, cut_dur=1.0, target_dur=6.0):
+        segment = _make_segment(target_duration=target_dur)
+        selector = AssetSelector(target_cut_duration=cut_dur)
+        return selector, segment
+
+    def _make_scored(self, assets_with_anchors):
+        """Build the 'scored' list format the fill methods expect.
+
+        assets_with_anchors: list of (asset, score, anchor_ts) tuples
+        Returns list[tuple[tuple[float, float|None], AssetRecord]] sorted by score desc.
+        """
+        scored = [((score, anchor_ts), asset) for asset, score, anchor_ts in assets_with_anchors]
+        scored.sort(key=lambda x: x[0][0], reverse=True)
+        return scored
+
+    def test_fill_by_cut_count_basic(self):
+        """6s segment with cut_rhythm=1.0 -> 6 clips picked, each TrimSpec dur 1.0."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=6.0)
+        assets = [_make_asset_record(duration_seconds=3.0) for _ in range(10)]
+        scored = self._make_scored([(a, 0.9 - i * 0.01, 1.5) for i, a in enumerate(assets)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert len(sa.assets) == 6
+        assert len(sa.clip_trim_specs) == 6
+        for spec in sa.clip_trim_specs:
+            assert spec.duration_sec == pytest.approx(1.0)
+
+    def test_fill_by_cut_count_exact_total_duration(self):
+        """sum(spec.duration_sec) must equal segment.target_duration exactly."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=7.0)
+        assets = [_make_asset_record(duration_seconds=3.0) for _ in range(10)]
+        scored = self._make_scored([(a, 0.9, 1.5) for a in assets])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        total = sum(spec.duration_sec for spec in sa.clip_trim_specs)
+        assert total == pytest.approx(segment.target_duration, abs=1e-6)
+
+    def test_trim_spec_anchored_on_matched_keyframe(self):
+        """Trim window is centered on the anchor_ts (clamped to clip bounds)."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=1.0)
+        a = _make_asset_record(duration_seconds=3.0)
+        scored = self._make_scored([(a, 0.9, 2.0)])  # anchor at 2.0 -> start ~1.5
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert sa.clip_trim_specs[0].start_sec == pytest.approx(1.5, abs=1e-6)
+        assert sa.clip_trim_specs[0].anchor_keyframe_ts == 2.0
+
+    def test_trim_spec_clamped_at_clip_start(self):
+        """When anchor is near t=0, start_sec clamps to 0."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=1.0)
+        a = _make_asset_record(duration_seconds=3.0)
+        scored = self._make_scored([(a, 0.9, 0.2)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert sa.clip_trim_specs[0].start_sec == 0.0
+
+    def test_trim_spec_clamped_at_clip_end(self):
+        """When anchor is near clip end, start_sec clamps so start+dur <= clip_dur."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=1.0)
+        a = _make_asset_record(duration_seconds=3.0)
+        scored = self._make_scored([(a, 0.9, 2.9)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        spec = sa.clip_trim_specs[0]
+        assert spec.start_sec + spec.duration_sec <= 3.0 + 1e-6
+
+    def test_fill_by_cut_count_skips_short_clips(self):
+        """Clips shorter than cut_dur are skipped (not crashed on)."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=3.0)
+        short = _make_asset_record(duration_seconds=0.5, filename="short.mp4")
+        long1 = _make_asset_record(duration_seconds=2.0, filename="long1.mp4")
+        long2 = _make_asset_record(duration_seconds=2.0, filename="long2.mp4")
+        long3 = _make_asset_record(duration_seconds=2.0, filename="long3.mp4")
+        scored = self._make_scored([
+            (short, 0.99, 0.25),
+            (long1, 0.9, 1.0),
+            (long2, 0.85, 1.0),
+            (long3, 0.8, 1.0),
+        ])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert len(sa.assets) == 3
+        assert all(a.filename != "short.mp4" for a in sa.assets)
+
+    def test_fill_by_cut_count_fallback_when_no_valid_candidates(self):
+        """All clips too short -> falls back to _fill_by_duration."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=2.0, target_dur=4.0)
+        a1 = _make_asset_record(duration_seconds=1.0, filename="a.mp4")
+        a2 = _make_asset_record(duration_seconds=1.0, filename="b.mp4")
+        scored = self._make_scored([(a1, 0.9, 0.5), (a2, 0.85, 0.5)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert len(sa.assets) >= 1
+        assert sa.clip_trim_specs == []
+
+    def test_fill_by_cut_count_uses_clip_midpoint_when_no_anchor(self):
+        """When anchor_ts is None, trim centers on clip midpoint."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=1.0)
+        a = _make_asset_record(duration_seconds=3.0)
+        scored = self._make_scored([(a, 0.9, None)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert sa.clip_trim_specs[0].start_sec == pytest.approx(1.0, abs=1e-6)
+
+
+class TestFetchCandidatesOversample:
+    def test_oversample_scales_with_cuts_needed(self):
+        """When target_cut_duration is set, limit passed to DB is at least
+        cuts_needed * candidates_per_query."""
+        selector = AssetSelector(candidates_per_query=10, target_cut_duration=1.0)
+        mock_db = MagicMock()
+        mock_db.search_by_content.return_value = []
+        query = np.random.randn(1152).astype(np.float32)
+        query = query / np.linalg.norm(query)
+
+        selector._fetch_candidates(
+            query_embeddings=[query],
+            database=mock_db,
+            limit=30,
+            tags=None,
+            segment_target_duration=6.0,
+        )
+        call_kwargs = mock_db.search_by_content.call_args
+        assert call_kwargs.kwargs["limit"] >= 60
+
+    def test_no_oversample_when_cut_rhythm_off(self):
+        """Without target_cut_duration, limit is unchanged."""
+        selector = AssetSelector(candidates_per_query=10, target_cut_duration=None)
+        mock_db = MagicMock()
+        mock_db.search_by_content.return_value = []
+        query = np.random.randn(1152).astype(np.float32)
+        query = query / np.linalg.norm(query)
+
+        selector._fetch_candidates(
+            query_embeddings=[query],
+            database=mock_db,
+            limit=30,
+            tags=None,
+            segment_target_duration=6.0,
+        )
+        call_kwargs = mock_db.search_by_content.call_args
+        assert call_kwargs.kwargs["limit"] == 30
+
+
+class TestSelectCutDurationOverride:
+    def test_select_accepts_target_cut_duration_override(self):
+        """select(target_cut_duration=X) overrides the instance default for one call."""
+        selector = AssetSelector(target_cut_duration=None)
+        segments = [_make_segment(segment_type="hook", target_duration=3.0)]
+        style_config = StyleConfig(consistency=0.0, anchor_mode="first_clip", reference_path=None)
+
+        asset = _make_asset_record(duration_seconds=3.0)
+        db = _mock_db_returning([asset])
+        svc = _mock_embedding_service()
+
+        called_with_target = {}
+        original = selector._fill_by_cut_count
+        def patched(*args, **kwargs):
+            called_with_target["called"] = True
+            called_with_target["target"] = selector.target_cut_duration
+            return original(*args, **kwargs)
+        selector._fill_by_cut_count = patched
+
+        # Without override: should NOT call _fill_by_cut_count
+        selector.select(segments, style_config, db, svc)
+        assert "called" not in called_with_target
+
+        # With override: _fill_by_cut_count should fire
+        selector.select(segments, style_config, db, svc, target_cut_duration=1.0)
+        assert called_with_target.get("called") is True
+        # After the call, instance default restored
+        assert selector.target_cut_duration is None
+
+    def test_select_rejects_invalid_override(self):
+        """Out-of-range override raises ValueError."""
+        selector = AssetSelector()
+        segments = [_make_segment(target_duration=3.0)]
+        style_config = StyleConfig(consistency=0.0, anchor_mode="first_clip", reference_path=None)
+        db = _mock_db_returning([_make_asset_record()])
+        svc = _mock_embedding_service()
+
+        with pytest.raises(ValueError, match="target_cut_duration"):
+            selector.select(segments, style_config, db, svc, target_cut_duration=0.1)
+
+
+class TestCutDurationInvariants:
+    """Regression guards for the cut-rhythm feature's core invariants."""
+
+    def _make_scored(self, assets_with_anchors):
+        scored = [((score, anchor_ts), asset) for asset, score, anchor_ts in assets_with_anchors]
+        scored.sort(key=lambda x: x[0][0], reverse=True)
+        return scored
+
+    def test_none_cut_duration_preserves_legacy_output(self):
+        """I2: target_cut_duration=None produces the same picks and no trim specs.
+
+        Guards against accidental changes to the _fill_duration dispatch or the
+        _fill_by_duration body shifting behavior on the default path.
+        """
+        # Fixed scored list with deterministic ordering
+        assets = [
+            _make_asset_record(filename=f"a{i}.mp4", duration_seconds=2.5)
+            for i in range(5)
+        ]
+        scored = self._make_scored([
+            (assets[0], 0.95, 1.0),
+            (assets[1], 0.80, 1.0),
+            (assets[2], 0.70, 1.0),
+            (assets[3], 0.60, 1.0),
+            (assets[4], 0.50, 1.0),
+        ])
+        segment = _make_segment(target_duration=5.0)
+
+        # Legacy path
+        legacy = AssetSelector(target_cut_duration=None)
+        sa_legacy = legacy._fill_duration(segment, scored, [], None, keyframes_map={})
+
+        # Same selector, confirmed to go through _fill_by_duration
+        assert sa_legacy.clip_trim_specs == []  # legacy never emits trim specs
+        assert len(sa_legacy.assets) == 2  # 2 × 2.5s == 5.0s target
+        assert sa_legacy.assets[0].filename == "a0.mp4"  # highest score
+        assert sa_legacy.assets[1].filename == "a1.mp4"
+        # Legacy flag — fills via duration summation, no trim anchoring
+        assert sa_legacy.total_duration == 5.0
+
+    def test_cut_duration_none_dispatches_to_legacy_body(self):
+        """I2: Explicit guard that _fill_duration(...) with None uses _fill_by_duration."""
+        selector = AssetSelector(target_cut_duration=None)
+        called = {}
+        original_legacy = selector._fill_by_duration
+        original_cut = selector._fill_by_cut_count
+
+        def patched_legacy(*args, **kwargs):
+            called["legacy"] = True
+            return original_legacy(*args, **kwargs)
+        def patched_cut(*args, **kwargs):
+            called["cut"] = True
+            return original_cut(*args, **kwargs)
+
+        selector._fill_by_duration = patched_legacy
+        selector._fill_by_cut_count = patched_cut
+
+        assets = [_make_asset_record(duration_seconds=2.0)]
+        scored = self._make_scored([(assets[0], 0.9, 1.0)])
+        segment = _make_segment(target_duration=2.0)
+        selector._fill_duration(segment, scored, [], None, keyframes_map={})
+
+        assert called.get("legacy") is True
+        assert "cut" not in called
+
+    @pytest.mark.parametrize("target_dur,cut_dur", [
+        (7.3, 1.0),    # non-divisible, small drift
+        (5.5, 1.2),    # non-divisible, different ratio
+        (3.333, 0.7),  # repeating decimal
+        (10.0, 1.0),   # exact — baseline
+        (2.9, 1.0),    # cuts_needed rounds to 3, actual 0.9667
+    ])
+    def test_sum_of_trim_durations_equals_target(self, target_dur, cut_dur):
+        """I3: sum(spec.duration_sec) == segment.target_duration exactly.
+
+        Covers non-integer-divisible cases the original test missed, exercising
+        the FP-drift property the spec claims.
+        """
+        selector = AssetSelector(target_cut_duration=cut_dur)
+        segment = _make_segment(target_duration=target_dur)
+        # Enough long clips so the pool never runs out
+        assets = [_make_asset_record(duration_seconds=5.0) for _ in range(20)]
+        scored = self._make_scored([(a, 0.9 - i * 0.01, 2.0) for i, a in enumerate(assets)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        total = sum(spec.duration_sec for spec in sa.clip_trim_specs)
+        assert total == pytest.approx(target_dur, abs=1e-9), (
+            f"FP drift: sum={total!r}, target={target_dur!r}, "
+            f"cuts={len(sa.clip_trim_specs)}, actual_cut={sa.clip_trim_specs[0].duration_sec!r}"
+        )

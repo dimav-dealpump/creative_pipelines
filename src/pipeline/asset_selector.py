@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
@@ -13,6 +14,7 @@ from src.assets.database import (
     AssetRecord,
     KeyframeRecord,
     keyframe_content_score,
+    keyframe_content_score_with_match,
     keyframe_style_score,
 )
 from src.assets.embeddings import EmbeddingService
@@ -21,6 +23,18 @@ from src.pipeline.brief_processor import ScriptSegment, StyleConfig
 logger = logging.getLogger(__name__)
 
 MIN_TAG_CANDIDATES = 10
+
+
+@dataclass
+class TrimSpec:
+    """Instruction for how to trim a picked asset clip.
+
+    Used by the cut-rhythm fill strategy to express keyframe-anchored trims
+    without re-using the legacy single-last-clip trimming path.
+    """
+    start_sec: float
+    duration_sec: float
+    anchor_keyframe_ts: float | None  # timestamp of the matched keyframe, for debug/logging
 
 
 @dataclass
@@ -39,6 +53,7 @@ class SegmentAssets:
     per_alternative_style_scores: list[list[float]] = field(default_factory=list)
     clip_duration_overrides: list[float | None] = field(default_factory=list)
     initial_clip_durations: list[float] = field(default_factory=list)
+    clip_trim_specs: list[TrimSpec] = field(default_factory=list)
 
 
 @dataclass
@@ -63,6 +78,7 @@ class AssetSelector:
         duration_weight: float = 0.1,
         variety_weight: float = 0.1,
         max_asset_duration: float = 5.0,
+        target_cut_duration: float | None = None,
     ) -> None:
         total = content_style_budget + duration_weight + variety_weight
         if abs(total - 1.0) > 0.01:
@@ -71,6 +87,11 @@ class AssetSelector:
                 f"(content_style_budget={content_style_budget}, "
                 f"duration_weight={duration_weight}, variety_weight={variety_weight})"
             )
+        if target_cut_duration is not None and not 0.3 <= target_cut_duration <= 5.0:
+            raise ValueError(
+                f"target_cut_duration must be between 0.3 and 5.0, got {target_cut_duration}"
+            )
+        self.target_cut_duration = target_cut_duration
         self.candidates_per_query = candidates_per_query
         self.content_style_budget = content_style_budget
         self.duration_weight = duration_weight
@@ -103,21 +124,24 @@ class AssetSelector:
         segment_target_duration: float,
         selected_asset_ids: set[UUID],
         keyframes: list[KeyframeRecord] | None = None,
-    ) -> float:
+    ) -> tuple[float, float | None]:
         """Score a candidate asset with composite formula.
 
-        When keyframes are provided, uses max-keyframe similarity for content
-        and style scores. Falls back to aggregate embeddings otherwise.
+        Returns (composite_score, anchor_keyframe_ts). The anchor timestamp is
+        the timestamp of the keyframe that produced the best content match, or
+        None if there were no keyframes (fallback aggregate embedding used).
         """
         if asset.content_embedding is None:
-            return 0.0
+            return 0.0, None
         if not query_embeddings:
-            return 0.0
+            return 0.0, None
 
         content_weight = (1 - style_consistency) * self.content_style_budget
         style_weight = style_consistency * self.content_style_budget
 
-        content_score = keyframe_content_score(query_embeddings, keyframes, asset.content_embedding)
+        content_score, anchor_ts = keyframe_content_score_with_match(
+            query_embeddings, keyframes, asset.content_embedding
+        )
         style_score = keyframe_style_score(style_anchor, keyframes, asset.style_embedding)
 
         dur = asset.duration_seconds or 0.0
@@ -130,12 +154,13 @@ class AssetSelector:
 
         variety_score = -0.7 if asset.id in selected_asset_ids else 0.0
 
-        return (
+        composite = (
             content_weight * content_score
             + style_weight * style_score
             + self.duration_weight * duration_fit
             + self.variety_weight * variety_score
         )
+        return composite, anchor_ts
 
     def _fetch_candidates(
         self,
@@ -143,18 +168,29 @@ class AssetSelector:
         database: AssetDatabase,
         limit: int,
         tags: list[str] | None = None,
+        segment_target_duration: float = 0.0,
     ) -> dict[UUID, AssetRecord]:
-        """Fetch candidate assets via content search, with optional tag filter + fallback."""
+        """Fetch candidate assets via content search, with optional tag filter + fallback.
+
+        When target_cut_duration is active, the limit is scaled up proportionally
+        to cuts_needed so the scored pool has enough distinct clips for fast pacing.
+        """
         filters: dict = {}
         if tags:
             filters["tags"] = tags
         if self.max_asset_duration > 0:
             filters["max_duration"] = self.max_asset_duration
         filters = filters or None
+
+        effective_limit = limit
+        if self.target_cut_duration and segment_target_duration > 0:
+            cuts_needed = math.ceil(segment_target_duration / self.target_cut_duration)
+            effective_limit = max(limit, cuts_needed * self.candidates_per_query)
+
         candidates: dict[UUID, AssetRecord] = {}
         for q_emb in query_embeddings:
             results = database.search_by_content(
-                embedding=q_emb, limit=limit, filters=filters,
+                embedding=q_emb, limit=effective_limit, filters=filters,
             )
             for asset in results:
                 if asset.id is not None and asset.id not in candidates:
@@ -169,12 +205,13 @@ class AssetSelector:
                 tags, len(candidates), MIN_TAG_CANDIDATES,
             )
             candidates.clear()
-            # Keep max_duration filter even when dropping tag filter
             fallback_filters: dict | None = None
             if self.max_asset_duration > 0:
                 fallback_filters = {"max_duration": self.max_asset_duration}
             for q_emb in query_embeddings:
-                results = database.search_by_content(embedding=q_emb, limit=limit, filters=fallback_filters)
+                results = database.search_by_content(
+                    embedding=q_emb, limit=effective_limit, filters=fallback_filters,
+                )
                 for asset in results:
                     if asset.id is not None and asset.id not in candidates:
                         candidates[asset.id] = asset
@@ -205,6 +242,7 @@ class AssetSelector:
             database=database,
             limit=candidates_per_query * 3,
             tags=tags,
+            segment_target_duration=segment.target_duration,
         )
 
         valid: list[AssetRecord] = []
@@ -233,14 +271,168 @@ class AssetSelector:
             ), a)
             for a in valid
         ]
-        scored.sort(key=lambda x: x[0], reverse=True)
+        # scored is list[tuple[tuple[float, float | None], AssetRecord]] — sort by composite score
+        scored.sort(key=lambda x: x[0][0], reverse=True)
 
         return self._fill_duration(segment, scored, query_embeddings, style_anchor, keyframes_map=keyframes_map)
 
     def _fill_duration(
         self,
         segment: ScriptSegment,
-        scored: list[tuple[float, AssetRecord]],
+        scored: list[tuple[tuple[float, float | None], AssetRecord]],
+        query_embeddings: list[np.ndarray],
+        style_anchor: np.ndarray | None,
+        keyframes_map: dict[UUID, list[KeyframeRecord]] | None = None,
+    ) -> SegmentAssets:
+        """Dispatch to the appropriate fill strategy based on target_cut_duration."""
+        if self.target_cut_duration is None:
+            return self._fill_by_duration(
+                segment, scored, query_embeddings, style_anchor,
+                keyframes_map=keyframes_map,
+            )
+        return self._fill_by_cut_count(
+            segment, scored, query_embeddings, style_anchor,
+            keyframes_map=keyframes_map,
+        )
+
+    def _compute_per_asset_scores(
+        self,
+        assets: list[AssetRecord],
+        query_embeddings: list[np.ndarray],
+        style_anchor: np.ndarray | None,
+        keyframes_map: dict[UUID, list[KeyframeRecord]] | None,
+    ) -> tuple[list[float], list[float]]:
+        """Compute (content_scores, style_scores) for each asset using its keyframes."""
+        content_scores: list[float] = []
+        style_scores: list[float] = []
+        for asset in assets:
+            kfs = keyframes_map.get(asset.id) if keyframes_map else None
+            content_scores.append(
+                keyframe_content_score(query_embeddings, kfs, asset.content_embedding)
+            )
+            style_scores.append(
+                keyframe_style_score(style_anchor, kfs, asset.style_embedding)
+            )
+        return content_scores, style_scores
+
+    def _build_alternatives(
+        self,
+        picked: list[AssetRecord],
+        scored: list[tuple[tuple[float, float | None], AssetRecord]],
+        query_embeddings: list[np.ndarray],
+        style_anchor: np.ndarray | None,
+        keyframes_map: dict[UUID, list[KeyframeRecord]] | None,
+        max_alternatives: int = 5,
+    ) -> tuple[list[list[AssetRecord]], list[list[float]], list[list[float]]]:
+        """Capture runner-up alternatives with per-alternative content + style scores.
+
+        Returns (alternatives, alt_content_scores, alt_style_scores), each a
+        list-per-picked-slot. The alternative pool is shared across slots.
+        """
+        picked_ids = {a.id for a in picked}
+        unpicked = [a for _score, a in scored if a.id not in picked_ids][:max_alternatives]
+        alt_content_per_slot: list[list[float]] = []
+        alt_style_per_slot: list[list[float]] = []
+        for _ in picked:
+            cs: list[float] = []
+            ss: list[float] = []
+            for alt in unpicked:
+                kfs = keyframes_map.get(alt.id) if keyframes_map else None
+                cs.append(
+                    keyframe_content_score(query_embeddings, kfs, alt.content_embedding)
+                )
+                ss.append(
+                    keyframe_style_score(style_anchor, kfs, alt.style_embedding)
+                )
+            alt_content_per_slot.append(cs)
+            alt_style_per_slot.append(ss)
+        alternatives: list[list[AssetRecord]] = [unpicked for _ in picked]
+        return alternatives, alt_content_per_slot, alt_style_per_slot
+
+    def _fill_by_cut_count(
+        self,
+        segment: ScriptSegment,
+        scored: list[tuple[tuple[float, float | None], AssetRecord]],
+        query_embeddings: list[np.ndarray],
+        style_anchor: np.ndarray | None,
+        keyframes_map: dict[UUID, list[KeyframeRecord]] | None = None,
+    ) -> SegmentAssets:
+        """Cut-rhythm fill strategy: pick N clips, each trimmed to ~target_cut_duration.
+
+        Trim windows are centered on the keyframe that won the content match
+        (anchor_ts in the score tuple), clamped to clip bounds. When no
+        keyframes exist, centers on the clip midpoint.
+
+        Falls back to _fill_by_duration when no candidate is long enough for
+        a single cut — this keeps small/short libraries from crashing.
+        """
+        assert self.target_cut_duration is not None  # called only from dispatch
+        cuts_needed = max(1, round(segment.target_duration / self.target_cut_duration))
+        actual_cut_dur = segment.target_duration / cuts_needed
+
+        picked: list[AssetRecord] = []
+        trim_specs: list[TrimSpec] = []
+        used: set[UUID] = set()
+
+        for (_score, anchor_ts), asset in scored:
+            if asset.id in used:
+                continue
+            clip_dur = asset.duration_seconds or 0.0
+            if clip_dur < actual_cut_dur:
+                continue  # too short for this cut length
+
+            anchor = anchor_ts if anchor_ts is not None else clip_dur / 2.0
+            # Center on anchor, clamp so [start, start+dur] fits inside [0, clip_dur]
+            raw_start = anchor - actual_cut_dur / 2.0
+            start = max(0.0, min(clip_dur - actual_cut_dur, raw_start))
+            trim_specs.append(TrimSpec(
+                start_sec=start,
+                duration_sec=actual_cut_dur,
+                anchor_keyframe_ts=anchor_ts,
+            ))
+            picked.append(asset)
+            used.add(asset.id)
+            if len(picked) >= cuts_needed:
+                break
+
+        if not picked:
+            logger.warning(
+                "No assets long enough for cut length %.2fs (segment '%s'); "
+                "falling back to legacy duration fill",
+                actual_cut_dur, segment.segment_text[:40],
+            )
+            return self._fill_by_duration(
+                segment, scored, query_embeddings, style_anchor,
+                keyframes_map=keyframes_map,
+            )
+
+        content_scores, style_scores = self._compute_per_asset_scores(
+            picked, query_embeddings, style_anchor, keyframes_map,
+        )
+        alternatives, alt_content, alt_style = self._build_alternatives(
+            picked, scored, query_embeddings, style_anchor, keyframes_map,
+        )
+
+        total_dur = actual_cut_dur * len(picked)
+        return SegmentAssets(
+            segment=segment,
+            assets=picked,
+            total_duration=total_dur,
+            needs_trimming=False,  # trimming expressed via clip_trim_specs
+            avg_content_score=sum(content_scores) / len(content_scores) if content_scores else 0.0,
+            avg_style_score=sum(style_scores) / len(style_scores) if style_scores else 0.0,
+            per_asset_content_scores=content_scores,
+            per_asset_style_scores=style_scores,
+            alternatives=alternatives,
+            per_alternative_content_scores=alt_content,
+            per_alternative_style_scores=alt_style,
+            clip_trim_specs=trim_specs,
+        )
+
+    def _fill_by_duration(
+        self,
+        segment: ScriptSegment,
+        scored: list[tuple[tuple[float, float | None], AssetRecord]],
         query_embeddings: list[np.ndarray],
         style_anchor: np.ndarray | None,
         keyframes_map: dict[UUID, list[KeyframeRecord]] | None = None,
@@ -249,7 +441,7 @@ class AssetSelector:
         picked: list[tuple[float, AssetRecord]] = []
         total_dur = 0.0
         used_in_segment: set[UUID] = set()
-        for score, asset in scored:
+        for (score, _anchor_ts), asset in scored:
             if asset.id in used_in_segment:
                 continue
             picked.append((score, asset))
@@ -259,30 +451,12 @@ class AssetSelector:
                 break
 
         assets = [a for _, a in picked]
-        content_scores: list[float] = []
-        style_scores: list[float] = []
-        for _, asset in picked:
-            kfs = keyframes_map.get(asset.id) if keyframes_map else None
-            content_scores.append(keyframe_content_score(query_embeddings, kfs, asset.content_embedding))
-            style_scores.append(keyframe_style_score(style_anchor, kfs, asset.style_embedding))
-
-        picked_ids = {a.id for a in assets}
-
-        # Capture runner-up alternatives (up to 5 per slot, shared pool)
-        max_alternatives = 5
-        unpicked = [a for _, a in scored if a.id not in picked_ids][:max_alternatives]
-        alternatives: list[list[AssetRecord]] = [unpicked for _ in picked]
-        alt_content: list[list[float]] = []
-        alt_style: list[list[float]] = []
-        for _ in picked:
-            cs = []
-            ss = []
-            for alt in unpicked:
-                kfs = keyframes_map.get(alt.id) if keyframes_map else None
-                cs.append(keyframe_content_score(query_embeddings, kfs, alt.content_embedding))
-                ss.append(keyframe_style_score(style_anchor, kfs, alt.style_embedding))
-            alt_content.append(cs)
-            alt_style.append(ss)
+        content_scores, style_scores = self._compute_per_asset_scores(
+            assets, query_embeddings, style_anchor, keyframes_map,
+        )
+        alternatives, alt_content, alt_style = self._build_alternatives(
+            assets, scored, query_embeddings, style_anchor, keyframes_map,
+        )
 
         return SegmentAssets(
             segment=segment,
@@ -306,21 +480,38 @@ class AssetSelector:
         database: AssetDatabase,
         embedding_service: EmbeddingService,
         candidates_per_query: int | None = None,
+        target_cut_duration: float | None = None,
     ) -> SelectionResult:
-        """Select assets for all segments based on style config and anchor mode."""
+        """Select assets for all segments based on style config and anchor mode.
+
+        ``target_cut_duration`` overrides the instance default for this single
+        call. Passing None (the default) uses the instance value.
+        """
         if not segments:
             raise ValueError("segments list must not be empty")
 
         k = candidates_per_query if candidates_per_query is not None else self.candidates_per_query
 
-        if style_config.anchor_mode == "reference_clip":
-            return self._select_reference_clip(segments, style_config, database, embedding_service, k)
-        elif style_config.anchor_mode == "first_clip":
-            return self._select_first_clip(segments, style_config, database, embedding_service, k)
-        elif style_config.anchor_mode == "average":
-            return self._select_average(segments, style_config, database, embedding_service, k)
-        else:
-            raise ValueError(f"Unknown anchor_mode: {style_config.anchor_mode}")
+        # Temporarily swap the cut duration if overridden
+        original_cut_dur = self.target_cut_duration
+        if target_cut_duration is not None:
+            if not 0.3 <= target_cut_duration <= 5.0:
+                raise ValueError(
+                    f"target_cut_duration must be between 0.3 and 5.0, got {target_cut_duration}"
+                )
+            self.target_cut_duration = target_cut_duration
+
+        try:
+            if style_config.anchor_mode == "reference_clip":
+                return self._select_reference_clip(segments, style_config, database, embedding_service, k)
+            elif style_config.anchor_mode == "first_clip":
+                return self._select_first_clip(segments, style_config, database, embedding_service, k)
+            elif style_config.anchor_mode == "average":
+                return self._select_average(segments, style_config, database, embedding_service, k)
+            else:
+                raise ValueError(f"Unknown anchor_mode: {style_config.anchor_mode}")
+        finally:
+            self.target_cut_duration = original_cut_dur
 
     def _select_first_clip(
         self,
@@ -533,6 +724,7 @@ class AssetSelector:
                 database=database,
                 limit=k * 5,
                 tags=style_config.tags,
+                segment_target_duration=seg.target_duration,
             )
             valid = [a for a in candidates.values() if a.content_embedding is not None]
             if not valid:
@@ -543,7 +735,7 @@ class AssetSelector:
             # Content-only scoring: style_consistency=0 so content gets full budget
             scored = [(self._score_candidate(a, query_embeddings, None, 0.0,
                                             seg.target_duration, set()), a) for a in valid]
-            scored.sort(key=lambda x: x[0], reverse=True)
+            scored.sort(key=lambda x: x[0][0], reverse=True)
             first_pass_picks.append(scored[0][1])
 
         # Compute mean style anchor from first-pass top picks
@@ -572,7 +764,7 @@ class AssetSelector:
                                             style_config.consistency, seg.target_duration,
                                             selected_asset_ids,
                                             keyframes=keyframes_map.get(a.id)), a) for a in valid]
-            scored.sort(key=lambda x: x[0], reverse=True)
+            scored.sort(key=lambda x: x[0][0], reverse=True)
 
             sa = self._fill_duration(seg, scored, query_embeddings, mean_style, keyframes_map=keyframes_map)
             segment_assets_list.append(sa)

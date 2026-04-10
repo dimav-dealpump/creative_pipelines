@@ -682,6 +682,7 @@ class TestCmdGenerate:
         args.music_trim_start = 0.0
         args.music_trim_end = None
         args.tts_model = "eleven_v3"
+        args.cut_rhythm = None
 
         with patch("src.pipeline.stage2.Stage2Pipeline", return_value=mock_pipeline):
             cmd_generate(args)
@@ -699,6 +700,43 @@ class TestCmdGenerate:
         assert "$0.020" in output
         # Verify pipeline closed (I2/I3 regression guard)
         mock_pipeline.close.assert_called_once()
+
+    def test_cut_rhythm_out_of_range_prints_clean_error(self, capsys):
+        """I4: --cut-rhythm 7.0 exits cleanly with 'Error: ...', not a Python traceback."""
+        from src.cli import cmd_generate
+
+        args = MagicMock()
+        args.brief = None
+        args.hook = "h"
+        args.body = "b"
+        args.cta = "c"
+        args.direction = "d"
+        args.platform = "meta"
+        args.duration = 30
+        args.style_consistency = 0.4
+        args.anchor_mode = "first_clip"
+        args.transition = None
+        args.transition_duration = 0.5
+        args.voice_id = "default"
+        args.caption_style = "bold_white"
+        args.output = "output/test.mp4"
+        args.tags = None
+        args.background_music = None
+        args.music_volume = 0.2
+        args.music_no_duck = False
+        args.music_no_loop = False
+        args.music_fade = 2.0
+        args.music_trim_start = 0.0
+        args.music_trim_end = None
+        args.tts_model = "eleven_v3"
+        args.cut_rhythm = 7.0  # out of range [0.3, 5.0]
+
+        with pytest.raises(SystemExit) as exc_info:
+            cmd_generate(args)
+        assert exc_info.value.code == 1
+        err = capsys.readouterr().err
+        assert "Error:" in err
+        assert "target_cut_duration" in err
 
 
 class TestCmdAssetsStats:
@@ -882,3 +920,143 @@ class TestStage2MusicPassthrough:
         assert render_brief.music_loop is False
         assert render_brief.music_duck is False
         assert SelectedAssetInfo is not None
+
+
+class TestStage2PrepareClipsTrimSpecs:
+    def test_prepare_clips_honors_clip_trim_specs(self, tmp_path):
+        """When clip_trim_specs is populated, ffmpeg is called with -ss and -t per clip."""
+        from src.pipeline.asset_selector import TrimSpec
+        from src.pipeline.stage2 import Stage2Pipeline
+        from src.assets.database import AssetRecord
+        import numpy as np
+
+        clip1 = tmp_path / "clip1.mp4"
+        clip2 = tmp_path / "clip2.mp4"
+        clip1.write_bytes(b"fake mp4 data")
+        clip2.write_bytes(b"fake mp4 data")
+
+        a1 = AssetRecord(
+            id=uuid.uuid4(),
+            file_path=str(clip1),
+            filename="clip1.mp4",
+            duration_seconds=3.0,
+            content_embedding=np.random.randn(1152).astype(np.float32),
+            style_embedding=np.random.randn(149).astype(np.float32),
+        )
+        a2 = AssetRecord(
+            id=uuid.uuid4(),
+            file_path=str(clip2),
+            filename="clip2.mp4",
+            duration_seconds=3.0,
+            content_embedding=np.random.randn(1152).astype(np.float32),
+            style_embedding=np.random.randn(149).astype(np.float32),
+        )
+
+        segment = ScriptSegment(
+            segment_text="test", segment_type="body", target_duration=2.0,
+            visual_search_queries=["q"], visual_style_hint="s",
+        )
+        sa = SegmentAssets(
+            segment=segment,
+            assets=[a1, a2],
+            total_duration=2.0,
+            needs_trimming=False,
+            avg_content_score=0.9,
+            avg_style_score=0.9,
+            clip_trim_specs=[
+                TrimSpec(start_sec=1.5, duration_sec=1.0, anchor_keyframe_ts=2.0),
+                TrimSpec(start_sec=0.5, duration_sec=1.0, anchor_keyframe_ts=1.0),
+            ],
+        )
+
+        captured_calls = []
+        def fake_run(cmd, **kwargs):
+            captured_calls.append(cmd)
+            output_path = cmd[-1]
+            Path(output_path).write_bytes(b"fake trimmed")
+            result = MagicMock()
+            result.returncode = 0
+            result.stderr = ""
+            return result
+
+        with patch("src.pipeline.stage2.subprocess.run", side_effect=fake_run):
+            pipeline = Stage2Pipeline.__new__(Stage2Pipeline)
+            clips = pipeline._prepare_clips([sa], tmp_path, transition_overlap=0.0)
+
+        assert len(clips) == 2
+        assert len(captured_calls) == 2
+        # First ffmpeg call: -ss 1.500 -t 1.000
+        assert "-ss" in captured_calls[0]
+        ss_idx = captured_calls[0].index("-ss")
+        assert captured_calls[0][ss_idx + 1] == "1.500"
+        assert "-t" in captured_calls[0]
+        t_idx = captured_calls[0].index("-t")
+        assert captured_calls[0][t_idx + 1] == "1.000"
+        # Second call: -ss 0.500
+        ss_idx = captured_calls[1].index("-ss")
+        assert captured_calls[1][ss_idx + 1] == "0.500"
+
+    def test_prepare_clips_cut_rhythm_absorbs_transition_overlap(self, tmp_path):
+        """Cut-rhythm trim specs are extended by their share of the transition overlap budget.
+
+        Regression guard for I1: without the fix, the composed video would fall
+        short of segment.target_duration when xfade transitions consume overlap.
+        """
+        from src.pipeline.asset_selector import TrimSpec
+        from src.pipeline.stage2 import Stage2Pipeline
+        from src.assets.database import AssetRecord
+        import numpy as np
+
+        clip1 = tmp_path / "c1.mp4"
+        clip2 = tmp_path / "c2.mp4"
+        clip1.write_bytes(b"x")
+        clip2.write_bytes(b"x")
+
+        a1 = AssetRecord(
+            id=uuid.uuid4(), file_path=str(clip1), filename="c1.mp4",
+            duration_seconds=5.0,
+            content_embedding=np.random.randn(1152).astype(np.float32),
+            style_embedding=np.random.randn(149).astype(np.float32),
+        )
+        a2 = AssetRecord(
+            id=uuid.uuid4(), file_path=str(clip2), filename="c2.mp4",
+            duration_seconds=5.0,
+            content_embedding=np.random.randn(1152).astype(np.float32),
+            style_embedding=np.random.randn(149).astype(np.float32),
+        )
+
+        segment = ScriptSegment(
+            segment_text="t", segment_type="body", target_duration=2.0,
+            visual_search_queries=["q"], visual_style_hint="s",
+        )
+        sa = SegmentAssets(
+            segment=segment, assets=[a1, a2],
+            total_duration=2.0, needs_trimming=False,
+            avg_content_score=0.9, avg_style_score=0.9,
+            clip_trim_specs=[
+                TrimSpec(start_sec=2.0, duration_sec=1.0, anchor_keyframe_ts=2.5),
+                TrimSpec(start_sec=2.0, duration_sec=1.0, anchor_keyframe_ts=2.5),
+            ],
+        )
+
+        captured_calls = []
+        def fake_run(cmd, **kwargs):
+            captured_calls.append(cmd)
+            Path(cmd[-1]).write_bytes(b"x")
+            r = MagicMock()
+            r.returncode = 0
+            r.stderr = ""
+            return r
+
+        # One segment, 0.6s total overlap, 2 cuts → 0.3s extra per cut → each
+        # trim should become 1.3s (centered on the original anchor).
+        with patch("src.pipeline.stage2.subprocess.run", side_effect=fake_run):
+            pipeline = Stage2Pipeline.__new__(Stage2Pipeline)
+            pipeline._prepare_clips([sa], tmp_path, transition_overlap=0.6)
+
+        assert len(captured_calls) == 2
+        for cmd in captured_calls:
+            t_idx = cmd.index("-t")
+            assert cmd[t_idx + 1] == "1.300", (
+                f"expected -t 1.300, got {cmd[t_idx + 1]} — overlap budget not absorbed"
+            )

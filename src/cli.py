@@ -338,6 +338,14 @@ def build_parser() -> argparse.ArgumentParser:
     gen_parser.add_argument("--music-fade", type=float, default=2.0, help="Music fade in/out seconds (default: %(default)s).")
     gen_parser.add_argument("--music-trim-start", type=float, default=0.0, help="Start time in seconds for music trim (default: 0.0).")
     gen_parser.add_argument("--music-trim-end", type=float, default=None, help="End time in seconds for music trim (default: end of track).")
+    gen_parser.add_argument(
+        "--cut-rhythm",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Target average cut length in seconds (e.g. 1.0 for fast UGC, 2.5 for calm). "
+             "Default: off (plays full clips). Valid range: 0.3-5.0.",
+    )
 
     # -- assets subcommand ---------------------------------------------------
     assets_parser = subparsers.add_parser("assets", help="Asset library management.")
@@ -684,32 +692,37 @@ def cmd_generate(args: argparse.Namespace) -> None:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
 
-    brief = CreativeBrief(
-        brief_text=args.brief,
-        hook_text=args.hook or "",
-        body_text=args.body or "",
-        cta_text=args.cta or "",
-        creative_direction=args.direction,
-        platform=args.platform,
-        duration_target=args.duration,
-        style_consistency=args.style_consistency,
-        style_anchor_mode=args.anchor_mode,
-        default_transition=args.transition,
-        default_transition_duration=args.transition_duration,
-        voice_id=args.voice_id,
-        tts_model=args.tts_model,
-        caption_style=args.caption_style,
-        output_path=Path(args.output),
-        tags=tag_list,
-        background_music_path=music_path,
-        music_volume=args.music_volume,
-        music_fade_in=args.music_fade,
-        music_fade_out=args.music_fade,
-        music_loop=not args.music_no_loop,
-        music_duck=not args.music_no_duck,
-        music_trim_start=args.music_trim_start,
-        music_trim_end=args.music_trim_end,
-    )
+    try:
+        brief = CreativeBrief(
+            brief_text=args.brief,
+            hook_text=args.hook or "",
+            body_text=args.body or "",
+            cta_text=args.cta or "",
+            creative_direction=args.direction,
+            platform=args.platform,
+            duration_target=args.duration,
+            style_consistency=args.style_consistency,
+            style_anchor_mode=args.anchor_mode,
+            default_transition=args.transition,
+            default_transition_duration=args.transition_duration,
+            voice_id=args.voice_id,
+            tts_model=args.tts_model,
+            caption_style=args.caption_style,
+            output_path=Path(args.output),
+            tags=tag_list,
+            background_music_path=music_path,
+            music_volume=args.music_volume,
+            music_fade_in=args.music_fade,
+            music_fade_out=args.music_fade,
+            music_loop=not args.music_no_loop,
+            music_duck=not args.music_no_duck,
+            music_trim_start=args.music_trim_start,
+            music_trim_end=args.music_trim_end,
+            target_cut_duration=args.cut_rhythm,
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
 
     try:
         from src.pipeline.asset_selector import AssetSelector
