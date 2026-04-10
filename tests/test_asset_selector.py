@@ -1100,3 +1100,101 @@ class TestScoreCandidateReturnsAnchor:
         )
         assert score == 0.0
         assert anchor_ts is None
+
+
+class TestFillByCutCount:
+    def _setup_selector_and_segment(self, cut_dur=1.0, target_dur=6.0):
+        segment = _make_segment(target_duration=target_dur)
+        selector = AssetSelector(target_cut_duration=cut_dur)
+        return selector, segment
+
+    def _make_scored(self, assets_with_anchors):
+        """Build the 'scored' list format the fill methods expect.
+
+        assets_with_anchors: list of (asset, score, anchor_ts) tuples
+        Returns list[tuple[tuple[float, float|None], AssetRecord]] sorted by score desc.
+        """
+        scored = [((score, anchor_ts), asset) for asset, score, anchor_ts in assets_with_anchors]
+        scored.sort(key=lambda x: x[0][0], reverse=True)
+        return scored
+
+    def test_fill_by_cut_count_basic(self):
+        """6s segment with cut_rhythm=1.0 -> 6 clips picked, each TrimSpec dur 1.0."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=6.0)
+        assets = [_make_asset_record(duration_seconds=3.0) for _ in range(10)]
+        scored = self._make_scored([(a, 0.9 - i * 0.01, 1.5) for i, a in enumerate(assets)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert len(sa.assets) == 6
+        assert len(sa.clip_trim_specs) == 6
+        for spec in sa.clip_trim_specs:
+            assert spec.duration_sec == pytest.approx(1.0)
+
+    def test_fill_by_cut_count_exact_total_duration(self):
+        """sum(spec.duration_sec) must equal segment.target_duration exactly."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=7.0)
+        assets = [_make_asset_record(duration_seconds=3.0) for _ in range(10)]
+        scored = self._make_scored([(a, 0.9, 1.5) for a in assets])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        total = sum(spec.duration_sec for spec in sa.clip_trim_specs)
+        assert total == pytest.approx(segment.target_duration, abs=1e-6)
+
+    def test_trim_spec_anchored_on_matched_keyframe(self):
+        """Trim window is centered on the anchor_ts (clamped to clip bounds)."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=1.0)
+        a = _make_asset_record(duration_seconds=3.0)
+        scored = self._make_scored([(a, 0.9, 2.0)])  # anchor at 2.0 -> start ~1.5
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert sa.clip_trim_specs[0].start_sec == pytest.approx(1.5, abs=1e-6)
+        assert sa.clip_trim_specs[0].anchor_keyframe_ts == 2.0
+
+    def test_trim_spec_clamped_at_clip_start(self):
+        """When anchor is near t=0, start_sec clamps to 0."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=1.0)
+        a = _make_asset_record(duration_seconds=3.0)
+        scored = self._make_scored([(a, 0.9, 0.2)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert sa.clip_trim_specs[0].start_sec == 0.0
+
+    def test_trim_spec_clamped_at_clip_end(self):
+        """When anchor is near clip end, start_sec clamps so start+dur <= clip_dur."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=1.0)
+        a = _make_asset_record(duration_seconds=3.0)
+        scored = self._make_scored([(a, 0.9, 2.9)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        spec = sa.clip_trim_specs[0]
+        assert spec.start_sec + spec.duration_sec <= 3.0 + 1e-6
+
+    def test_fill_by_cut_count_skips_short_clips(self):
+        """Clips shorter than cut_dur are skipped (not crashed on)."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=3.0)
+        short = _make_asset_record(duration_seconds=0.5, filename="short.mp4")
+        long1 = _make_asset_record(duration_seconds=2.0, filename="long1.mp4")
+        long2 = _make_asset_record(duration_seconds=2.0, filename="long2.mp4")
+        long3 = _make_asset_record(duration_seconds=2.0, filename="long3.mp4")
+        scored = self._make_scored([
+            (short, 0.99, 0.25),
+            (long1, 0.9, 1.0),
+            (long2, 0.85, 1.0),
+            (long3, 0.8, 1.0),
+        ])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert len(sa.assets) == 3
+        assert all(a.filename != "short.mp4" for a in sa.assets)
+
+    def test_fill_by_cut_count_fallback_when_no_valid_candidates(self):
+        """All clips too short -> falls back to _fill_by_duration."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=2.0, target_dur=4.0)
+        a1 = _make_asset_record(duration_seconds=1.0, filename="a.mp4")
+        a2 = _make_asset_record(duration_seconds=1.0, filename="b.mp4")
+        scored = self._make_scored([(a1, 0.9, 0.5), (a2, 0.85, 0.5)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert len(sa.assets) >= 1
+        assert sa.clip_trim_specs == []
+
+    def test_fill_by_cut_count_uses_clip_midpoint_when_no_anchor(self):
+        """When anchor_ts is None, trim centers on clip midpoint."""
+        selector, segment = self._setup_selector_and_segment(cut_dur=1.0, target_dur=1.0)
+        a = _make_asset_record(duration_seconds=3.0)
+        scored = self._make_scored([(a, 0.9, None)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        assert sa.clip_trim_specs[0].start_sec == pytest.approx(1.0, abs=1e-6)
