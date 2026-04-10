@@ -70,7 +70,13 @@ def render_clip_card(
 # Replacement helpers
 # ---------------------------------------------------------------------------
 
-def _do_replacement(selection, segment_index: int, clip_index: int, new_asset) -> None:
+def _do_replacement(
+    selection,
+    segment_index: int,
+    clip_index: int,
+    new_asset,
+    duration_override: float | None = None,
+) -> None:
     """Swap a clip via the pipeline runner and rerun."""
     runner = st.session_state["pipeline_runner"]
     query_embeddings = selection.query_embeddings_per_segment[segment_index]
@@ -83,6 +89,7 @@ def _do_replacement(selection, segment_index: int, clip_index: int, new_asset) -
         new_asset,
         query_embeddings,
         style_anchor,
+        duration_override=duration_override,
     )
     st.session_state["selection_result"] = updated
     st.rerun()
@@ -95,6 +102,27 @@ def render_replacement_panel(
     selection,
 ) -> None:
     """Show alternative / search tabs for replacing a clip."""
+    # Header with close button
+    col_header, col_close = st.columns([6, 1])
+    with col_header:
+        st.markdown("**Replace clip**")
+    with col_close:
+        if st.button("✕", key=f"close_panel_{segment_index}_{clip_index}"):
+            st.session_state[f"replacing_seg{segment_index}"] = None
+            st.rerun()
+
+    # Capture the original (currently-selected) duration to offer duration match
+    current_asset = sa.assets[clip_index]
+    current_override = (
+        sa.clip_duration_overrides[clip_index]
+        if clip_index < len(sa.clip_duration_overrides)
+        else None
+    )
+    original_duration = (
+        current_override if current_override is not None and current_override > 0
+        else (current_asset.duration_seconds or 0.0)
+    )
+
     tab_alt, tab_search = st.tabs(["Alternatives", "Search"])
 
     # --- Alternatives tab ---
@@ -128,11 +156,25 @@ def render_replacement_panel(
                         f"Content: {c_score:.2f}  ·  "
                         f"Style: {s_score:.2f}"
                     )
-                    if st.button(
-                        "Use This",
-                        key=f"alt_{segment_index}_{clip_index}_{k}",
-                    ):
-                        _do_replacement(selection, segment_index, clip_index, alt_asset)
+                    btn_col1, btn_col2 = st.columns(2)
+                    with btn_col1:
+                        if st.button(
+                            f"Use full ({dur:.1f}s)",
+                            key=f"alt_full_{segment_index}_{clip_index}_{k}",
+                        ):
+                            _do_replacement(
+                                selection, segment_index, clip_index, alt_asset,
+                            )
+                    with btn_col2:
+                        if dur >= original_duration > 0:
+                            if st.button(
+                                f"Match ({original_duration:.1f}s)",
+                                key=f"alt_match_{segment_index}_{clip_index}_{k}",
+                            ):
+                                _do_replacement(
+                                    selection, segment_index, clip_index, alt_asset,
+                                    duration_override=original_duration,
+                                )
         else:
             st.info("No pre-computed alternatives available for this clip.")
 
@@ -161,11 +203,25 @@ def render_replacement_panel(
                     st.markdown(f"**{r_asset.filename}**")
                     dur = r_asset.duration_seconds or 0.0
                     st.caption(f"Duration: {dur:.1f}s  ·  Content: {r_score:.2f}")
-                    if st.button(
-                        "Use This",
-                        key=f"{search_key}_use_{r_idx}",
-                    ):
-                        _do_replacement(selection, segment_index, clip_index, r_asset)
+                    btn_col1, btn_col2 = st.columns(2)
+                    with btn_col1:
+                        if st.button(
+                            f"Use full ({dur:.1f}s)",
+                            key=f"{search_key}_full_{r_idx}",
+                        ):
+                            _do_replacement(
+                                selection, segment_index, clip_index, r_asset,
+                            )
+                    with btn_col2:
+                        if dur >= original_duration > 0:
+                            if st.button(
+                                f"Match ({original_duration:.1f}s)",
+                                key=f"{search_key}_match_{r_idx}",
+                            ):
+                                _do_replacement(
+                                    selection, segment_index, clip_index, r_asset,
+                                    duration_override=original_duration,
+                                )
 
 
 # ---------------------------------------------------------------------------
