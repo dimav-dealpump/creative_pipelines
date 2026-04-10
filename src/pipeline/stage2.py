@@ -222,7 +222,14 @@ class Stage2Pipeline:
 
             # Cut-rhythm path: per-clip trim specs from _fill_by_cut_count
             if sa.clip_trim_specs and any(spec is not None for spec in sa.clip_trim_specs):
-                for clip_idx, (asset, spec) in enumerate(zip(sa.assets, sa.clip_trim_specs)):
+                # Distribute this segment's transition-overlap share equally across cuts
+                # so the composed video (after xfade) still hits segment.target_duration.
+                overlap_budget = overlap_budgets[seg_idx]
+                n_real_specs = sum(1 for s in sa.clip_trim_specs if s is not None)
+                extra_per_cut = (
+                    overlap_budget / n_real_specs if n_real_specs > 0 else 0.0
+                )
+                for clip_idx, (asset, spec) in enumerate(zip(sa.assets, sa.clip_trim_specs, strict=True)):
                     clip_path = Path(asset.file_path)
                     if not clip_path.exists():
                         raise FileNotFoundError(
@@ -232,9 +239,16 @@ class Stage2Pipeline:
                         all_clips.append(clip_path)
                         continue
                     full_dur = asset.duration_seconds or 0.0
-                    # Micro-opt: skip trim if spec ≈ whole clip
-                    if (spec.start_sec < 0.05
-                            and abs(spec.duration_sec - full_dur) < 0.05):
+                    # Extend duration to absorb this cut's overlap share, re-center if possible,
+                    # clamp so [start, start+dur] stays within [0, full_dur].
+                    target_dur = spec.duration_sec + extra_per_cut
+                    if target_dur > full_dur:
+                        target_dur = full_dur
+                    anchor = spec.start_sec + spec.duration_sec / 2.0
+                    raw_start = anchor - target_dur / 2.0
+                    start = max(0.0, min(full_dur - target_dur, raw_start))
+                    # Micro-opt: skip trim if the effective spec ≈ whole clip
+                    if start < 0.05 and abs(target_dur - full_dur) < 0.05:
                         all_clips.append(clip_path)
                         continue
                     trimmed_path = temp_dir / f"cut_s{seg_idx}c{clip_idx}_{clip_path.name}"
@@ -242,9 +256,9 @@ class Stage2Pipeline:
                     result = subprocess.run(
                         [
                             "ffmpeg", "-y",
-                            "-ss", f"{spec.start_sec:.3f}",
+                            "-ss", f"{start:.3f}",
                             "-i", str(clip_path),
-                            "-t", f"{spec.duration_sec:.3f}",
+                            "-t", f"{target_dur:.3f}",
                             "-c:v", "libx264", "-pix_fmt", "yuv420p",
                             "-preset", "ultrafast",
                             "-c:a", "aac", "-b:a", "128k",

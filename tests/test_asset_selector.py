@@ -1278,3 +1278,94 @@ class TestSelectCutDurationOverride:
 
         with pytest.raises(ValueError, match="target_cut_duration"):
             selector.select(segments, style_config, db, svc, target_cut_duration=0.1)
+
+
+class TestCutDurationInvariants:
+    """Regression guards for the cut-rhythm feature's core invariants."""
+
+    def _make_scored(self, assets_with_anchors):
+        scored = [((score, anchor_ts), asset) for asset, score, anchor_ts in assets_with_anchors]
+        scored.sort(key=lambda x: x[0][0], reverse=True)
+        return scored
+
+    def test_none_cut_duration_preserves_legacy_output(self):
+        """I2: target_cut_duration=None produces the same picks and no trim specs.
+
+        Guards against accidental changes to the _fill_duration dispatch or the
+        _fill_by_duration body shifting behavior on the default path.
+        """
+        # Fixed scored list with deterministic ordering
+        assets = [
+            _make_asset_record(filename=f"a{i}.mp4", duration_seconds=2.5)
+            for i in range(5)
+        ]
+        scored = self._make_scored([
+            (assets[0], 0.95, 1.0),
+            (assets[1], 0.80, 1.0),
+            (assets[2], 0.70, 1.0),
+            (assets[3], 0.60, 1.0),
+            (assets[4], 0.50, 1.0),
+        ])
+        segment = _make_segment(target_duration=5.0)
+
+        # Legacy path
+        legacy = AssetSelector(target_cut_duration=None)
+        sa_legacy = legacy._fill_duration(segment, scored, [], None, keyframes_map={})
+
+        # Same selector, confirmed to go through _fill_by_duration
+        assert sa_legacy.clip_trim_specs == []  # legacy never emits trim specs
+        assert len(sa_legacy.assets) == 2  # 2 × 2.5s == 5.0s target
+        assert sa_legacy.assets[0].filename == "a0.mp4"  # highest score
+        assert sa_legacy.assets[1].filename == "a1.mp4"
+        # Legacy flag — fills via duration summation, no trim anchoring
+        assert sa_legacy.total_duration == 5.0
+
+    def test_cut_duration_none_dispatches_to_legacy_body(self):
+        """I2: Explicit guard that _fill_duration(...) with None uses _fill_by_duration."""
+        selector = AssetSelector(target_cut_duration=None)
+        called = {}
+        original_legacy = selector._fill_by_duration
+        original_cut = selector._fill_by_cut_count
+
+        def patched_legacy(*args, **kwargs):
+            called["legacy"] = True
+            return original_legacy(*args, **kwargs)
+        def patched_cut(*args, **kwargs):
+            called["cut"] = True
+            return original_cut(*args, **kwargs)
+
+        selector._fill_by_duration = patched_legacy
+        selector._fill_by_cut_count = patched_cut
+
+        assets = [_make_asset_record(duration_seconds=2.0)]
+        scored = self._make_scored([(assets[0], 0.9, 1.0)])
+        segment = _make_segment(target_duration=2.0)
+        selector._fill_duration(segment, scored, [], None, keyframes_map={})
+
+        assert called.get("legacy") is True
+        assert "cut" not in called
+
+    @pytest.mark.parametrize("target_dur,cut_dur", [
+        (7.3, 1.0),    # non-divisible, small drift
+        (5.5, 1.2),    # non-divisible, different ratio
+        (3.333, 0.7),  # repeating decimal
+        (10.0, 1.0),   # exact — baseline
+        (2.9, 1.0),    # cuts_needed rounds to 3, actual 0.9667
+    ])
+    def test_sum_of_trim_durations_equals_target(self, target_dur, cut_dur):
+        """I3: sum(spec.duration_sec) == segment.target_duration exactly.
+
+        Covers non-integer-divisible cases the original test missed, exercising
+        the FP-drift property the spec claims.
+        """
+        selector = AssetSelector(target_cut_duration=cut_dur)
+        segment = _make_segment(target_duration=target_dur)
+        # Enough long clips so the pool never runs out
+        assets = [_make_asset_record(duration_seconds=5.0) for _ in range(20)]
+        scored = self._make_scored([(a, 0.9 - i * 0.01, 2.0) for i, a in enumerate(assets)])
+        sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
+        total = sum(spec.duration_sec for spec in sa.clip_trim_specs)
+        assert total == pytest.approx(target_dur, abs=1e-9), (
+            f"FP drift: sum={total!r}, target={target_dur!r}, "
+            f"cuts={len(sa.clip_trim_specs)}, actual_cut={sa.clip_trim_specs[0].duration_sec!r}"
+        )

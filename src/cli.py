@@ -692,33 +692,37 @@ def cmd_generate(args: argparse.Namespace) -> None:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
 
-    brief = CreativeBrief(
-        brief_text=args.brief,
-        hook_text=args.hook or "",
-        body_text=args.body or "",
-        cta_text=args.cta or "",
-        creative_direction=args.direction,
-        platform=args.platform,
-        duration_target=args.duration,
-        style_consistency=args.style_consistency,
-        style_anchor_mode=args.anchor_mode,
-        default_transition=args.transition,
-        default_transition_duration=args.transition_duration,
-        voice_id=args.voice_id,
-        tts_model=args.tts_model,
-        caption_style=args.caption_style,
-        output_path=Path(args.output),
-        tags=tag_list,
-        background_music_path=music_path,
-        music_volume=args.music_volume,
-        music_fade_in=args.music_fade,
-        music_fade_out=args.music_fade,
-        music_loop=not args.music_no_loop,
-        music_duck=not args.music_no_duck,
-        music_trim_start=args.music_trim_start,
-        music_trim_end=args.music_trim_end,
-        target_cut_duration=args.cut_rhythm,
-    )
+    try:
+        brief = CreativeBrief(
+            brief_text=args.brief,
+            hook_text=args.hook or "",
+            body_text=args.body or "",
+            cta_text=args.cta or "",
+            creative_direction=args.direction,
+            platform=args.platform,
+            duration_target=args.duration,
+            style_consistency=args.style_consistency,
+            style_anchor_mode=args.anchor_mode,
+            default_transition=args.transition,
+            default_transition_duration=args.transition_duration,
+            voice_id=args.voice_id,
+            tts_model=args.tts_model,
+            caption_style=args.caption_style,
+            output_path=Path(args.output),
+            tags=tag_list,
+            background_music_path=music_path,
+            music_volume=args.music_volume,
+            music_fade_in=args.music_fade,
+            music_fade_out=args.music_fade,
+            music_loop=not args.music_no_loop,
+            music_duck=not args.music_no_duck,
+            music_trim_start=args.music_trim_start,
+            music_trim_end=args.music_trim_end,
+            target_cut_duration=args.cut_rhythm,
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
 
     try:
         from src.pipeline.asset_selector import AssetSelector

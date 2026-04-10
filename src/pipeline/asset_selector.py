@@ -295,6 +295,60 @@ class AssetSelector:
             keyframes_map=keyframes_map,
         )
 
+    def _compute_per_asset_scores(
+        self,
+        assets: list[AssetRecord],
+        query_embeddings: list[np.ndarray],
+        style_anchor: np.ndarray | None,
+        keyframes_map: dict[UUID, list[KeyframeRecord]] | None,
+    ) -> tuple[list[float], list[float]]:
+        """Compute (content_scores, style_scores) for each asset using its keyframes."""
+        content_scores: list[float] = []
+        style_scores: list[float] = []
+        for asset in assets:
+            kfs = keyframes_map.get(asset.id) if keyframes_map else None
+            content_scores.append(
+                keyframe_content_score(query_embeddings, kfs, asset.content_embedding)
+            )
+            style_scores.append(
+                keyframe_style_score(style_anchor, kfs, asset.style_embedding)
+            )
+        return content_scores, style_scores
+
+    def _build_alternatives(
+        self,
+        picked: list[AssetRecord],
+        scored: list[tuple[tuple[float, float | None], AssetRecord]],
+        query_embeddings: list[np.ndarray],
+        style_anchor: np.ndarray | None,
+        keyframes_map: dict[UUID, list[KeyframeRecord]] | None,
+        max_alternatives: int = 5,
+    ) -> tuple[list[list[AssetRecord]], list[list[float]], list[list[float]]]:
+        """Capture runner-up alternatives with per-alternative content + style scores.
+
+        Returns (alternatives, alt_content_scores, alt_style_scores), each a
+        list-per-picked-slot. The alternative pool is shared across slots.
+        """
+        picked_ids = {a.id for a in picked}
+        unpicked = [a for _score, a in scored if a.id not in picked_ids][:max_alternatives]
+        alt_content_per_slot: list[list[float]] = []
+        alt_style_per_slot: list[list[float]] = []
+        for _ in picked:
+            cs: list[float] = []
+            ss: list[float] = []
+            for alt in unpicked:
+                kfs = keyframes_map.get(alt.id) if keyframes_map else None
+                cs.append(
+                    keyframe_content_score(query_embeddings, kfs, alt.content_embedding)
+                )
+                ss.append(
+                    keyframe_style_score(style_anchor, kfs, alt.style_embedding)
+                )
+            alt_content_per_slot.append(cs)
+            alt_style_per_slot.append(ss)
+        alternatives: list[list[AssetRecord]] = [unpicked for _ in picked]
+        return alternatives, alt_content_per_slot, alt_style_per_slot
+
     def _fill_by_cut_count(
         self,
         segment: ScriptSegment,
@@ -352,38 +406,12 @@ class AssetSelector:
                 keyframes_map=keyframes_map,
             )
 
-        # Per-asset content/style scores from the picked clips' keyframes
-        content_scores: list[float] = []
-        style_scores: list[float] = []
-        for asset in picked:
-            kfs = keyframes_map.get(asset.id) if keyframes_map else None
-            content_scores.append(keyframe_content_score(
-                query_embeddings, kfs, asset.content_embedding,
-            ))
-            style_scores.append(keyframe_style_score(
-                style_anchor, kfs, asset.style_embedding,
-            ))
-
-        # Runner-up alternatives (same shape as _fill_by_duration)
-        picked_ids = {a.id for a in picked}
-        max_alternatives = 5
-        unpicked = [a for _score, a in scored if a.id not in picked_ids][:max_alternatives]
-        alternatives: list[list[AssetRecord]] = [unpicked for _ in picked]
-        alt_content: list[list[float]] = []
-        alt_style: list[list[float]] = []
-        for _ in picked:
-            cs: list[float] = []
-            ss: list[float] = []
-            for alt in unpicked:
-                kfs = keyframes_map.get(alt.id) if keyframes_map else None
-                cs.append(keyframe_content_score(
-                    query_embeddings, kfs, alt.content_embedding,
-                ))
-                ss.append(keyframe_style_score(
-                    style_anchor, kfs, alt.style_embedding,
-                ))
-            alt_content.append(cs)
-            alt_style.append(ss)
+        content_scores, style_scores = self._compute_per_asset_scores(
+            picked, query_embeddings, style_anchor, keyframes_map,
+        )
+        alternatives, alt_content, alt_style = self._build_alternatives(
+            picked, scored, query_embeddings, style_anchor, keyframes_map,
+        )
 
         total_dur = actual_cut_dur * len(picked)
         return SegmentAssets(
@@ -423,30 +451,12 @@ class AssetSelector:
                 break
 
         assets = [a for _, a in picked]
-        content_scores: list[float] = []
-        style_scores: list[float] = []
-        for _, asset in picked:
-            kfs = keyframes_map.get(asset.id) if keyframes_map else None
-            content_scores.append(keyframe_content_score(query_embeddings, kfs, asset.content_embedding))
-            style_scores.append(keyframe_style_score(style_anchor, kfs, asset.style_embedding))
-
-        picked_ids = {a.id for a in assets}
-
-        # Capture runner-up alternatives (up to 5 per slot, shared pool)
-        max_alternatives = 5
-        unpicked = [a for _, a in scored if a.id not in picked_ids][:max_alternatives]
-        alternatives: list[list[AssetRecord]] = [unpicked for _ in picked]
-        alt_content: list[list[float]] = []
-        alt_style: list[list[float]] = []
-        for _ in picked:
-            cs = []
-            ss = []
-            for alt in unpicked:
-                kfs = keyframes_map.get(alt.id) if keyframes_map else None
-                cs.append(keyframe_content_score(query_embeddings, kfs, alt.content_embedding))
-                ss.append(keyframe_style_score(style_anchor, kfs, alt.style_embedding))
-            alt_content.append(cs)
-            alt_style.append(ss)
+        content_scores, style_scores = self._compute_per_asset_scores(
+            assets, query_embeddings, style_anchor, keyframes_map,
+        )
+        alternatives, alt_content, alt_style = self._build_alternatives(
+            assets, scored, query_embeddings, style_anchor, keyframes_map,
+        )
 
         return SegmentAssets(
             segment=segment,
