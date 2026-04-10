@@ -220,6 +220,45 @@ class Stage2Pipeline:
             if not sa.assets:
                 raise ValueError(f"Segment {seg_idx} has no assets")
 
+            # Cut-rhythm path: per-clip trim specs from _fill_by_cut_count
+            if sa.clip_trim_specs and any(spec is not None for spec in sa.clip_trim_specs):
+                for clip_idx, (asset, spec) in enumerate(zip(sa.assets, sa.clip_trim_specs)):
+                    clip_path = Path(asset.file_path)
+                    if not clip_path.exists():
+                        raise FileNotFoundError(
+                            f"Clip missing: {clip_path} (asset {asset.id})"
+                        )
+                    if spec is None:
+                        all_clips.append(clip_path)
+                        continue
+                    full_dur = asset.duration_seconds or 0.0
+                    # Micro-opt: skip trim if spec ≈ whole clip
+                    if (spec.start_sec < 0.05
+                            and abs(spec.duration_sec - full_dur) < 0.05):
+                        all_clips.append(clip_path)
+                        continue
+                    trimmed_path = temp_dir / f"cut_s{seg_idx}c{clip_idx}_{clip_path.name}"
+                    # Re-encode for frame-accurate trim (stream copy snaps to source keyframes)
+                    result = subprocess.run(
+                        [
+                            "ffmpeg", "-y",
+                            "-ss", f"{spec.start_sec:.3f}",
+                            "-i", str(clip_path),
+                            "-t", f"{spec.duration_sec:.3f}",
+                            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                            "-preset", "ultrafast",
+                            "-c:a", "aac", "-b:a", "128k",
+                            str(trimmed_path),
+                        ],
+                        capture_output=True, text=True,
+                    )
+                    if result.returncode != 0:
+                        raise RuntimeError(
+                            f"ffmpeg cut_rhythm trim failed for {clip_path}: {result.stderr}"
+                        )
+                    all_clips.append(trimmed_path)
+                continue  # skip legacy needs_trimming branch
+
             if not sa.needs_trimming:
                 for asset in sa.assets:
                     clip_path = Path(asset.file_path)

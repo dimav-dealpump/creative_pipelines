@@ -882,3 +882,78 @@ class TestStage2MusicPassthrough:
         assert render_brief.music_loop is False
         assert render_brief.music_duck is False
         assert SelectedAssetInfo is not None
+
+
+class TestStage2PrepareClipsTrimSpecs:
+    def test_prepare_clips_honors_clip_trim_specs(self, tmp_path):
+        """When clip_trim_specs is populated, ffmpeg is called with -ss and -t per clip."""
+        from src.pipeline.asset_selector import TrimSpec
+        from src.pipeline.stage2 import Stage2Pipeline
+        from src.assets.database import AssetRecord
+        import numpy as np
+
+        clip1 = tmp_path / "clip1.mp4"
+        clip2 = tmp_path / "clip2.mp4"
+        clip1.write_bytes(b"fake mp4 data")
+        clip2.write_bytes(b"fake mp4 data")
+
+        a1 = AssetRecord(
+            id=uuid.uuid4(),
+            file_path=str(clip1),
+            filename="clip1.mp4",
+            duration_seconds=3.0,
+            content_embedding=np.random.randn(1152).astype(np.float32),
+            style_embedding=np.random.randn(149).astype(np.float32),
+        )
+        a2 = AssetRecord(
+            id=uuid.uuid4(),
+            file_path=str(clip2),
+            filename="clip2.mp4",
+            duration_seconds=3.0,
+            content_embedding=np.random.randn(1152).astype(np.float32),
+            style_embedding=np.random.randn(149).astype(np.float32),
+        )
+
+        segment = ScriptSegment(
+            segment_text="test", segment_type="body", target_duration=2.0,
+            visual_search_queries=["q"], visual_style_hint="s",
+        )
+        sa = SegmentAssets(
+            segment=segment,
+            assets=[a1, a2],
+            total_duration=2.0,
+            needs_trimming=False,
+            avg_content_score=0.9,
+            avg_style_score=0.9,
+            clip_trim_specs=[
+                TrimSpec(start_sec=1.5, duration_sec=1.0, anchor_keyframe_ts=2.0),
+                TrimSpec(start_sec=0.5, duration_sec=1.0, anchor_keyframe_ts=1.0),
+            ],
+        )
+
+        captured_calls = []
+        def fake_run(cmd, **kwargs):
+            captured_calls.append(cmd)
+            output_path = cmd[-1]
+            Path(output_path).write_bytes(b"fake trimmed")
+            result = MagicMock()
+            result.returncode = 0
+            result.stderr = ""
+            return result
+
+        with patch("src.pipeline.stage2.subprocess.run", side_effect=fake_run):
+            pipeline = Stage2Pipeline.__new__(Stage2Pipeline)
+            clips = pipeline._prepare_clips([sa], tmp_path, transition_overlap=0.0)
+
+        assert len(clips) == 2
+        assert len(captured_calls) == 2
+        # First ffmpeg call: -ss 1.500 -t 1.000
+        assert "-ss" in captured_calls[0]
+        ss_idx = captured_calls[0].index("-ss")
+        assert captured_calls[0][ss_idx + 1] == "1.500"
+        assert "-t" in captured_calls[0]
+        t_idx = captured_calls[0].index("-t")
+        assert captured_calls[0][t_idx + 1] == "1.000"
+        # Second call: -ss 0.500
+        ss_idx = captured_calls[1].index("-ss")
+        assert captured_calls[1][ss_idx + 1] == "0.500"
