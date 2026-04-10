@@ -127,21 +127,49 @@ def _safe_dot(a: np.ndarray, b: np.ndarray) -> float:
     return val if np.isfinite(val) else 0.0
 
 
+def keyframe_content_score_with_match(
+    query_embeddings: list[np.ndarray],
+    keyframes: list[KeyframeRecord] | None,
+    fallback_embedding: np.ndarray | None,
+) -> tuple[float, float | None]:
+    """Compute content similarity; return (score, timestamp_sec_of_best_keyframe_or_None).
+
+    When keyframes are provided, returns the max similarity across all
+    (query, keyframe) pairs AND the timestamp of the keyframe that won.
+    When no keyframes exist, falls back to the aggregate asset embedding and
+    returns (score, None).
+    """
+    if keyframes:
+        best_score = float("-inf")
+        best_ts: float | None = None
+        for q in query_embeddings:
+            for kf in keyframes:
+                s = _safe_dot(q, kf.content_embedding)
+                if s > best_score:
+                    best_score = s
+                    best_ts = kf.timestamp_sec
+        if best_score == float("-inf"):
+            return 0.0, None
+        return best_score, best_ts
+    if fallback_embedding is not None and query_embeddings:
+        return max(_safe_dot(q, fallback_embedding) for q in query_embeddings), None
+    return 0.0, None
+
+
 def keyframe_content_score(
     query_embeddings: list[np.ndarray],
     keyframes: list[KeyframeRecord] | None,
     fallback_embedding: np.ndarray | None,
 ) -> float:
-    """Compute content similarity: max across keyframes, or fallback to aggregate."""
-    if keyframes:
-        return max(
-            _safe_dot(q, kf.content_embedding)
-            for q in query_embeddings
-            for kf in keyframes
-        )
-    if fallback_embedding is not None and query_embeddings:
-        return max(_safe_dot(q, fallback_embedding) for q in query_embeddings)
-    return 0.0
+    """Compute content similarity: max across keyframes, or fallback to aggregate.
+
+    Thin wrapper around keyframe_content_score_with_match for callers that
+    don't need the anchor timestamp.
+    """
+    score, _ = keyframe_content_score_with_match(
+        query_embeddings, keyframes, fallback_embedding
+    )
+    return score
 
 
 def keyframe_style_score(

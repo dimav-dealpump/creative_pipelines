@@ -1096,3 +1096,76 @@ class TestTwoStageKeyframes:
 
         results = db.search_two_stage(query, limit=2)
         assert results[0].id == aid_a
+
+
+# ---------------------------------------------------------------------------
+# keyframe_content_score_with_match tests
+# ---------------------------------------------------------------------------
+
+
+class TestKeyframeContentScoreWithMatch:
+    def _make_kf(self, asset_id, idx, ts, content_vec):
+        import uuid as uuid_mod
+        from src.assets.database import KeyframeRecord
+        import numpy as np
+        style = np.zeros(149, dtype=np.float32)
+        return KeyframeRecord(
+            asset_id=asset_id,
+            frame_index=idx,
+            timestamp_sec=ts,
+            content_embedding=content_vec.astype(np.float32),
+            style_embedding=style,
+        )
+
+    def test_returns_anchor_of_best_matching_keyframe(self):
+        """Score and the timestamp of the winning keyframe are both returned."""
+        import uuid as uuid_mod
+        import numpy as np
+        from src.assets.database import keyframe_content_score_with_match
+
+        aid = uuid_mod.uuid4()
+        # Three keyframes at t=0.5, 1.5, 2.5 — middle one most similar to query
+        query = np.array([1.0, 0.0, 0.0] + [0.0] * 1149, dtype=np.float32)
+        kf_bad_a = self._make_kf(aid, 0, 0.5, np.array([0.1, 0.9, 0.0] + [0.0] * 1149))
+        kf_best = self._make_kf(aid, 1, 1.5, np.array([0.9, 0.1, 0.0] + [0.0] * 1149))
+        kf_bad_b = self._make_kf(aid, 2, 2.5, np.array([0.2, 0.8, 0.0] + [0.0] * 1149))
+
+        score, anchor_ts = keyframe_content_score_with_match(
+            query_embeddings=[query],
+            keyframes=[kf_bad_a, kf_best, kf_bad_b],
+            fallback_embedding=None,
+        )
+        assert anchor_ts == 1.5
+        assert score == pytest.approx(0.9, rel=1e-5)
+
+    def test_returns_none_anchor_when_no_keyframes(self):
+        """With no keyframes, fallback embedding is used and anchor_ts is None."""
+        import numpy as np
+        from src.assets.database import keyframe_content_score_with_match
+
+        query = np.array([1.0, 0.0] + [0.0] * 1150, dtype=np.float32)
+        fallback = np.array([0.8, 0.2] + [0.0] * 1150, dtype=np.float32)
+
+        score, anchor_ts = keyframe_content_score_with_match(
+            query_embeddings=[query],
+            keyframes=None,
+            fallback_embedding=fallback,
+        )
+        assert anchor_ts is None
+        assert score == pytest.approx(0.8, rel=1e-5)
+
+    def test_legacy_wrapper_returns_just_float(self):
+        """Existing keyframe_content_score still returns just the float."""
+        import numpy as np
+        from src.assets.database import keyframe_content_score
+
+        query = np.array([1.0, 0.0] + [0.0] * 1150, dtype=np.float32)
+        fallback = np.array([0.8, 0.2] + [0.0] * 1150, dtype=np.float32)
+
+        result = keyframe_content_score(
+            query_embeddings=[query],
+            keyframes=None,
+            fallback_embedding=fallback,
+        )
+        assert isinstance(result, float)
+        assert result == pytest.approx(0.8, rel=1e-5)
