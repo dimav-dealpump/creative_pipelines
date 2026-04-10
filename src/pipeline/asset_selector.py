@@ -13,6 +13,7 @@ from src.assets.database import (
     AssetRecord,
     KeyframeRecord,
     keyframe_content_score,
+    keyframe_content_score_with_match,
     keyframe_style_score,
 )
 from src.assets.embeddings import EmbeddingService
@@ -116,21 +117,24 @@ class AssetSelector:
         segment_target_duration: float,
         selected_asset_ids: set[UUID],
         keyframes: list[KeyframeRecord] | None = None,
-    ) -> float:
+    ) -> tuple[float, float | None]:
         """Score a candidate asset with composite formula.
 
-        When keyframes are provided, uses max-keyframe similarity for content
-        and style scores. Falls back to aggregate embeddings otherwise.
+        Returns (composite_score, anchor_keyframe_ts). The anchor timestamp is
+        the timestamp of the keyframe that produced the best content match, or
+        None if there were no keyframes (fallback aggregate embedding used).
         """
         if asset.content_embedding is None:
-            return 0.0
+            return 0.0, None
         if not query_embeddings:
-            return 0.0
+            return 0.0, None
 
         content_weight = (1 - style_consistency) * self.content_style_budget
         style_weight = style_consistency * self.content_style_budget
 
-        content_score = keyframe_content_score(query_embeddings, keyframes, asset.content_embedding)
+        content_score, anchor_ts = keyframe_content_score_with_match(
+            query_embeddings, keyframes, asset.content_embedding
+        )
         style_score = keyframe_style_score(style_anchor, keyframes, asset.style_embedding)
 
         dur = asset.duration_seconds or 0.0
@@ -143,12 +147,13 @@ class AssetSelector:
 
         variety_score = -0.7 if asset.id in selected_asset_ids else 0.0
 
-        return (
+        composite = (
             content_weight * content_score
             + style_weight * style_score
             + self.duration_weight * duration_fit
             + self.variety_weight * variety_score
         )
+        return composite, anchor_ts
 
     def _fetch_candidates(
         self,
@@ -246,14 +251,15 @@ class AssetSelector:
             ), a)
             for a in valid
         ]
-        scored.sort(key=lambda x: x[0], reverse=True)
+        # scored is list[tuple[tuple[float, float | None], AssetRecord]] — sort by composite score
+        scored.sort(key=lambda x: x[0][0], reverse=True)
 
         return self._fill_duration(segment, scored, query_embeddings, style_anchor, keyframes_map=keyframes_map)
 
     def _fill_duration(
         self,
         segment: ScriptSegment,
-        scored: list[tuple[float, AssetRecord]],
+        scored: list[tuple[tuple[float, float | None], AssetRecord]],
         query_embeddings: list[np.ndarray],
         style_anchor: np.ndarray | None,
         keyframes_map: dict[UUID, list[KeyframeRecord]] | None = None,
@@ -262,7 +268,7 @@ class AssetSelector:
         picked: list[tuple[float, AssetRecord]] = []
         total_dur = 0.0
         used_in_segment: set[UUID] = set()
-        for score, asset in scored:
+        for (score, _anchor_ts), asset in scored:
             if asset.id in used_in_segment:
                 continue
             picked.append((score, asset))
@@ -556,7 +562,7 @@ class AssetSelector:
             # Content-only scoring: style_consistency=0 so content gets full budget
             scored = [(self._score_candidate(a, query_embeddings, None, 0.0,
                                             seg.target_duration, set()), a) for a in valid]
-            scored.sort(key=lambda x: x[0], reverse=True)
+            scored.sort(key=lambda x: x[0][0], reverse=True)
             first_pass_picks.append(scored[0][1])
 
         # Compute mean style anchor from first-pass top picks
@@ -585,7 +591,7 @@ class AssetSelector:
                                             style_config.consistency, seg.target_duration,
                                             selected_asset_ids,
                                             keyframes=keyframes_map.get(a.id)), a) for a in valid]
-            scored.sort(key=lambda x: x[0], reverse=True)
+            scored.sort(key=lambda x: x[0][0], reverse=True)
 
             sa = self._fill_duration(seg, scored, query_embeddings, mean_style, keyframes_map=keyframes_map)
             segment_assets_list.append(sa)

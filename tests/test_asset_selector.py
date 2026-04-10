@@ -188,7 +188,7 @@ class TestScoreCandidate:
         query_emb = np.zeros(1152, dtype=np.float32)
         query_emb[0] = 1.0
 
-        score = selector._score_candidate(
+        score, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_emb], style_anchor=None,
             style_consistency=0.4, segment_target_duration=10.0, selected_asset_ids=set(),
         )
@@ -219,12 +219,12 @@ class TestScoreCandidate:
         style_anchor = np.zeros(149, dtype=np.float32)
         style_anchor[0] = 1.0
 
-        score_a_low = selector._score_candidate(asset_a, [query], style_anchor, 0.2, 5.0, set())
-        score_b_low = selector._score_candidate(asset_b, [query], style_anchor, 0.2, 5.0, set())
+        score_a_low, _ = selector._score_candidate(asset_a, [query], style_anchor, 0.2, 5.0, set())
+        score_b_low, _ = selector._score_candidate(asset_b, [query], style_anchor, 0.2, 5.0, set())
         assert score_a_low > score_b_low  # content wins at low consistency
 
-        score_a_high = selector._score_candidate(asset_a, [query], style_anchor, 0.8, 5.0, set())
-        score_b_high = selector._score_candidate(asset_b, [query], style_anchor, 0.8, 5.0, set())
+        score_a_high, _ = selector._score_candidate(asset_a, [query], style_anchor, 0.8, 5.0, set())
+        score_b_high, _ = selector._score_candidate(asset_b, [query], style_anchor, 0.8, 5.0, set())
         assert score_b_high > score_a_high  # style wins at high consistency
 
     def test_duration_fit(self):
@@ -236,8 +236,8 @@ class TestScoreCandidate:
         asset_close.content_embedding = query.copy()
         asset_far = _make_asset_record(duration_seconds=2.0)
         asset_far.content_embedding = query.copy()
-        score_close = selector._score_candidate(asset_close, [query], None, 0.0, 10.0, set())
-        score_far = selector._score_candidate(asset_far, [query], None, 0.0, 10.0, set())
+        score_close, _ = selector._score_candidate(asset_close, [query], None, 0.0, 10.0, set())
+        score_far, _ = selector._score_candidate(asset_far, [query], None, 0.0, 10.0, set())
         assert score_close > score_far
 
     def test_variety_penalty(self):
@@ -248,8 +248,8 @@ class TestScoreCandidate:
         asset_id = uuid.uuid4()
         asset = _make_asset_record(id=asset_id, duration_seconds=5.0)
         asset.content_embedding = query.copy()
-        score_fresh = selector._score_candidate(asset, [query], None, 0.0, 5.0, set())
-        score_reused = selector._score_candidate(asset, [query], None, 0.0, 5.0, {asset_id})
+        score_fresh, _ = selector._score_candidate(asset, [query], None, 0.0, 5.0, set())
+        score_reused, _ = selector._score_candidate(asset, [query], None, 0.0, 5.0, {asset_id})
         assert score_fresh > score_reused
 
     def test_zero_style_consistency(self):
@@ -263,7 +263,7 @@ class TestScoreCandidate:
         asset.content_embedding = np.zeros(1152, dtype=np.float32)
         asset.content_embedding[1] = 1.0
         asset.style_embedding = style_anchor.copy()
-        score = selector._score_candidate(asset, [query], style_anchor, 0.0, 5.0, set())
+        score, _ = selector._score_candidate(asset, [query], style_anchor, 0.0, 5.0, set())
         # content_weight=0.8, content_score=0, style_weight=0, duration_fit=1.0*0.1
         assert abs(score - 0.1) < 0.01
 
@@ -278,7 +278,7 @@ class TestScoreCandidate:
         asset.content_embedding = query.copy()
         asset.style_embedding = np.zeros(149, dtype=np.float32)
         asset.style_embedding[1] = 1.0
-        score = selector._score_candidate(asset, [query], style_anchor, 1.0, 5.0, set())
+        score, _ = selector._score_candidate(asset, [query], style_anchor, 1.0, 5.0, set())
         # content_weight=0, style_weight=0.8, style_score=0, duration_fit=1.0*0.1
         assert abs(score - 0.1) < 0.01
 
@@ -635,14 +635,14 @@ class TestEdgeCases:
         asset = _make_asset_record(content_embedding=None)
         query = np.zeros(1152, dtype=np.float32)
         query[0] = 1.0
-        score = selector._score_candidate(asset, [query], None, 0.0, 5.0, set())
+        score, _ = selector._score_candidate(asset, [query], None, 0.0, 5.0, set())
         assert score == 0.0
 
     def test_score_candidate_empty_queries(self):
         """I4: _score_candidate returns 0.0 for empty query list."""
         selector = AssetSelector()
         asset = _make_asset_record()
-        score = selector._score_candidate(asset, [], None, 0.0, 5.0, set())
+        score, _ = selector._score_candidate(asset, [], None, 0.0, 5.0, set())
         assert score == 0.0
 
     def test_select_for_segment_empty_queries_raises(self):
@@ -939,13 +939,13 @@ class TestKeyframeScoring:
             style_embedding=keyframes[2].style_embedding,
         )
 
-        score_with_kf = selector._score_candidate(
+        score_with_kf, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_vec],
             style_anchor=None, style_consistency=0.0,
             segment_target_duration=5.0, selected_asset_ids=set(),
             keyframes=keyframes,
         )
-        score_without_kf = selector._score_candidate(
+        score_without_kf, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_vec],
             style_anchor=None, style_consistency=0.0,
             segment_target_duration=5.0, selected_asset_ids=set(),
@@ -972,7 +972,7 @@ class TestKeyframeScoring:
         query_vec = np.random.randn(1152).astype(np.float32)
         query_vec = query_vec / np.linalg.norm(query_vec)
 
-        score = selector._score_candidate(
+        score, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_vec],
             style_anchor=style_anchor, style_consistency=0.5,
             segment_target_duration=5.0, selected_asset_ids=set(),
@@ -987,13 +987,13 @@ class TestKeyframeScoring:
         query_vec = np.random.randn(1152).astype(np.float32)
         query_vec = query_vec / np.linalg.norm(query_vec)
 
-        score_none = selector._score_candidate(
+        score_none, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_vec],
             style_anchor=None, style_consistency=0.0,
             segment_target_duration=5.0, selected_asset_ids=set(),
             keyframes=None,
         )
-        score_empty = selector._score_candidate(
+        score_empty, _ = selector._score_candidate(
             asset=asset, query_embeddings=[query_vec],
             style_anchor=None, style_consistency=0.0,
             segment_target_duration=5.0, selected_asset_ids=set(),
@@ -1020,7 +1020,7 @@ class TestAlternatives:
 
         query_emb = [np.random.randn(1152).astype(np.float32)]
         query_emb[0] = query_emb[0] / np.linalg.norm(query_emb[0])
-        scored = [(10.0 - i, a) for i, a in enumerate(assets)]
+        scored = [((10.0 - i, None), a) for i, a in enumerate(assets)]
 
         sa = selector._fill_duration(segment, scored, query_emb, None)
 
@@ -1035,3 +1035,68 @@ class TestAlternatives:
         for alt_list in sa.alternatives:
             for alt in alt_list:
                 assert alt.id not in picked_ids
+
+
+class TestScoreCandidateReturnsAnchor:
+    def test_score_candidate_returns_tuple_with_anchor_ts(self):
+        """_score_candidate returns (score, anchor_keyframe_ts)."""
+        from src.assets.database import KeyframeRecord
+
+        selector = AssetSelector()
+        aid = uuid.uuid4()
+        query = np.array([1.0, 0.0] + [0.0] * 1150, dtype=np.float32)
+        query = query / np.linalg.norm(query)
+        kf_vec = query.copy()
+        kf = KeyframeRecord(
+            asset_id=aid,
+            frame_index=0,
+            timestamp_sec=1.25,
+            content_embedding=kf_vec,
+            style_embedding=np.zeros(149, dtype=np.float32),
+        )
+        asset = _make_asset_record(id=aid, duration_seconds=3.0)
+        result = selector._score_candidate(
+            asset=asset,
+            query_embeddings=[query],
+            style_anchor=None,
+            style_consistency=0.0,
+            segment_target_duration=3.0,
+            selected_asset_ids=set(),
+            keyframes=[kf],
+        )
+        assert isinstance(result, tuple)
+        assert len(result) == 2
+        score, anchor_ts = result
+        assert anchor_ts == 1.25
+        assert score > 0.0
+
+    def test_score_candidate_returns_none_anchor_without_keyframes(self):
+        selector = AssetSelector()
+        query = np.array([1.0, 0.0] + [0.0] * 1150, dtype=np.float32)
+        query = query / np.linalg.norm(query)
+        asset = _make_asset_record(duration_seconds=3.0)
+        score, anchor_ts = selector._score_candidate(
+            asset=asset,
+            query_embeddings=[query],
+            style_anchor=None,
+            style_consistency=0.0,
+            segment_target_duration=3.0,
+            selected_asset_ids=set(),
+            keyframes=None,
+        )
+        assert anchor_ts is None
+        assert isinstance(score, float)
+
+    def test_score_candidate_returns_zero_tuple_for_missing_embedding(self):
+        selector = AssetSelector()
+        asset = _make_asset_record(content_embedding=None)
+        score, anchor_ts = selector._score_candidate(
+            asset=asset,
+            query_embeddings=[],
+            style_anchor=None,
+            style_consistency=0.0,
+            segment_target_duration=3.0,
+            selected_asset_ids=set(),
+        )
+        assert score == 0.0
+        assert anchor_ts is None
