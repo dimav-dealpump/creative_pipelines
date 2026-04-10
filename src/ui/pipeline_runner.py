@@ -166,12 +166,22 @@ class PipelineRunner:
         new_asset: AssetRecord,
         query_embeddings: list[np.ndarray],
         style_anchor: np.ndarray | None,
+        duration_override: float | None = None,
     ) -> SelectionResult:
-        """Replace a clip in the selection and recalculate scores."""
+        """Replace a clip in the selection and recalculate scores.
+
+        If ``duration_override`` is provided, the render pipeline will trim
+        the new clip to that duration (enforced in _prepare_clips).
+        """
         from src.assets.database import keyframe_content_score, keyframe_style_score
 
         sa = selection.segment_assets[segment_index]
         sa.assets[clip_index] = new_asset
+
+        # Ensure clip_duration_overrides has the same length as assets
+        while len(sa.clip_duration_overrides) < len(sa.assets):
+            sa.clip_duration_overrides.append(None)
+        sa.clip_duration_overrides[clip_index] = duration_override
 
         # Recalculate scores for the replaced clip
         kfs_map = self.database.get_keyframes_for_assets(
@@ -191,8 +201,14 @@ class PipelineRunner:
         if sa.per_asset_style_scores:
             sa.avg_style_score = sum(sa.per_asset_style_scores) / len(sa.per_asset_style_scores)
 
-        # Recalculate total duration
-        sa.total_duration = sum(a.duration_seconds or 0.0 for a in sa.assets)
+        # Recalculate total duration — use override where set
+        def effective_dur(i: int, asset) -> float:
+            ov = sa.clip_duration_overrides[i] if i < len(sa.clip_duration_overrides) else None
+            if ov is not None and ov > 0:
+                return ov
+            return asset.duration_seconds or 0.0
+
+        sa.total_duration = sum(effective_dur(i, a) for i, a in enumerate(sa.assets))
         sa.needs_trimming = sa.total_duration > sa.segment.target_duration
 
         # Recalculate overall style coherence
