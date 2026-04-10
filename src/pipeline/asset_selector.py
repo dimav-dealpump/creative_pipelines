@@ -470,21 +470,38 @@ class AssetSelector:
         database: AssetDatabase,
         embedding_service: EmbeddingService,
         candidates_per_query: int | None = None,
+        target_cut_duration: float | None = None,
     ) -> SelectionResult:
-        """Select assets for all segments based on style config and anchor mode."""
+        """Select assets for all segments based on style config and anchor mode.
+
+        ``target_cut_duration`` overrides the instance default for this single
+        call. Passing None (the default) uses the instance value.
+        """
         if not segments:
             raise ValueError("segments list must not be empty")
 
         k = candidates_per_query if candidates_per_query is not None else self.candidates_per_query
 
-        if style_config.anchor_mode == "reference_clip":
-            return self._select_reference_clip(segments, style_config, database, embedding_service, k)
-        elif style_config.anchor_mode == "first_clip":
-            return self._select_first_clip(segments, style_config, database, embedding_service, k)
-        elif style_config.anchor_mode == "average":
-            return self._select_average(segments, style_config, database, embedding_service, k)
-        else:
-            raise ValueError(f"Unknown anchor_mode: {style_config.anchor_mode}")
+        # Temporarily swap the cut duration if overridden
+        original_cut_dur = self.target_cut_duration
+        if target_cut_duration is not None:
+            if not 0.3 <= target_cut_duration <= 5.0:
+                raise ValueError(
+                    f"target_cut_duration must be between 0.3 and 5.0, got {target_cut_duration}"
+                )
+            self.target_cut_duration = target_cut_duration
+
+        try:
+            if style_config.anchor_mode == "reference_clip":
+                return self._select_reference_clip(segments, style_config, database, embedding_service, k)
+            elif style_config.anchor_mode == "first_clip":
+                return self._select_first_clip(segments, style_config, database, embedding_service, k)
+            elif style_config.anchor_mode == "average":
+                return self._select_average(segments, style_config, database, embedding_service, k)
+            else:
+                raise ValueError(f"Unknown anchor_mode: {style_config.anchor_mode}")
+        finally:
+            self.target_cut_duration = original_cut_dur
 
     def _select_first_clip(
         self,

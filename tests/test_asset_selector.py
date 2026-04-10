@@ -1237,3 +1237,44 @@ class TestFetchCandidatesOversample:
         )
         call_kwargs = mock_db.search_by_content.call_args
         assert call_kwargs.kwargs["limit"] == 30
+
+
+class TestSelectCutDurationOverride:
+    def test_select_accepts_target_cut_duration_override(self):
+        """select(target_cut_duration=X) overrides the instance default for one call."""
+        selector = AssetSelector(target_cut_duration=None)
+        segments = [_make_segment(segment_type="hook", target_duration=3.0)]
+        style_config = StyleConfig(consistency=0.0, anchor_mode="first_clip", reference_path=None)
+
+        asset = _make_asset_record(duration_seconds=3.0)
+        db = _mock_db_returning([asset])
+        svc = _mock_embedding_service()
+
+        called_with_target = {}
+        original = selector._fill_by_cut_count
+        def patched(*args, **kwargs):
+            called_with_target["called"] = True
+            called_with_target["target"] = selector.target_cut_duration
+            return original(*args, **kwargs)
+        selector._fill_by_cut_count = patched
+
+        # Without override: should NOT call _fill_by_cut_count
+        selector.select(segments, style_config, db, svc)
+        assert "called" not in called_with_target
+
+        # With override: _fill_by_cut_count should fire
+        selector.select(segments, style_config, db, svc, target_cut_duration=1.0)
+        assert called_with_target.get("called") is True
+        # After the call, instance default restored
+        assert selector.target_cut_duration is None
+
+    def test_select_rejects_invalid_override(self):
+        """Out-of-range override raises ValueError."""
+        selector = AssetSelector()
+        segments = [_make_segment(target_duration=3.0)]
+        style_config = StyleConfig(consistency=0.0, anchor_mode="first_clip", reference_path=None)
+        db = _mock_db_returning([_make_asset_record()])
+        svc = _mock_embedding_service()
+
+        with pytest.raises(ValueError, match="target_cut_duration"):
+            selector.select(segments, style_config, db, svc, target_cut_duration=0.1)
