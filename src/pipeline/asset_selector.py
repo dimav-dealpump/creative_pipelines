@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
@@ -167,18 +168,29 @@ class AssetSelector:
         database: AssetDatabase,
         limit: int,
         tags: list[str] | None = None,
+        segment_target_duration: float = 0.0,
     ) -> dict[UUID, AssetRecord]:
-        """Fetch candidate assets via content search, with optional tag filter + fallback."""
+        """Fetch candidate assets via content search, with optional tag filter + fallback.
+
+        When target_cut_duration is active, the limit is scaled up proportionally
+        to cuts_needed so the scored pool has enough distinct clips for fast pacing.
+        """
         filters: dict = {}
         if tags:
             filters["tags"] = tags
         if self.max_asset_duration > 0:
             filters["max_duration"] = self.max_asset_duration
         filters = filters or None
+
+        effective_limit = limit
+        if self.target_cut_duration and segment_target_duration > 0:
+            cuts_needed = math.ceil(segment_target_duration / self.target_cut_duration)
+            effective_limit = max(limit, cuts_needed * self.candidates_per_query)
+
         candidates: dict[UUID, AssetRecord] = {}
         for q_emb in query_embeddings:
             results = database.search_by_content(
-                embedding=q_emb, limit=limit, filters=filters,
+                embedding=q_emb, limit=effective_limit, filters=filters,
             )
             for asset in results:
                 if asset.id is not None and asset.id not in candidates:
@@ -193,12 +205,13 @@ class AssetSelector:
                 tags, len(candidates), MIN_TAG_CANDIDATES,
             )
             candidates.clear()
-            # Keep max_duration filter even when dropping tag filter
             fallback_filters: dict | None = None
             if self.max_asset_duration > 0:
                 fallback_filters = {"max_duration": self.max_asset_duration}
             for q_emb in query_embeddings:
-                results = database.search_by_content(embedding=q_emb, limit=limit, filters=fallback_filters)
+                results = database.search_by_content(
+                    embedding=q_emb, limit=effective_limit, filters=fallback_filters,
+                )
                 for asset in results:
                     if asset.id is not None and asset.id not in candidates:
                         candidates[asset.id] = asset
@@ -229,6 +242,7 @@ class AssetSelector:
             database=database,
             limit=candidates_per_query * 3,
             tags=tags,
+            segment_target_duration=segment.target_duration,
         )
 
         valid: list[AssetRecord] = []
@@ -683,6 +697,7 @@ class AssetSelector:
                 database=database,
                 limit=k * 5,
                 tags=style_config.tags,
+                segment_target_duration=seg.target_duration,
             )
             valid = [a for a in candidates.values() if a.content_embedding is not None]
             if not valid:

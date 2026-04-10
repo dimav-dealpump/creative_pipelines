@@ -1198,3 +1198,42 @@ class TestFillByCutCount:
         scored = self._make_scored([(a, 0.9, None)])
         sa = selector._fill_by_cut_count(segment, scored, [], None, keyframes_map={})
         assert sa.clip_trim_specs[0].start_sec == pytest.approx(1.0, abs=1e-6)
+
+
+class TestFetchCandidatesOversample:
+    def test_oversample_scales_with_cuts_needed(self):
+        """When target_cut_duration is set, limit passed to DB is at least
+        cuts_needed * candidates_per_query."""
+        selector = AssetSelector(candidates_per_query=10, target_cut_duration=1.0)
+        mock_db = MagicMock()
+        mock_db.search_by_content.return_value = []
+        query = np.random.randn(1152).astype(np.float32)
+        query = query / np.linalg.norm(query)
+
+        selector._fetch_candidates(
+            query_embeddings=[query],
+            database=mock_db,
+            limit=30,
+            tags=None,
+            segment_target_duration=6.0,
+        )
+        call_kwargs = mock_db.search_by_content.call_args
+        assert call_kwargs.kwargs["limit"] >= 60
+
+    def test_no_oversample_when_cut_rhythm_off(self):
+        """Without target_cut_duration, limit is unchanged."""
+        selector = AssetSelector(candidates_per_query=10, target_cut_duration=None)
+        mock_db = MagicMock()
+        mock_db.search_by_content.return_value = []
+        query = np.random.randn(1152).astype(np.float32)
+        query = query / np.linalg.norm(query)
+
+        selector._fetch_candidates(
+            query_embeddings=[query],
+            database=mock_db,
+            limit=30,
+            tags=None,
+            segment_target_duration=6.0,
+        )
+        call_kwargs = mock_db.search_by_content.call_args
+        assert call_kwargs.kwargs["limit"] == 30
