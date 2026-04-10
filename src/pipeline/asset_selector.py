@@ -77,6 +77,7 @@ class AssetSelector:
         duration_weight: float = 0.1,
         variety_weight: float = 0.1,
         max_asset_duration: float = 5.0,
+        target_cut_duration: float | None = None,
     ) -> None:
         total = content_style_budget + duration_weight + variety_weight
         if abs(total - 1.0) > 0.01:
@@ -85,6 +86,11 @@ class AssetSelector:
                 f"(content_style_budget={content_style_budget}, "
                 f"duration_weight={duration_weight}, variety_weight={variety_weight})"
             )
+        if target_cut_duration is not None and not 0.3 <= target_cut_duration <= 5.0:
+            raise ValueError(
+                f"target_cut_duration must be between 0.3 and 5.0, got {target_cut_duration}"
+            )
+        self.target_cut_duration = target_cut_duration
         self.candidates_per_query = candidates_per_query
         self.content_style_budget = content_style_budget
         self.duration_weight = duration_weight
@@ -257,6 +263,36 @@ class AssetSelector:
         return self._fill_duration(segment, scored, query_embeddings, style_anchor, keyframes_map=keyframes_map)
 
     def _fill_duration(
+        self,
+        segment: ScriptSegment,
+        scored: list[tuple[tuple[float, float | None], AssetRecord]],
+        query_embeddings: list[np.ndarray],
+        style_anchor: np.ndarray | None,
+        keyframes_map: dict[UUID, list[KeyframeRecord]] | None = None,
+    ) -> SegmentAssets:
+        """Dispatch to the appropriate fill strategy based on target_cut_duration."""
+        if self.target_cut_duration is None:
+            return self._fill_by_duration(
+                segment, scored, query_embeddings, style_anchor,
+                keyframes_map=keyframes_map,
+            )
+        return self._fill_by_cut_count(
+            segment, scored, query_embeddings, style_anchor,
+            keyframes_map=keyframes_map,
+        )
+
+    def _fill_by_cut_count(
+        self,
+        segment: ScriptSegment,
+        scored: list[tuple[tuple[float, float | None], AssetRecord]],
+        query_embeddings: list[np.ndarray],
+        style_anchor: np.ndarray | None,
+        keyframes_map: dict[UUID, list[KeyframeRecord]] | None = None,
+    ) -> SegmentAssets:
+        """Cut-rhythm fill strategy — implemented in Task 5."""
+        raise NotImplementedError("_fill_by_cut_count will be implemented in Task 5")
+
+    def _fill_by_duration(
         self,
         segment: ScriptSegment,
         scored: list[tuple[tuple[float, float | None], AssetRecord]],
