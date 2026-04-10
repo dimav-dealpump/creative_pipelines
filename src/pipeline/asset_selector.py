@@ -38,6 +38,7 @@ class SegmentAssets:
     per_alternative_content_scores: list[list[float]] = field(default_factory=list)
     per_alternative_style_scores: list[list[float]] = field(default_factory=list)
     clip_duration_overrides: list[float | None] = field(default_factory=list)
+    initial_clip_durations: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -295,6 +296,7 @@ class AssetSelector:
             alternatives=alternatives,
             per_alternative_content_scores=alt_content,
             per_alternative_style_scores=alt_style,
+            initial_clip_durations=[a.duration_seconds or 0.0 for a in assets],
         )
 
     def select(

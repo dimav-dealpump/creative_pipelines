@@ -394,6 +394,17 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_reingest_parser.add_argument("--threshold", type=float, default=27.0, help="New scene detection threshold (default: %(default)s).")
     ingest_reingest_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
 
+    # assets tags add
+    tags_parser = assets_sub.add_parser("tags", help="Manage asset tags.")
+    tags_sub = tags_parser.add_subparsers(dest="tags_command", metavar="SUBCOMMAND")
+    tags_sub.required = True
+
+    tags_add_parser = tags_sub.add_parser("add", help="Add tags to assets by source video or filename pattern.")
+    tags_add_parser.add_argument("tags", nargs="+", help="Tags to add.")
+    tags_add_parser.add_argument("--source-video", default=None, help="Source video UUID.")
+    tags_add_parser.add_argument("--filename-like", default=None, help="SQL LIKE pattern for asset filenames (e.g. '%%Amazon_UGC%%').")
+    tags_add_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
+
     # -- drive subcommand ---------------------------------------------------
     drive_parser = subparsers.add_parser("drive", help="Google Drive integration.")
     drive_sub = drive_parser.add_subparsers(dest="drive_command", metavar="SUBCOMMAND")
@@ -1036,6 +1047,48 @@ def cmd_ingest_reingest(args: argparse.Namespace) -> None:
             pass
 
 
+def cmd_tags_add(args: argparse.Namespace) -> None:
+    """Add tags to assets matching a source video or filename pattern."""
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO)
+
+    if not args.source_video and not args.filename_like:
+        print("Error: provide --source-video or --filename-like", file=sys.stderr)
+        sys.exit(1)
+
+    from src.assets.database import AssetDatabase
+    from src.config import settings
+
+    database = AssetDatabase(settings.database_url)
+    try:
+        database.migrate()
+        if args.source_video:
+            import uuid as uuid_mod
+            try:
+                source_id = uuid_mod.UUID(args.source_video)
+            except ValueError:
+                print(f"Error: Invalid UUID: {args.source_video}", file=sys.stderr)
+                sys.exit(1)
+            count = database.add_tags_by_source(source_id, args.tags)
+        else:
+            # Find assets by filename pattern and add tags
+            with database._conn() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "UPDATE assets "
+                    "SET tags = ARRAY(SELECT DISTINCT unnest(tags || %s::text[])) "
+                    "WHERE filename LIKE %s;",
+                    (args.tags, args.filename_like),
+                )
+                count = cur.rowcount
+        print(f"Added tags {args.tags} to {count} asset(s)")
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------------------
 # Drive command handlers
 # ---------------------------------------------------------------------------
@@ -1261,6 +1314,9 @@ def main() -> None:
                 cmd_ingest_precut(args)
             elif args.ingest_command == "reingest":
                 cmd_ingest_reingest(args)
+        elif args.assets_command == "tags":
+            if args.tags_command == "add":
+                cmd_tags_add(args)
     elif args.command == "drive":
         if args.drive_command == "auth":
             cmd_drive_auth()

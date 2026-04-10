@@ -606,6 +606,45 @@ class TestCalculateTransitionOverlap:
 import shutil as _shutil
 
 
+def _probe_duration(path) -> float:
+    import subprocess
+    import json
+    probe = subprocess.run(
+        ["ffprobe", "-v", "quiet", "-print_format", "json",
+         "-show_format", str(path)],
+        capture_output=True, text=True, check=True,
+    )
+    return float(json.loads(probe.stdout)["format"]["duration"])
+
+
+def _make_test_clips(tmp_path, n: int, duration: int = 3):
+    import subprocess
+    paths = []
+    for i in range(n):
+        p = tmp_path / f"clip{i}.mp4"
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi",
+             "-i", f"testsrc=duration={duration}:size=320x240:rate=25",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", str(p)],
+            capture_output=True, check=True,
+        )
+        paths.append(p)
+    return paths
+
+
+def _make_assets(paths, dur: float = 3.0):
+    from unittest.mock import MagicMock
+    assets = []
+    for i, p in enumerate(paths):
+        a = MagicMock()
+        a.id = f"uuid-{i}"
+        a.file_path = str(p)
+        a.filename = p.name
+        a.duration_seconds = dur
+        assets.append(a)
+    return assets
+
+
 class TestPrepareClipsWithDurationOverrides:
     """Verify per-clip duration overrides trigger ffmpeg trimming."""
 
@@ -616,32 +655,12 @@ class TestPrepareClipsWithDurationOverrides:
 
     def test_middle_clip_override_triggers_trim(self, tmp_path):
         """A middle clip with duration_override is trimmed via ffmpeg."""
-        import subprocess
-        import json
         from unittest.mock import MagicMock
         from src.ui.pipeline_runner import PipelineRunner
         from src.pipeline.asset_selector import SegmentAssets
 
-        # Create three real 3-second test clips
-        clip_paths = []
-        for i in range(3):
-            p = tmp_path / f"clip{i}.mp4"
-            subprocess.run(
-                ["ffmpeg", "-y", "-f", "lavfi",
-                 "-i", "testsrc=duration=3:size=320x240:rate=25",
-                 "-c:v", "libx264", "-pix_fmt", "yuv420p", str(p)],
-                capture_output=True, check=True,
-            )
-            clip_paths.append(p)
-
-        assets = []
-        for i, p in enumerate(clip_paths):
-            a = MagicMock()
-            a.id = f"uuid-{i}"
-            a.file_path = str(p)
-            a.filename = p.name
-            a.duration_seconds = 3.0
-            assets.append(a)
+        clip_paths = _make_test_clips(tmp_path, 3)
+        assets = _make_assets(clip_paths)
 
         segment = MagicMock()
         segment.target_duration = 9.0
@@ -664,13 +683,132 @@ class TestPrepareClipsWithDurationOverrides:
         assert str(result[2]) == str(clip_paths[2])
         assert str(result[1]) != str(clip_paths[1])
 
-        probe = subprocess.run(
-            ["ffprobe", "-v", "quiet", "-print_format", "json",
-             "-show_format", str(result[1])],
-            capture_output=True, text=True, check=True,
+        # Re-encode is frame-accurate — tolerance ±0.1s
+        duration = _probe_duration(result[1])
+        assert 1.4 < duration < 1.6
+
+    def test_last_clip_override(self, tmp_path):
+        """An override on the last clip takes precedence over segment-level trim."""
+        from unittest.mock import MagicMock
+        from src.ui.pipeline_runner import PipelineRunner
+        from src.pipeline.asset_selector import SegmentAssets
+
+        clip_paths = _make_test_clips(tmp_path, 2)
+        assets = _make_assets(clip_paths)
+
+        segment = MagicMock()
+        segment.target_duration = 6.0
+
+        sa = SegmentAssets(
+            segment=segment,
+            assets=assets,
+            total_duration=6.0,
+            needs_trimming=False,
+            avg_content_score=0.0,
+            avg_style_score=0.0,
+            clip_duration_overrides=[None, 2.0],
         )
-        duration = float(json.loads(probe.stdout)["format"]["duration"])
-        assert 1.3 < duration < 1.7
+
+        runner = PipelineRunner.__new__(PipelineRunner)
+        result = runner._prepare_clips([sa], tmp_path, transition_overlap=0.0)
+
+        assert len(result) == 2
+        assert str(result[0]) == str(clip_paths[0])
+        assert str(result[1]) != str(clip_paths[1])
+        duration = _probe_duration(result[1])
+        assert 1.9 < duration < 2.1
+
+    def test_override_with_needs_trimming(self, tmp_path):
+        """Per-clip override plus segment-level trimming work together."""
+        from unittest.mock import MagicMock
+        from src.ui.pipeline_runner import PipelineRunner
+        from src.pipeline.asset_selector import SegmentAssets
+
+        # Three 3s clips, override clip 0 to 1s, segment target 5s
+        # Effective total = 1 + 3 + 3 = 7, overshoot = 2, trim last clip to 1s
+        clip_paths = _make_test_clips(tmp_path, 3)
+        assets = _make_assets(clip_paths)
+
+        segment = MagicMock()
+        segment.target_duration = 5.0
+
+        sa = SegmentAssets(
+            segment=segment,
+            assets=assets,
+            total_duration=9.0,
+            needs_trimming=True,
+            avg_content_score=0.0,
+            avg_style_score=0.0,
+            clip_duration_overrides=[1.0, None, None],
+        )
+
+        runner = PipelineRunner.__new__(PipelineRunner)
+        result = runner._prepare_clips([sa], tmp_path, transition_overlap=0.0)
+
+        # Three clips: first trimmed to 1s (override), second full 3s, third segment-trimmed to 1s
+        assert len(result) == 3
+        duration_first = _probe_duration(result[0])
+        assert 0.9 < duration_first < 1.1
+        duration_last = _probe_duration(result[2])
+        assert 0.9 < duration_last < 1.1
+
+    def test_override_larger_than_natural_is_clamped_by_replace(self):
+        """replace_clip_in_selection clamps override to natural duration."""
+        from unittest.mock import MagicMock
+        from src.ui.pipeline_runner import PipelineRunner
+        from src.pipeline.asset_selector import SegmentAssets, SelectionResult
+        import numpy as np
+
+        asset_old = MagicMock()
+        asset_old.id = "old"
+        asset_old.duration_seconds = 3.0
+        asset_old.content_embedding = np.zeros(1152, dtype=np.float32)
+        asset_old.style_embedding = np.zeros(149, dtype=np.float32)
+
+        asset_new = MagicMock()
+        asset_new.id = "new"
+        asset_new.duration_seconds = 2.0  # shorter than 3s override request
+        asset_new.content_embedding = np.zeros(1152, dtype=np.float32)
+        asset_new.style_embedding = np.zeros(149, dtype=np.float32)
+
+        segment = MagicMock()
+        segment.target_duration = 3.0
+
+        sa = SegmentAssets(
+            segment=segment,
+            assets=[asset_old],
+            total_duration=3.0,
+            needs_trimming=False,
+            avg_content_score=0.5,
+            avg_style_score=0.5,
+            per_asset_content_scores=[0.5],
+            per_asset_style_scores=[0.5],
+        )
+        selection = SelectionResult(
+            segment_assets=[sa],
+            style_anchor_asset_id=None,
+            style_coherence_score=0.7,
+            anchor_mode="average",
+        )
+
+        runner = PipelineRunner.__new__(PipelineRunner)
+        runner.database = MagicMock()
+        runner.database.get_keyframes_for_assets.return_value = {}
+        runner.asset_selector = MagicMock()
+        runner.asset_selector._compute_coherence.return_value = 0.7
+
+        runner.replace_clip_in_selection(
+            selection,
+            segment_index=0,
+            clip_index=0,
+            new_asset=asset_new,
+            query_embeddings=[],
+            style_anchor=None,
+            duration_override=3.0,  # larger than natural 2.0
+        )
+
+        # Override must be clamped to natural duration
+        assert sa.clip_duration_overrides[0] == 2.0
 
 
 class TestPipelineRunnerMusicPassthrough:

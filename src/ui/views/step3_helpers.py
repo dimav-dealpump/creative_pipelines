@@ -111,17 +111,14 @@ def render_replacement_panel(
             st.session_state[f"replacing_seg{segment_index}"] = None
             st.rerun()
 
-    # Capture the original (currently-selected) duration to offer duration match
-    current_asset = sa.assets[clip_index]
-    current_override = (
-        sa.clip_duration_overrides[clip_index]
-        if clip_index < len(sa.clip_duration_overrides)
-        else None
-    )
-    original_duration = (
-        current_override if current_override is not None and current_override > 0
-        else (current_asset.duration_seconds or 0.0)
-    )
+    # Capture the ORIGINAL clip duration at initial selection time — this is
+    # what the voiceover-slice estimate is anchored to. Fall back to the
+    # current asset's duration if the list isn't populated (backward-compat).
+    if clip_index < len(sa.initial_clip_durations) and sa.initial_clip_durations[clip_index] > 0:
+        original_duration = sa.initial_clip_durations[clip_index]
+    else:
+        current_asset = sa.assets[clip_index]
+        original_duration = current_asset.duration_seconds or 0.0
 
     tab_alt, tab_search = st.tabs(["Alternatives", "Search"])
 
@@ -166,7 +163,7 @@ def render_replacement_panel(
                                 selection, segment_index, clip_index, alt_asset,
                             )
                     with btn_col2:
-                        if dur >= original_duration > 0:
+                        if dur > original_duration > 0:
                             if st.button(
                                 f"Match ({original_duration:.1f}s)",
                                 key=f"alt_match_{segment_index}_{clip_index}_{k}",
@@ -213,7 +210,7 @@ def render_replacement_panel(
                                 selection, segment_index, clip_index, r_asset,
                             )
                     with btn_col2:
-                        if dur >= original_duration > 0:
+                        if dur > original_duration > 0:
                             if st.button(
                                 f"Match ({original_duration:.1f}s)",
                                 key=f"{search_key}_match_{r_idx}",

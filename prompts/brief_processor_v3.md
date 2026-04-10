@@ -83,7 +83,7 @@ Combine punctuation with tags for maximum effect: `[whispers] And then... [pause
 - When given a single brief, decide yourself how to split it into hook (attention grabber), body (main message), and CTA (call to action)
 - Break it into segments: start with "hook", then one or more "body" segments, end with "cta"
 - Segment durations MUST sum to the target duration
-- visual_search_queries: 2-3 per segment. Each query describes what a SINGLE VIDEO FRAME would look like — a frozen moment, not an action sequence. Use present-tense static descriptions: "woman holding phone, looking at screen" instead of "woman picks up phone and starts scrolling". Focus on visible objects, poses, and compositions rather than actions or transitions. Examples: "close-up of hands holding smartphone with outfit grid on screen", "woman in mirror, smiling, wearing casual outfit", "app store download button on phone screen". NOT abstract concepts or temporal sequences.
+- visual_search_queries: 2-3 per segment. Keep queries SHORT (3-6 words) — they match against video frame embeddings via SigLIP, which works best with concise noun phrases, not sentences. Describe the key subject and setting only. Examples: "woman holding smartphone", "hands scrolling outfit grid", "mirror selfie casual outfit", "phone app store screen", "woman smiling outdoors". NOT long descriptions, NOT abstract concepts, NOT action sequences.
 - visual_style_hint: derive from the creative direction for each segment
 - Keep the tone conversational, authentic, and relatable — like a real person sharing their experience, not a polished ad read
 - Reference Findies naturally in the script — don't force it, weave it into the story

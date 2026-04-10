@@ -675,6 +675,34 @@ class AssetDatabase:
             )
             return [(row[0], row[1]) for row in cur.fetchall()]
 
+    def add_tags(self, asset_ids: list[uuid.UUID], tags: list[str]) -> int:
+        """Add tags to assets (merges with existing, no duplicates). Returns count updated."""
+        if not asset_ids or not tags:
+            return 0
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE assets "
+                "SET tags = ARRAY(SELECT DISTINCT unnest(tags || %s::text[])) "
+                "WHERE id = ANY(%s::uuid[]);",
+                (tags, [str(aid) for aid in asset_ids]),
+            )
+            return cur.rowcount
+
+    def add_tags_by_source(self, source_video_id: uuid.UUID, tags: list[str]) -> int:
+        """Add tags to all assets from a given source video. Returns count updated."""
+        if not tags:
+            return 0
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE assets "
+                "SET tags = ARRAY(SELECT DISTINCT unnest(tags || %s::text[])) "
+                "WHERE source_video_id = %s;",
+                (tags, str(source_video_id)),
+            )
+            return cur.rowcount
+
     def delete_asset(self, asset_id: uuid.UUID) -> None:
         """Delete an asset row and its scene clip file from disk."""
         with self._conn() as conn:

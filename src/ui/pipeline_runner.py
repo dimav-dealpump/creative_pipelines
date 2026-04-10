@@ -170,15 +170,29 @@ class PipelineRunner:
     ) -> SelectionResult:
         """Replace a clip in the selection and recalculate scores.
 
-        If ``duration_override`` is provided, the render pipeline will trim
-        the new clip to that duration (enforced in _prepare_clips).
+        Mutates ``selection`` in place and returns the same instance. If
+        ``duration_override`` is provided, it is clamped to the new asset's
+        natural duration (we can't stretch) and the render pipeline will
+        trim the new clip to that duration (enforced in _prepare_clips).
         """
         from src.assets.database import keyframe_content_score, keyframe_style_score
 
         sa = selection.segment_assets[segment_index]
         sa.assets[clip_index] = new_asset
 
-        # Ensure clip_duration_overrides has the same length as assets
+        # Clamp override to natural duration — we can only trim, not stretch
+        if duration_override is not None and duration_override > 0:
+            natural = new_asset.duration_seconds or 0.0
+            if natural > 0 and duration_override > natural:
+                logger.warning(
+                    "duration_override (%.2fs) exceeds natural duration (%.2fs); clamping",
+                    duration_override, natural,
+                )
+                duration_override = natural
+
+        # Sync clip_duration_overrides length with assets (pad or truncate)
+        if len(sa.clip_duration_overrides) > len(sa.assets):
+            sa.clip_duration_overrides = sa.clip_duration_overrides[:len(sa.assets)]
         while len(sa.clip_duration_overrides) < len(sa.assets):
             sa.clip_duration_overrides.append(None)
         sa.clip_duration_overrides[clip_index] = duration_override
@@ -430,14 +444,21 @@ class PipelineRunner:
         temp_dir: Path,
         label: str,
     ) -> Path:
-        """Trim a clip to the specified duration via ffmpeg, return the trimmed path."""
+        """Trim a clip to the specified duration via ffmpeg, return the trimmed path.
+
+        Re-encodes the video so the trim is frame-accurate (stream copy would
+        snap to keyframes and drift by hundreds of ms, which defeats the whole
+        point of duration-matching for voiceover alignment).
+        """
         trimmed_path = temp_dir / f"override_{label}_{src_path.name}"
         result = subprocess.run(
             [
                 "ffmpeg", "-y",
                 "-i", str(src_path),
                 "-t", f"{duration:.3f}",
-                "-c", "copy",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-preset", "ultrafast",
+                "-c:a", "aac", "-b:a", "128k",
                 str(trimmed_path),
             ],
             capture_output=True, text=True,
