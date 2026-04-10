@@ -338,6 +338,14 @@ def build_parser() -> argparse.ArgumentParser:
     gen_parser.add_argument("--music-fade", type=float, default=2.0, help="Music fade in/out seconds (default: %(default)s).")
     gen_parser.add_argument("--music-trim-start", type=float, default=0.0, help="Start time in seconds for music trim (default: 0.0).")
     gen_parser.add_argument("--music-trim-end", type=float, default=None, help="End time in seconds for music trim (default: end of track).")
+    gen_parser.add_argument(
+        "--cut-rhythm",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="Target average cut length in seconds (e.g. 1.0 for fast UGC, 2.5 for calm). "
+             "Default: off (plays full clips). Valid range: 0.3-5.0.",
+    )
 
     # -- assets subcommand ---------------------------------------------------
     assets_parser = subparsers.add_parser("assets", help="Asset library management.")
@@ -709,6 +717,7 @@ def cmd_generate(args: argparse.Namespace) -> None:
         music_duck=not args.music_no_duck,
         music_trim_start=args.music_trim_start,
         music_trim_end=args.music_trim_end,
+        target_cut_duration=args.cut_rhythm,
     )
 
     try:

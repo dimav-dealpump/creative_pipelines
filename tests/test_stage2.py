@@ -682,6 +682,7 @@ class TestCmdGenerate:
         args.music_trim_start = 0.0
         args.music_trim_end = None
         args.tts_model = "eleven_v3"
+        args.cut_rhythm = None
 
         with patch("src.pipeline.stage2.Stage2Pipeline", return_value=mock_pipeline):
             cmd_generate(args)
