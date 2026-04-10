@@ -799,3 +799,32 @@ class TestCreativeBriefTargetCutDuration:
                 hook_text="h", body_text="b", cta_text="c",
                 target_cut_duration=5.5,
             )
+
+
+class TestVisualSearchQueriesRange:
+    def test_accepts_up_to_10_queries(self, caplog):
+        """Parser accepts 4-10 visual_search_queries without warning."""
+        import logging
+        from src.pipeline.brief_processor import BriefProcessor
+
+        provider = _make_mock_provider({
+            "full_script": "test",
+            "segments": [{
+                "segment_text": "test seg",
+                "segment_type": "hook",
+                "target_duration": 3.0,
+                "visual_search_queries": [f"query_{i}" for i in range(8)],
+                "visual_style_hint": "h",
+            }],
+        })
+        processor = BriefProcessor(provider=provider)
+
+        caplog.set_level(logging.WARNING)
+        result = processor.process(_make_brief())
+        assert len(result.segments[0].visual_search_queries) == 8
+        # No warning about query count
+        query_warnings = [
+            rec for rec in caplog.records
+            if "visual_search_queries" in rec.message
+        ]
+        assert query_warnings == []

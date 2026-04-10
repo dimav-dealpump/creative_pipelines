@@ -337,9 +337,9 @@ class BriefProcessor:
                     f"Segment {i} has empty visual_search_queries. "
                     "Each segment needs at least one visual description."
                 )
-            if not 2 <= len(queries) <= 3:
+            if not 2 <= len(queries) <= 10:
                 logger.warning(
-                    "Segment %d has %d visual_search_queries (expected 2-3)", i, len(queries)
+                    "Segment %d has %d visual_search_queries (expected 2-10)", i, len(queries)
                 )
 
             for field in ("segment_text", "target_duration"):
