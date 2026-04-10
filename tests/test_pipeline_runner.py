@@ -603,6 +603,76 @@ class TestCalculateTransitionOverlap:
 # Music passthrough
 # ------------------------------------------------------------------
 
+import shutil as _shutil
+
+
+class TestPrepareClipsWithDurationOverrides:
+    """Verify per-clip duration overrides trigger ffmpeg trimming."""
+
+    pytestmark = pytest.mark.skipif(
+        _shutil.which("ffmpeg") is None or _shutil.which("ffprobe") is None,
+        reason="ffmpeg/ffprobe not available",
+    )
+
+    def test_middle_clip_override_triggers_trim(self, tmp_path):
+        """A middle clip with duration_override is trimmed via ffmpeg."""
+        import subprocess
+        import json
+        from unittest.mock import MagicMock
+        from src.ui.pipeline_runner import PipelineRunner
+        from src.pipeline.asset_selector import SegmentAssets
+
+        # Create three real 3-second test clips
+        clip_paths = []
+        for i in range(3):
+            p = tmp_path / f"clip{i}.mp4"
+            subprocess.run(
+                ["ffmpeg", "-y", "-f", "lavfi",
+                 "-i", "testsrc=duration=3:size=320x240:rate=25",
+                 "-c:v", "libx264", "-pix_fmt", "yuv420p", str(p)],
+                capture_output=True, check=True,
+            )
+            clip_paths.append(p)
+
+        assets = []
+        for i, p in enumerate(clip_paths):
+            a = MagicMock()
+            a.id = f"uuid-{i}"
+            a.file_path = str(p)
+            a.filename = p.name
+            a.duration_seconds = 3.0
+            assets.append(a)
+
+        segment = MagicMock()
+        segment.target_duration = 9.0
+
+        sa = SegmentAssets(
+            segment=segment,
+            assets=assets,
+            total_duration=9.0,
+            needs_trimming=False,
+            avg_content_score=0.0,
+            avg_style_score=0.0,
+            clip_duration_overrides=[None, 1.5, None],
+        )
+
+        runner = PipelineRunner.__new__(PipelineRunner)
+        result = runner._prepare_clips([sa], tmp_path, transition_overlap=0.0)
+
+        assert len(result) == 3
+        assert str(result[0]) == str(clip_paths[0])
+        assert str(result[2]) == str(clip_paths[2])
+        assert str(result[1]) != str(clip_paths[1])
+
+        probe = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-print_format", "json",
+             "-show_format", str(result[1])],
+            capture_output=True, text=True, check=True,
+        )
+        duration = float(json.loads(probe.stdout)["format"]["duration"])
+        assert 1.3 < duration < 1.7
+
+
 class TestPipelineRunnerMusicPassthrough:
     """Verify music fields are forwarded from CreativeBrief to RenderBrief."""
 

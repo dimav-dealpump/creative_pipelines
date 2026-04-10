@@ -407,6 +407,31 @@ class PipelineRunner:
             costs=costs,
         )
 
+    def _trim_clip_to_duration(
+        self,
+        src_path: Path,
+        duration: float,
+        temp_dir: Path,
+        label: str,
+    ) -> Path:
+        """Trim a clip to the specified duration via ffmpeg, return the trimmed path."""
+        trimmed_path = temp_dir / f"override_{label}_{src_path.name}"
+        result = subprocess.run(
+            [
+                "ffmpeg", "-y",
+                "-i", str(src_path),
+                "-t", f"{duration:.3f}",
+                "-c", "copy",
+                str(trimmed_path),
+            ],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"ffmpeg trim failed for {src_path}: {result.stderr}"
+            )
+        return trimmed_path
+
     def _prepare_clips(
         self,
         segment_assets_list: list[SegmentAssets],
@@ -418,10 +443,11 @@ class PipelineRunner:
         Mirrors ``Stage2Pipeline._prepare_clips`` logic: drops trailing clips
         when overshoot >= their duration, then trims the last clip via ffmpeg.
         ``transition_overlap`` adds extra budget so clips compensate for xfade.
+        Per-clip ``clip_duration_overrides`` are applied first, taking precedence
+        over segment-level last-clip trim for the overridden clips.
         """
         all_clips: list[Path] = []
 
-        # Distribute the transition overlap budget across segments proportionally
         total_target = sum(sa.segment.target_duration for sa in segment_assets_list)
         overlap_budgets: list[float] = []
         for sa in segment_assets_list:
@@ -436,75 +462,100 @@ class PipelineRunner:
             if not sa.assets:
                 raise ValueError(f"Segment {seg_idx} has no assets")
 
+            def resolve_clip_path(asset, clip_idx: int, _sa=sa, _seg_idx=seg_idx) -> Path:
+                src = Path(asset.file_path)
+                if not src.exists():
+                    raise FileNotFoundError(f"Clip missing: {src} (asset {asset.id})")
+                override = (
+                    _sa.clip_duration_overrides[clip_idx]
+                    if clip_idx < len(_sa.clip_duration_overrides)
+                    else None
+                )
+                if override is not None and override > 0:
+                    return self._trim_clip_to_duration(
+                        src, override, temp_dir, f"s{_seg_idx}c{clip_idx}",
+                    )
+                return src
+
             if not sa.needs_trimming:
-                for asset in sa.assets:
-                    clip_path = Path(asset.file_path)
-                    if not clip_path.exists():
-                        raise FileNotFoundError(
-                            f"Clip missing: {clip_path} (asset {asset.id})"
-                        )
-                    all_clips.append(clip_path)
+                for clip_idx, asset in enumerate(sa.assets):
+                    all_clips.append(resolve_clip_path(asset, clip_idx))
                 continue
 
-            # Trimming needed — work with a mutable copy of assets
+            # Trimming needed — work with a mutable copy of assets and track indices
             assets = list(sa.assets)
+            orig_indices = list(range(len(assets)))
             for asset in assets:
                 if asset.duration_seconds is None:
                     raise ValueError(
                         f"Cannot trim segment {seg_idx}: asset '{asset.filename}' "
                         f"has no duration_seconds"
                     )
-            # Allow extra clip duration to compensate for transition overlap
+
+            def effective_duration(asset, clip_idx: int, _sa=sa) -> float:
+                override = (
+                    _sa.clip_duration_overrides[clip_idx]
+                    if clip_idx < len(_sa.clip_duration_overrides)
+                    else None
+                )
+                if override is not None and override > 0:
+                    return override
+                return asset.duration_seconds
+
+            effective_total = sum(
+                effective_duration(a, i) for i, a in zip(orig_indices, assets)
+            )
             effective_target = sa.segment.target_duration + overlap_budgets[seg_idx]
-            overshoot = sa.total_duration - effective_target
+            overshoot = effective_total - effective_target
 
-            # Drop clips from end while overshoot >= last clip duration
-            while len(assets) > 1 and overshoot >= assets[-1].duration_seconds:
-                overshoot -= assets[-1].duration_seconds
+            while len(assets) > 1 and overshoot >= effective_duration(assets[-1], orig_indices[-1]):
+                overshoot -= effective_duration(assets[-1], orig_indices[-1])
                 assets.pop()
+                orig_indices.pop()
 
-            # Add untrimmed clips
-            for asset in assets[:-1]:
-                clip_path = Path(asset.file_path)
-                if not clip_path.exists():
-                    raise FileNotFoundError(
-                        f"Clip missing: {clip_path} (asset {asset.id})"
-                    )
-                all_clips.append(clip_path)
+            for asset, clip_idx in zip(assets[:-1], orig_indices[:-1]):
+                all_clips.append(resolve_clip_path(asset, clip_idx))
 
-            # Trim the last clip
             last = assets[-1]
-            last_path = Path(last.file_path)
-            if not last_path.exists():
-                raise FileNotFoundError(
-                    f"Clip missing: {last_path} (asset {last.id})"
-                )
-
-            if overshoot > 0:
-                trimmed_dur = last.duration_seconds - overshoot
-                if trimmed_dur <= 0:
-                    raise ValueError(
-                        f"Cannot trim segment {seg_idx}: overshoot ({overshoot:.2f}s) "
-                        f"exceeds remaining clip duration ({last.duration_seconds}s)"
-                    )
-                trimmed_path = temp_dir / f"seg{seg_idx}_trimmed_{last.filename}"
-                result = subprocess.run(
-                    [
-                        "ffmpeg", "-y",
-                        "-i", str(last_path),
-                        "-t", f"{trimmed_dur:.3f}",
-                        "-c", "copy",
-                        str(trimmed_path),
-                    ],
-                    capture_output=True, text=True,
-                )
-                if result.returncode != 0:
-                    raise RuntimeError(
-                        f"ffmpeg trim failed for {last_path}: {result.stderr}"
-                    )
-                all_clips.append(trimmed_path)
+            last_orig_idx = orig_indices[-1]
+            last_override = (
+                sa.clip_duration_overrides[last_orig_idx]
+                if last_orig_idx < len(sa.clip_duration_overrides)
+                else None
+            )
+            if last_override is not None and last_override > 0:
+                all_clips.append(resolve_clip_path(last, last_orig_idx))
             else:
-                all_clips.append(last_path)
+                last_path = Path(last.file_path)
+                if not last_path.exists():
+                    raise FileNotFoundError(
+                        f"Clip missing: {last_path} (asset {last.id})"
+                    )
+                if overshoot > 0:
+                    trimmed_dur = last.duration_seconds - overshoot
+                    if trimmed_dur <= 0:
+                        raise ValueError(
+                            f"Cannot trim segment {seg_idx}: overshoot ({overshoot:.2f}s) "
+                            f"exceeds remaining clip duration ({last.duration_seconds}s)"
+                        )
+                    trimmed_path = temp_dir / f"seg{seg_idx}_trimmed_{last.filename}"
+                    result = subprocess.run(
+                        [
+                            "ffmpeg", "-y",
+                            "-i", str(last_path),
+                            "-t", f"{trimmed_dur:.3f}",
+                            "-c", "copy",
+                            str(trimmed_path),
+                        ],
+                        capture_output=True, text=True,
+                    )
+                    if result.returncode != 0:
+                        raise RuntimeError(
+                            f"ffmpeg trim failed for {last_path}: {result.stderr}"
+                        )
+                    all_clips.append(trimmed_path)
+                else:
+                    all_clips.append(last_path)
 
         return all_clips
 
