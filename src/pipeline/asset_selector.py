@@ -37,6 +37,7 @@ class SegmentAssets:
     alternatives: list[list[AssetRecord]] = field(default_factory=list)
     per_alternative_content_scores: list[list[float]] = field(default_factory=list)
     per_alternative_style_scores: list[list[float]] = field(default_factory=list)
+    clip_duration_overrides: list[float | None] = field(default_factory=list)
 
 
 @dataclass

@@ -69,6 +69,20 @@ class TestSegmentAssets:
         assert sa.avg_content_score == 0.8
         assert sa.avg_style_score == 0.7
 
+    def test_clip_duration_overrides_defaults_empty(self):
+        """clip_duration_overrides defaults to empty list."""
+        segment = _make_segment()
+        asset = _make_asset_record()
+        sa = SegmentAssets(
+            segment=segment,
+            assets=[asset],
+            total_duration=3.0,
+            needs_trimming=False,
+            avg_content_score=0.8,
+            avg_style_score=0.7,
+        )
+        assert sa.clip_duration_overrides == []
+
 
 class TestSelectionResult:
     def test_fields_populated(self):
