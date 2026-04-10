@@ -83,6 +83,40 @@ class TestSegmentAssets:
         )
         assert sa.clip_duration_overrides == []
 
+    def test_clip_trim_specs_defaults_empty(self):
+        """clip_trim_specs defaults to empty list."""
+        from src.pipeline.asset_selector import TrimSpec
+        segment = _make_segment()
+        asset = _make_asset_record()
+        sa = SegmentAssets(
+            segment=segment,
+            assets=[asset],
+            total_duration=3.0,
+            needs_trimming=False,
+            avg_content_score=0.8,
+            avg_style_score=0.7,
+        )
+        assert sa.clip_trim_specs == []
+
+    def test_clip_trim_specs_stores_trim_specs(self):
+        from src.pipeline.asset_selector import TrimSpec
+        segment = _make_segment()
+        asset = _make_asset_record()
+        spec = TrimSpec(start_sec=0.5, duration_sec=1.0, anchor_keyframe_ts=1.0)
+        sa = SegmentAssets(
+            segment=segment,
+            assets=[asset],
+            total_duration=1.0,
+            needs_trimming=False,
+            avg_content_score=0.8,
+            avg_style_score=0.7,
+            clip_trim_specs=[spec],
+        )
+        assert sa.clip_trim_specs == [spec]
+        assert sa.clip_trim_specs[0].start_sec == 0.5
+        assert sa.clip_trim_specs[0].duration_sec == 1.0
+        assert sa.clip_trim_specs[0].anchor_keyframe_ts == 1.0
+
 
 class TestSelectionResult:
     def test_fields_populated(self):

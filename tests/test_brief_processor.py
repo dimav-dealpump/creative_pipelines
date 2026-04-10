@@ -767,3 +767,35 @@ class TestPromptSelectionEdgeCases:
         call_args = provider.call.call_args
         system_prompt = call_args[0][0]
         assert "No stylistic constraints" in system_prompt
+
+
+class TestCreativeBriefTargetCutDuration:
+    def test_default_is_none(self):
+        from src.pipeline.brief_processor import CreativeBrief
+        brief = CreativeBrief(hook_text="h", body_text="b", cta_text="c")
+        assert brief.target_cut_duration is None
+
+    def test_accepts_valid_range(self):
+        from src.pipeline.brief_processor import CreativeBrief
+        for val in (0.3, 1.0, 2.5, 5.0):
+            brief = CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                target_cut_duration=val,
+            )
+            assert brief.target_cut_duration == val
+
+    def test_rejects_below_range(self):
+        from src.pipeline.brief_processor import CreativeBrief
+        with pytest.raises(ValueError, match="target_cut_duration"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                target_cut_duration=0.1,
+            )
+
+    def test_rejects_above_range(self):
+        from src.pipeline.brief_processor import CreativeBrief
+        with pytest.raises(ValueError, match="target_cut_duration"):
+            CreativeBrief(
+                hook_text="h", body_text="b", cta_text="c",
+                target_cut_duration=5.5,
+            )

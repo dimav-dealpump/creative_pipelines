@@ -24,6 +24,18 @@ MIN_TAG_CANDIDATES = 10
 
 
 @dataclass
+class TrimSpec:
+    """Instruction for how to trim a picked asset clip.
+
+    Used by the cut-rhythm fill strategy to express keyframe-anchored trims
+    without re-using the legacy single-last-clip trimming path.
+    """
+    start_sec: float
+    duration_sec: float
+    anchor_keyframe_ts: float | None  # timestamp of the matched keyframe, for debug/logging
+
+
+@dataclass
 class SegmentAssets:
     """Selected assets for one script segment."""
     segment: ScriptSegment
@@ -39,6 +51,7 @@ class SegmentAssets:
     per_alternative_style_scores: list[list[float]] = field(default_factory=list)
     clip_duration_overrides: list[float | None] = field(default_factory=list)
     initial_clip_durations: list[float] = field(default_factory=list)
+    clip_trim_specs: list[TrimSpec] = field(default_factory=list)
 
 
 @dataclass
