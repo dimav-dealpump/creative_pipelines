@@ -19,6 +19,7 @@ from src.assets.database import (
 )
 from src.assets.embeddings import EmbeddingService
 from src.pipeline.brief_processor import ScriptSegment, StyleConfig
+from src.pipeline.shot_planner import Shot, ShotPlan
 
 logger = logging.getLogger(__name__)
 
@@ -278,6 +279,163 @@ class AssetSelector:
 
         return self._fill_duration(segment, scored, query_embeddings, style_anchor, keyframes_map=keyframes_map)
 
+    def _select_all_shot_plan(
+        self,
+        segments: list[ScriptSegment],
+        shot_plan: ShotPlan,
+        database: AssetDatabase,
+        embedding_service: EmbeddingService,
+        style_config: StyleConfig,
+    ) -> SelectionResult:
+        """Dispatch per-shot retrieval for all segments using a ShotPlan.
+
+        For segments that have no shots in the plan, falls back to
+        _select_for_segment with no style anchor.
+        """
+        selected_asset_ids: set[UUID] = set()
+        segment_assets_list: list[SegmentAssets] = []
+
+        for seg_index, seg in enumerate(segments):
+            shots = shot_plan.shots_for_segment(seg_index)
+            if shots:
+                sa = self._select_for_shot_plan(
+                    segment=seg, shots=shots,
+                    database=database, embedding_service=embedding_service,
+                    style_anchor=None,
+                    style_consistency=style_config.consistency,
+                    selected_asset_ids=selected_asset_ids,
+                    tags=style_config.tags,
+                )
+            else:
+                sa = self._select_for_segment(
+                    segment=seg, database=database, embedding_service=embedding_service,
+                    style_anchor=None, style_consistency=style_config.consistency,
+                    selected_asset_ids=selected_asset_ids,
+                    candidates_per_query=self.candidates_per_query,
+                    tags=style_config.tags,
+                )
+            segment_assets_list.append(sa)
+            for a in sa.assets:
+                if a.id:
+                    selected_asset_ids.add(a.id)
+
+        all_assets = [a for sa in segment_assets_list for a in sa.assets]
+        return SelectionResult(
+            segment_assets=segment_assets_list,
+            style_anchor_asset_id=None,
+            style_coherence_score=self._compute_coherence(all_assets),
+            anchor_mode="none",
+        )
+
+    def _select_for_shot_plan(
+        self,
+        segment: ScriptSegment,
+        shots: list,  # list[Shot]
+        database: AssetDatabase,
+        embedding_service: EmbeddingService,
+        style_anchor: np.ndarray | None,
+        style_consistency: float,
+        selected_asset_ids: set[UUID],
+        tags: list[str] | None = None,
+    ) -> SegmentAssets:
+        """Per-shot retrieval: one clip per shot, trimmed to shot duration."""
+        picked: list[AssetRecord] = []
+        trim_specs: list[TrimSpec] = []
+        used: set[UUID] = set(selected_asset_ids)
+        per_content: list[float] = []
+        per_style: list[float] = []
+
+        for shot in shots:
+            asset, content_score, style_score, anchor_ts = self._select_for_shot(
+                shot=shot, database=database, embedding_service=embedding_service,
+                style_anchor=style_anchor, style_consistency=style_consistency,
+                already_used=used, tags=tags,
+            )
+            if asset is None:
+                continue
+            used.add(asset.id)
+            picked.append(asset)
+            per_content.append(content_score)
+            per_style.append(style_score)
+            clip_dur = asset.duration_seconds or 0.0
+            anchor = anchor_ts if anchor_ts is not None else clip_dur / 2.0
+            raw_start = anchor - shot.duration / 2.0
+            start = max(0.0, min(max(0.0, clip_dur - shot.duration), raw_start))
+            trim_specs.append(TrimSpec(
+                start_sec=start, duration_sec=shot.duration, anchor_keyframe_ts=anchor_ts,
+            ))
+
+        if not picked:
+            raise ValueError(
+                f"ShotPlan path picked 0 clips for segment '{segment.segment_text[:40]}'"
+            )
+
+        return SegmentAssets(
+            segment=segment,
+            assets=picked,
+            total_duration=sum(t.duration_sec for t in trim_specs),
+            needs_trimming=False,
+            avg_content_score=sum(per_content) / len(per_content) if per_content else 0.0,
+            avg_style_score=sum(per_style) / len(per_style) if per_style else 0.0,
+            per_asset_content_scores=per_content,
+            per_asset_style_scores=per_style,
+            alternatives=[],
+            per_alternative_content_scores=[],
+            per_alternative_style_scores=[],
+            clip_trim_specs=trim_specs,
+        )
+
+    def _select_for_shot(
+        self,
+        shot: Shot,
+        database: AssetDatabase,
+        embedding_service: EmbeddingService,
+        style_anchor: np.ndarray | None,
+        style_consistency: float,
+        already_used: set[UUID],
+        tags: list[str] | None = None,
+    ) -> tuple[AssetRecord | None, float, float, float | None]:
+        """Retrieve top-K for one shot, score, return best unused asset.
+
+        No vision-judge yet — that comes in Task 7. Style score is 0.0 for
+        this task; shot-level style scoring is deferred.
+
+        Returns (best_asset, content_score, style_score, anchor_ts) or
+        (None, 0.0, 0.0, None) if nothing suitable is found.
+        """
+        query_embeddings = [embedding_service.embed_text(q) for q in shot.visual_queries]
+        candidates = self._fetch_candidates(
+            query_embeddings=query_embeddings, database=database,
+            limit=self.top_k_per_query, tags=tags,
+            segment_target_duration=shot.duration,
+        )
+        valid = [a for a in candidates.values() if a.content_embedding is not None]
+        if not valid:
+            return None, 0.0, 0.0, None
+
+        candidate_ids = [a.id for a in valid if a.id is not None]
+        keyframes_map = database.get_keyframes_for_assets(candidate_ids)
+
+        scored = []
+        for a in valid:
+            if a.id in already_used:
+                continue
+            score, anchor_ts = self._score_candidate(
+                asset=a, query_embeddings=query_embeddings, style_anchor=style_anchor,
+                style_consistency=style_consistency,
+                segment_target_duration=shot.duration,
+                selected_asset_ids=already_used,
+                keyframes=keyframes_map.get(a.id, []),
+            )
+            scored.append(((score, anchor_ts), a))
+
+        if not scored:
+            return None, 0.0, 0.0, None
+
+        scored.sort(key=lambda x: x[0][0], reverse=True)
+        (best_score, anchor_ts), best = scored[0]
+        return best, best_score, 0.0, anchor_ts
+
     def _fill_duration(
         self,
         segment: ScriptSegment,
@@ -483,11 +641,17 @@ class AssetSelector:
         embedding_service: EmbeddingService,
         candidates_per_query: int | None = None,
         target_cut_duration: float | None = None,
+        shot_plan: ShotPlan | None = None,
     ) -> SelectionResult:
         """Select assets for all segments based on style config and anchor mode.
 
         ``target_cut_duration`` overrides the instance default for this single
         call. Passing None (the default) uses the instance value.
+
+        When ``shot_plan`` is provided and ``anchor_mode`` is ``"none"``, the
+        per-shot retrieval path is used: one clip per shot, trimmed to the shot
+        duration. Legacy anchor modes (first_clip, reference_clip, average) are
+        unaffected.
         """
         if not segments:
             raise ValueError("segments list must not be empty")
@@ -504,7 +668,13 @@ class AssetSelector:
             self.target_cut_duration = target_cut_duration
 
         try:
-            if style_config.anchor_mode == "reference_clip":
+            if style_config.anchor_mode == "none" and shot_plan is not None:
+                return self._select_all_shot_plan(
+                    segments=segments, shot_plan=shot_plan,
+                    database=database, embedding_service=embedding_service,
+                    style_config=style_config,
+                )
+            elif style_config.anchor_mode == "reference_clip":
                 return self._select_reference_clip(segments, style_config, database, embedding_service, k)
             elif style_config.anchor_mode == "first_clip":
                 return self._select_first_clip(segments, style_config, database, embedding_service, k)
