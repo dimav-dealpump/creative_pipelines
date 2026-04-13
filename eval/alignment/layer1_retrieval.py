@@ -54,7 +54,7 @@ def compute_retrieval_metrics(
 def make_live_retrieval_fn(
     database,
     embedding_service,
-    limit: int = 12,
+    limit: int = 24,
     tags: list[str] | None = None,
 ) -> RetrievalFn:
     """Build a RetrievalFn that hits the real database via SigLIP text search.

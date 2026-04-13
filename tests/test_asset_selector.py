@@ -174,6 +174,7 @@ class TestAssetSelectorInit:
         assert selector.content_style_budget == 0.9
 
 
+
 class TestScoreCandidate:
     def _make_selector(self, **kwargs):
         return AssetSelector(**kwargs)
@@ -1369,3 +1370,8 @@ class TestCutDurationInvariants:
             f"FP drift: sum={total!r}, target={target_dur!r}, "
             f"cuts={len(sa.clip_trim_specs)}, actual_cut={sa.clip_trim_specs[0].duration_sec!r}"
         )
+
+
+def test_top_k_per_query_widens_candidate_pool():
+    selector = AssetSelector(top_k_per_query=24)
+    assert selector.top_k_per_query == 24

@@ -125,7 +125,7 @@ class PipelineRunner:
         self.database = AssetDatabase(settings.database_url)
         self.embedding_service = EmbeddingService()
         self.brief_processor = BriefProcessor()
-        self.asset_selector = AssetSelector()
+        self.asset_selector = AssetSelector(top_k_per_query=settings.retrieval_top_k)
         self.stage1 = Stage1Pipeline()
         self.ingestor = AssetIngestor(
             db=self.database,

@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     google_drive_folder_id: str = ""
     google_drive_temp_dir: str = "/tmp/creative-pipeline"
     google_drive_max_file_size_gb: float = 10.0
+    retrieval_top_k: int = 24
 
 
 settings = Settings()

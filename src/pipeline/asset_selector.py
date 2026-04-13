@@ -79,6 +79,7 @@ class AssetSelector:
         variety_weight: float = 0.1,
         max_asset_duration: float = 5.0,
         target_cut_duration: float | None = None,
+        top_k_per_query: int = 24,
     ) -> None:
         total = content_style_budget + duration_weight + variety_weight
         if abs(total - 1.0) > 0.01:
@@ -93,6 +94,7 @@ class AssetSelector:
             )
         self.target_cut_duration = target_cut_duration
         self.candidates_per_query = candidates_per_query
+        self.top_k_per_query = top_k_per_query
         self.content_style_budget = content_style_budget
         self.duration_weight = duration_weight
         self.variety_weight = variety_weight
@@ -240,7 +242,7 @@ class AssetSelector:
         candidates = self._fetch_candidates(
             query_embeddings=query_embeddings,
             database=database,
-            limit=candidates_per_query * 3,
+            limit=max(self.top_k_per_query, candidates_per_query * 3),
             tags=tags,
             segment_target_duration=segment.target_duration,
         )

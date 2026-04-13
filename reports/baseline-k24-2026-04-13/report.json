@@ -1,0 +1,28 @@
+{
+  "timestamp": "2026-04-13T12:20:05",
+  "variant": "baseline",
+  "retrieval_metrics": {
+    "recall_at_1": 0.4166666666666667,
+    "recall_at_5": 0.5,
+    "recall_at_12": 0.5833333333333334,
+    "per_line_hits": {
+      "0": 0,
+      "1": 0,
+      "2": 1,
+      "3": 1,
+      "4": 5,
+      "5": 1,
+      "6": 0,
+      "7": 1,
+      "8": 0,
+      "9": 1,
+      "10": 0,
+      "11": 6
+    },
+    "n_lines": 12
+  },
+  "reference_comparison": {
+    "side_by_side": "/Users/Dmytro/PycharmProjects/creative_pipeline/.worktrees/alignment-eval-harness/reports/baseline-k24-2026-04-13/reference_comparison/baseline_vs_reference.mp4",
+    "markdown": "/Users/Dmytro/PycharmProjects/creative_pipeline/.worktrees/alignment-eval-harness/reports/baseline-k24-2026-04-13/reference_comparison/baseline_vs_reference.md"
+  }
+}
