@@ -440,14 +440,29 @@ class AssetSelector:
 
         # Vision-judge reranker: optional, feature-flagged off by default.
         if self._vision_judge is not None and len(scored) >= 2:
+            from src.pipeline.keyframe_cache import extract_keyframe
             from src.pipeline.vision_judge import JudgeCandidate
             top_k = scored[: self.vision_judge_top_k]
             candidates_for_judge = []
-            for (_score_tuple, asset) in top_k:
-                # KeyframeRecord has no frame_path; pass empty keyframe_paths.
-                candidates_for_judge.append(
-                    JudgeCandidate(asset_id=str(asset.id), keyframe_paths=[])
-                )
+            for (score_tuple, asset) in top_k:
+                _score, anchor_ts = score_tuple
+                # Pick the keyframe closest to the anchor (the one that won
+                # the content match). Fall back to the first keyframe, then
+                # to the clip midpoint.
+                kfs = keyframes_map.get(asset.id, [])
+                if kfs and anchor_ts is not None:
+                    ts = min(kfs, key=lambda k: abs(k.timestamp_sec - anchor_ts)).timestamp_sec
+                elif kfs:
+                    ts = kfs[0].timestamp_sec
+                else:
+                    ts = (asset.duration_seconds or 0.0) / 2.0
+                kf_path = extract_keyframe(
+                    asset_id=asset.id, video_path=Path(asset.file_path), timestamp_sec=ts,
+                ) if asset.file_path else None
+                candidates_for_judge.append(JudgeCandidate(
+                    asset_id=str(asset.id),
+                    keyframe_paths=[kf_path] if kf_path else [],
+                ))
             try:
                 verdicts = self._vision_judge.rank(
                     narration_excerpt=shot.narration_excerpt,
