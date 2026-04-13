@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     retrieval_top_k: int = 24
     enable_shot_planner: bool = False
     shot_planner_target_seconds: float = 1.5
+    enable_vision_judge: bool = False
+    vision_judge_top_k: int = 12
 
 
 settings = Settings()

@@ -81,6 +81,8 @@ class AssetSelector:
         max_asset_duration: float = 5.0,
         target_cut_duration: float | None = None,
         top_k_per_query: int = 24,
+        vision_judge=None,
+        vision_judge_top_k: int = 12,
     ) -> None:
         total = content_style_budget + duration_weight + variety_weight
         if abs(total - 1.0) > 0.01:
@@ -98,6 +100,8 @@ class AssetSelector:
         self.top_k_per_query = top_k_per_query
         self.content_style_budget = content_style_budget
         self.duration_weight = duration_weight
+        self._vision_judge = vision_judge
+        self.vision_judge_top_k = vision_judge_top_k
         self.variety_weight = variety_weight
         self.max_asset_duration = max_asset_duration
 
@@ -433,6 +437,36 @@ class AssetSelector:
             return None, 0.0, 0.0, None
 
         scored.sort(key=lambda x: x[0][0], reverse=True)
+
+        # Vision-judge reranker: optional, feature-flagged off by default.
+        if self._vision_judge is not None and len(scored) >= 2:
+            from src.pipeline.vision_judge import JudgeCandidate
+            top_k = scored[: self.vision_judge_top_k]
+            candidates_for_judge = []
+            for (_score_tuple, asset) in top_k:
+                # KeyframeRecord has no frame_path; pass empty keyframe_paths.
+                candidates_for_judge.append(
+                    JudgeCandidate(asset_id=str(asset.id), keyframe_paths=[])
+                )
+            try:
+                verdicts = self._vision_judge.rank(
+                    narration_excerpt=shot.narration_excerpt,
+                    visual_queries=shot.visual_queries,
+                    candidates=candidates_for_judge,
+                )
+            except Exception:
+                logger.exception("VisionJudge.rank failed; falling back to scorer top-1")
+                verdicts = []
+            for verdict in verdicts:
+                winner = next(
+                    ((sc, a) for (sc, a) in top_k if str(a.id) == verdict.asset_id),
+                    None,
+                )
+                if winner is not None:
+                    (score_tuple, winner_asset) = winner
+                    _content_score, anchor_ts = score_tuple
+                    return winner_asset, verdict.score / 100.0, 0.0, anchor_ts
+
         (best_score, anchor_ts), best = scored[0]
         return best, best_score, 0.0, anchor_ts
 

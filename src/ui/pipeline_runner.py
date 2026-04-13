@@ -126,7 +126,18 @@ class PipelineRunner:
         self.database = AssetDatabase(settings.database_url)
         self.embedding_service = EmbeddingService()
         self.brief_processor = BriefProcessor()
-        self.asset_selector = AssetSelector(top_k_per_query=settings.retrieval_top_k)
+        if settings.enable_vision_judge:
+            from google import genai
+            from src.pipeline.vision_judge import VisionJudge
+            genai_client = genai.Client(api_key=settings.gemini_api_key)
+            vision_judge = VisionJudge(genai_client=genai_client)
+        else:
+            vision_judge = None
+        self.asset_selector = AssetSelector(
+            top_k_per_query=settings.retrieval_top_k,
+            vision_judge=vision_judge,
+            vision_judge_top_k=settings.vision_judge_top_k,
+        )
         self.stage1 = Stage1Pipeline()
         self.ingestor = AssetIngestor(
             db=self.database,
