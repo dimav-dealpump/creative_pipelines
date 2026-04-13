@@ -648,10 +648,10 @@ class AssetSelector:
         ``target_cut_duration`` overrides the instance default for this single
         call. Passing None (the default) uses the instance value.
 
-        When ``shot_plan`` is provided and ``anchor_mode`` is ``"none"``, the
-        per-shot retrieval path is used: one clip per shot, trimmed to the shot
-        duration. Legacy anchor modes (first_clip, reference_clip, average) are
-        unaffected.
+        When ``shot_plan`` is provided, the per-shot retrieval path is used
+        regardless of ``anchor_mode``: one clip per shot, trimmed to the shot
+        duration. Style anchoring is deferred to a future task; the shot-plan
+        path currently ignores ``anchor_mode``'s style implications.
         """
         if not segments:
             raise ValueError("segments list must not be empty")
@@ -668,20 +668,19 @@ class AssetSelector:
             self.target_cut_duration = target_cut_duration
 
         try:
-            if style_config.anchor_mode == "none" and shot_plan is not None:
+            if shot_plan is not None:
                 return self._select_all_shot_plan(
                     segments=segments, shot_plan=shot_plan,
                     database=database, embedding_service=embedding_service,
                     style_config=style_config,
                 )
-            elif style_config.anchor_mode == "reference_clip":
+            if style_config.anchor_mode == "reference_clip":
                 return self._select_reference_clip(segments, style_config, database, embedding_service, k)
-            elif style_config.anchor_mode == "first_clip":
+            if style_config.anchor_mode == "first_clip":
                 return self._select_first_clip(segments, style_config, database, embedding_service, k)
-            elif style_config.anchor_mode == "average":
+            if style_config.anchor_mode == "average":
                 return self._select_average(segments, style_config, database, embedding_service, k)
-            else:
-                raise ValueError(f"Unknown anchor_mode: {style_config.anchor_mode}")
+            raise ValueError(f"Unknown anchor_mode: {style_config.anchor_mode}")
         finally:
             self.target_cut_duration = original_cut_dur
 
