@@ -1,0 +1,42 @@
+{
+  "timestamp": "2026-04-13T14:51:08",
+  "variant": "aligned_v1",
+  "retrieval_metrics": {
+    "recall_at_1": 0.4166666666666667,
+    "recall_at_5": 0.6666666666666666,
+    "recall_at_12": 0.8333333333333334,
+    "per_line_hits": {
+      "0": 0,
+      "1": 0,
+      "2": 6,
+      "3": 10,
+      "4": 1,
+      "5": 1,
+      "6": 0,
+      "7": 1,
+      "8": 5,
+      "9": 1,
+      "10": 2,
+      "11": 1
+    },
+    "n_lines": 12
+  },
+  "reference_comparison": {
+    "side_by_side": "reports/aligned-v1-2026-04-13/reference_comparison/side_by_side.mp4",
+    "markdown": "reports/aligned-v1-2026-04-13/reference_comparison/aligned_v1_vs_reference.md"
+  },
+  "alignment_report": {
+    "overall": 73.5,
+    "semantic_avg": 73.3,
+    "action_avg": 70.4,
+    "beat_avg": 82.9,
+    "variant_name": "aligned_v1",
+    "output_path": "output/ad_20260413_171030.mp4",
+    "worst_moments": [
+      [1.5984, "Poor semantic and action alignment. The narration discusses 'laziest way to look chic every day' suggesting ease and style, but the video shows what appears to be a person holding a glass of wine or drink, outdoors."],
+      [9.376, "Poor semantic and action alignment. The narration 'plenty of clothes yet nothing put together' implies a frustrated feeling about having mismatched clothes. The video clip shows a woman with a colorful, eclectic outfit walking outdoors."],
+      [28.548, "Poor semantic alignment. The narration says 'open my outfit plan already styled' suggesting a digital interface or app showing outfit recommendations. However, the video clip shows a woman in a floral dress walking outdoors."]
+    ],
+    "notes": "ShotPlanner: 10 shots across 4 segments. VisionJudge: majority of calls fell back to scorer top-1 due to keyframe extraction issues. Layer 1 numbers confirmed from runner.py log at 2026-04-13 17:12:19."
+  }
+}

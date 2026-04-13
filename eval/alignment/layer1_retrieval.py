@@ -1,6 +1,7 @@
 """Layer 1 — retrieval recall metrics against a hand-labeled set."""
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 
 from eval.alignment.types import LabeledLine, RetrievalMetrics
@@ -16,6 +17,15 @@ def _first_hit_rank(ranked: list[str], acceptable: set[str]) -> int:
     return 0
 
 
+def _fn_accepts_line_index(fn: RetrievalFn) -> bool:
+    """Return True if fn accepts a 'line_index' keyword argument."""
+    try:
+        sig = inspect.signature(fn)
+        return "line_index" in sig.parameters
+    except (ValueError, TypeError):
+        return False
+
+
 def compute_retrieval_metrics(
     labeled: list[LabeledLine],
     retrieval_fn: RetrievalFn,
@@ -25,15 +35,24 @@ def compute_retrieval_metrics(
 
     Recall@K = fraction of labeled lines where at least one acceptable asset
     appears in the top-K results of retrieval_fn(line.narration).
+
+    If retrieval_fn accepts an optional ``line_index`` kwarg (detected via
+    inspect.signature), it is called as ``retrieval_fn(narration, line_index=k)``
+    so shot-plan-aware retrieval functions can look up per-line shots.
     """
     if not labeled:
         raise ValueError("labeled set is empty")
+
+    accepts_line_index = _fn_accepts_line_index(retrieval_fn)
 
     per_line_hits: dict[int, int] = {}
     hits_at: dict[int, int] = dict.fromkeys(k_list, 0)
 
     for line in labeled:
-        ranked = retrieval_fn(line.narration)
+        if accepts_line_index:
+            ranked = retrieval_fn(line.narration, line_index=line.line_index)
+        else:
+            ranked = retrieval_fn(line.narration)
         acceptable = set(line.acceptable_asset_ids)
         rank = _first_hit_rank(ranked, acceptable)
         per_line_hits[line.line_index] = rank
@@ -49,6 +68,50 @@ def compute_retrieval_metrics(
         per_line_hits=per_line_hits,
         n_lines=n,
     )
+
+
+def make_shot_plan_retrieval_fn(
+    database,
+    embedding_service,
+    shots_for_line: dict[int, list],  # line_index -> list[Shot]
+    limit: int = 24,
+    tags: list[str] | None = None,
+) -> RetrievalFn:
+    """Build a RetrievalFn that uses per-shot visual queries for retrieval.
+
+    For each labeled line, looks up the shots whose segment contains that line
+    and embeds each shot's visual_queries. Results from all queries are merged
+    round-robin so the most relevant clip from any shot query surfaces first.
+
+    Falls back to plain text embedding when no shots are found for the line.
+    """
+    filters = {"tags": tags} if tags else None
+
+    def _call(query: str, line_index: int = -1) -> list[str]:
+        shots = shots_for_line.get(line_index, [])
+        if not shots:
+            qe = embedding_service.embed_text(query)
+            rs = database.search_two_stage(qe, limit=limit, filters=filters)
+            return [str(r.id) for r in rs]
+
+        per_q: list[list[str]] = []
+        for shot in shots:
+            for q in shot.visual_queries:
+                qe = embedding_service.embed_text(q)
+                rs = database.search_two_stage(qe, limit=limit, filters=filters)
+                per_q.append([str(r.id) for r in rs])
+
+        # Round-robin merge: take position i from each query list in turn.
+        merged: list[str] = []
+        seen: set[str] = set()
+        for i in range(limit):
+            for lst in per_q:
+                if i < len(lst) and lst[i] not in seen:
+                    merged.append(lst[i])
+                    seen.add(lst[i])
+        return merged
+
+    return _call
 
 
 def make_live_retrieval_fn(

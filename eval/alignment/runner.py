@@ -87,19 +87,41 @@ def run_baseline(
     pipeline_runner,
     vision_client: VisionClient,
     skip_layer2: bool = False,
+    variant_label: str = "baseline",
+    retrieval_fn_factory=None,
 ) -> dict:
-    """Execute Phase 0 baseline: Layer 1 + generate ad + Layer 2 + Layer 4."""
+    """Execute Phase 0 baseline: Layer 1 + generate ad + Layer 2 + Layer 4.
+
+    ``variant_label`` tags the report header and layer4 side-by-side naming.
+    ``retrieval_fn_factory`` is an optional callable that takes (database,
+    embedding_service, pipeline_result, tags) and returns a RetrievalFn.
+    When None, the default live retrieval function is used.
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.utcnow().isoformat(timespec="seconds")
 
-    # Layer 1
     labeled = _load_labeled_set(labeled_set_path)
     brief_dict_for_tags = yaml.safe_load(Path(brief_path).read_text())
     retrieval_tags = brief_dict_for_tags.get("tags") or None
-    retrieval_fn = make_live_retrieval_fn(
-        database, embedding_service, limit=12, tags=retrieval_tags,
-    )
+
+    # Generate the ad first so shot_plan is available for Layer 1 (aligned_v1).
+    brief_dict = yaml.safe_load(Path(brief_path).read_text())
+    pipeline_result = pipeline_runner(brief_dict)
+    output_path = Path(pipeline_result["output_path"])
+
+    # Layer 1 — build retrieval fn (may use shot_plan from pipeline_result).
+    if retrieval_fn_factory is not None:
+        retrieval_fn = retrieval_fn_factory(
+            database=database,
+            embedding_service=embedding_service,
+            pipeline_result=pipeline_result,
+            tags=retrieval_tags,
+        )
+    else:
+        retrieval_fn = make_live_retrieval_fn(
+            database, embedding_service, limit=24, tags=retrieval_tags,
+        )
     retrieval_metrics = compute_retrieval_metrics(labeled, retrieval_fn)
     logger.info(
         "Layer 1: recall@1=%.2f recall@5=%.2f recall@12=%.2f",
@@ -107,11 +129,6 @@ def run_baseline(
         retrieval_metrics.recall_at_5,
         retrieval_metrics.recall_at_12,
     )
-
-    # Generate baseline ad
-    brief_dict = yaml.safe_load(Path(brief_path).read_text())
-    pipeline_result = pipeline_runner(brief_dict)
-    output_path = Path(pipeline_result["output_path"])
 
     # Timeline
     timeline: list[LineOnScreen] = []
@@ -134,7 +151,7 @@ def run_baseline(
             output_path=output_path,
             lines=timeline,
             vision_client=vision_client,
-            variant_name="baseline",
+            variant_name=variant_label,
             frame_dir=out_dir / "frames",
         )
         logger.info(
@@ -152,12 +169,12 @@ def run_baseline(
         generated=output_path,
         reference=reference_path,
         out_dir=out_dir / "reference_comparison",
-        variant_name="baseline",
+        variant_name=variant_label,
     )
 
     report_json: dict = {
         "timestamp": timestamp,
-        "variant": "baseline",
+        "variant": variant_label,
         "retrieval_metrics": asdict(retrieval_metrics),
         "reference_comparison": {
             "side_by_side": str(comparison["side_by_side"]),
@@ -172,7 +189,7 @@ def run_baseline(
     (out_dir / "report.json").write_text(json.dumps(report_json, indent=2))
 
     md_parts = [
-        f"# Baseline alignment report\n\nTimestamp: {timestamp}\n",
+        f"# {variant_label} alignment report\n\nTimestamp: {timestamp}\n",
         "## Layer 1 — retrieval recall\n",
         f"- recall@1: {retrieval_metrics.recall_at_1:.2f}",
         f"- recall@5: {retrieval_metrics.recall_at_5:.2f}",
