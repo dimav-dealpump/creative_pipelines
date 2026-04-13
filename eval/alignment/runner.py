@@ -33,7 +33,7 @@ def build_line_on_screen_timeline(
     narration: str,
     segment_start_sec: float,
     segment_end_sec: float,
-    clip_intervals: list[tuple[float, float, int]],
+    clip_intervals: list[tuple[float, float, str]],
     starting_line_index: int,
 ) -> list[LineOnScreen]:
     """Split narration into sentences and map each sentence's midpoint to a clip."""
@@ -54,7 +54,7 @@ def build_line_on_screen_timeline(
         midpoint = cursor + line_dur / 2
         cursor += line_dur
 
-        on_screen: int | None = None
+        on_screen: str | None = None
         for start, end, asset_id in clip_intervals:
             if start <= midpoint < end:
                 on_screen = asset_id

@@ -9,7 +9,7 @@ class LabeledLine:
     """A single narration line from the Amazon UGC brief with ground-truth clips."""
     line_index: int
     narration: str
-    acceptable_asset_ids: list[int]
+    acceptable_asset_ids: list[str]  # UUIDs (AssetRecord.id is uuid.UUID)
     notes: str = ""
 
 
@@ -28,7 +28,7 @@ class LineGrade:
     """Per-line grade from the Layer 2 vision grader."""
     line_index: int
     narration: str
-    on_screen_asset_id: int | None
+    on_screen_asset_id: str | None
     timestamp_sec: float
     semantic_score: int  # 0..100
     action_score: int    # 0..100

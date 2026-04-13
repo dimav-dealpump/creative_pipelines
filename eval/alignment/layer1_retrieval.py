@@ -5,10 +5,10 @@ from collections.abc import Callable
 
 from eval.alignment.types import LabeledLine, RetrievalMetrics
 
-RetrievalFn = Callable[[str], list[int]]
+RetrievalFn = Callable[[str], list[str]]
 
 
-def _first_hit_rank(ranked: list[int], acceptable: set[int]) -> int:
+def _first_hit_rank(ranked: list[str], acceptable: set[str]) -> int:
     """Return 1-indexed rank of the first acceptable asset, or 0 if none found."""
     for rank, asset_id in enumerate(ranked, start=1):
         if asset_id in acceptable:
@@ -56,11 +56,11 @@ def make_live_retrieval_fn(database, embedding_service, limit: int = 12) -> Retr
 
     Uses existing `Database.search_by_text` (see src/assets/database.py).
     """
-    def _call(query: str) -> list[int]:
+    def _call(query: str) -> list[str]:
         results = database.search_by_text(
             text=query,
             embedding_service=embedding_service,
             limit=limit,
         )
-        return [int(r.id) for r in results]
+        return [str(r.id) for r in results]
     return _call

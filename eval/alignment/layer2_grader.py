@@ -18,7 +18,7 @@ class LineOnScreen:
     line_index: int
     narration: str
     timestamp_sec: float
-    on_screen_asset_id: int | None
+    on_screen_asset_id: str | None
 
 
 GRADER_SYSTEM_PROMPT = """You are an impartial grader judging alignment between a

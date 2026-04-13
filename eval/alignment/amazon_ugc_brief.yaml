@@ -1,0 +1,12 @@
+# Creative brief used for Phase 0 alignment baseline.
+# Verbatim from docs/superpowers/plans/2026-04-10-cut-rhythm-control.md —
+# the same text used to generate output/cut_rhythm_1s.mp4 and
+# output/test_amazon_ugc_v2.mp4 that we are comparing against the reference.
+brief_text: "The laziest way to look chic every day — copy-paste style with outfit templates. I used to love shopping, but my wardrobe still felt random. I had plenty of clothes, yet nothing looked fully put together. That changed when I tried personalized outfits on Findies. After a quick style quiz, I started getting complete outfits built around my body type, style, lifestyle, and budget — with direct shopping links. Now I don't scroll endlessly or guess what goes together. I just open my outfit plan and everything is already styled — clothes, shoes, and accessories. Take the quick two-minute quiz and get personalized outfit ideas ready for you."
+platform: "meta"
+duration_target: 30
+style_consistency: 0.4
+voice_id: "default"
+tts_model: "eleven_v3"
+tags:
+  - "test_amazon_ugc"

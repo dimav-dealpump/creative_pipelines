@@ -1,0 +1,96 @@
+# Hand-labeled ground truth for Layer 1 retrieval recall.
+# Generated 2026-04-13 by visually inspecting frame grids of the 53 assets
+# tagged 'test_amazon_ugc' in the production DB. Labels are best-effort,
+# 2+ acceptable UUIDs per line picked from what actually exists in the library.
+labeled_lines:
+- line_index: 0
+  narration: laziest way to look chic every day
+  acceptable_asset_ids:
+  - 0099d957-62cf-4dc1-9218-51d1a9a79e78
+  - 0327da81-6c41-4638-abd8-1b869c587693
+  - 0ff7b761-ddc8-40ea-829e-6c35aac96b4b
+  - a7b89861-832e-42e4-9520-955b57a879de
+  notes: hand-labeled from grid inspection, 2026-04-13
+- line_index: 1
+  narration: copy-paste style with outfit templates
+  acceptable_asset_ids:
+  - 5d328630-0422-4381-9745-9516a2ed054b
+  - c29423cc-968a-4b23-a14c-174466093ba2
+  - e0d210c6-b980-4ede-8f49-ed5af50ccaf9
+  notes: hand-labeled from grid inspection, 2026-04-13
+- line_index: 2
+  narration: i used to love shopping but my wardrobe felt random
+  acceptable_asset_ids:
+  - 278dfbec-bcfa-4212-a13c-39a767531f38
+  - 95d395f2-6c32-4d3d-9715-d3ae7ca1c034
+  - cc7049b6-b036-44ed-9633-06c1ba47f644
+  notes: hand-labeled from grid inspection, 2026-04-13
+- line_index: 3
+  narration: plenty of clothes yet nothing put together
+  acceptable_asset_ids:
+  - b1022970-1be0-46b0-b9c1-9998eed60393
+  - 95d395f2-6c32-4d3d-9715-d3ae7ca1c034
+  - cc7049b6-b036-44ed-9633-06c1ba47f644
+  - dd76ad8a-11b0-4b8f-9ea6-63889e98b400
+  notes: hand-labeled from grid inspection, 2026-04-13
+- line_index: 4
+  narration: personalized outfits on findies app
+  acceptable_asset_ids:
+  - 18f92422-8408-42c0-bb36-cf41e026158e
+  - 83659c0d-06c2-44c5-b133-4f494241b467
+  - b8c66010-ff56-44c0-b006-f029532e8e6f
+  notes: hand-labeled from grid inspection, 2026-04-13
+- line_index: 5
+  narration: quick style quiz on phone
+  acceptable_asset_ids:
+  - 18f92422-8408-42c0-bb36-cf41e026158e
+  - 83659c0d-06c2-44c5-b133-4f494241b467
+  - b8c66010-ff56-44c0-b006-f029532e8e6f
+  - 3c561703-a7bb-4a36-b64b-56ecd8c2615f
+  notes: hand-labeled from grid inspection, 2026-04-13
+- line_index: 6
+  narration: complete outfit built around body type
+  acceptable_asset_ids:
+  - 0327da81-6c41-4638-abd8-1b869c587693
+  - 0369cb97-14b0-4172-bc15-3c445355f9e1
+  - 11e5b145-d5c7-467a-95a1-c60d2ad587fb
+  - 4fb3ac12-ed4d-4e01-b15d-97534cbc52e1
+  notes: hand-labeled from grid inspection, 2026-04-13
+- line_index: 7
+  narration: direct shopping links in the app
+  acceptable_asset_ids:
+  - 83659c0d-06c2-44c5-b133-4f494241b467
+  - b8c66010-ff56-44c0-b006-f029532e8e6f
+  - 3c561703-a7bb-4a36-b64b-56ecd8c2615f
+  notes: hand-labeled from grid inspection, 2026-04-13
+- line_index: 8
+  narration: don't scroll endlessly guessing what goes together
+  acceptable_asset_ids:
+  - 278dfbec-bcfa-4212-a13c-39a767531f38
+  - b1022970-1be0-46b0-b9c1-9998eed60393
+  - dd76ad8a-11b0-4b8f-9ea6-63889e98b400
+  notes: hand-labeled from grid inspection, 2026-04-13
+- line_index: 9
+  narration: open my outfit plan already styled
+  acceptable_asset_ids:
+  - 18f92422-8408-42c0-bb36-cf41e026158e
+  - 34c6dd41-cc7d-4c25-b212-43f5580d0c5a
+  - 83659c0d-06c2-44c5-b133-4f494241b467
+  - b8c66010-ff56-44c0-b006-f029532e8e6f
+  notes: hand-labeled from grid inspection, 2026-04-13
+- line_index: 10
+  narration: clothes shoes and accessories full outfit
+  acceptable_asset_ids:
+  - 0369cb97-14b0-4172-bc15-3c445355f9e1
+  - 06cff9e8-77f7-463c-8ec4-5891bb2abd44
+  - 11e5b145-d5c7-467a-95a1-c60d2ad587fb
+  - 12078000-c2f1-49e3-bc38-9d1f503b9a47
+  - c5ce3718-66bf-48fa-a001-d87eeeae22d0
+  notes: hand-labeled from grid inspection, 2026-04-13
+- line_index: 11
+  narration: take the quick two-minute quiz
+  acceptable_asset_ids:
+  - 18f92422-8408-42c0-bb36-cf41e026158e
+  - 83659c0d-06c2-44c5-b133-4f494241b467
+  - b8c66010-ff56-44c0-b006-f029532e8e6f
+  notes: hand-labeled from grid inspection, 2026-04-13
