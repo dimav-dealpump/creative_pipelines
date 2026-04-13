@@ -124,10 +124,12 @@ def cleanup_stale_intermediates(
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             created = datetime.fromisoformat(meta["created_at"])
             if created < cutoff:
-                shutil.rmtree(entry)
+                shutil.rmtree(entry, ignore_errors=True)
                 logger.info("Cleaned up stale intermediate: %s", entry.name)
                 deleted += 1
         except (json.JSONDecodeError, KeyError, ValueError):
             logger.warning("Skipping corrupt intermediate: %s", entry.name)
+        except OSError as exc:
+            logger.warning("Failed to clean intermediate %s: %s", entry.name, exc)
 
     return deleted
