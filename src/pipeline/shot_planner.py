@@ -1,7 +1,10 @@
 """Shot-level decomposition of voiceover segments for finer-grained retrieval."""
 from __future__ import annotations
 
+import json
+import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 @dataclass
@@ -33,3 +36,94 @@ class ShotPlan:
 
     def total_shots(self) -> int:
         return sum(len(v) for v in self.shots_by_segment.values())
+
+
+from src.pipeline.llm_provider import LLMProvider  # noqa: E402
+from src.voiceover.elevenlabs_tts import WordTimestamp  # noqa: E402
+
+logger = logging.getLogger(__name__)
+
+COVERAGE_TOLERANCE_SEC = 0.05
+
+
+class ShotPlanner:
+    """LLM-driven decomposition of a script segment into per-shot units."""
+
+    def __init__(self, llm_provider: LLMProvider, prompt_path: str = "prompts/shot_planner.md"):
+        self._llm = llm_provider
+        self._system_prompt = Path(prompt_path).read_text(encoding="utf-8")
+        self.total_cost_usd = 0.0
+
+    def plan_segment(
+        self,
+        segment_text: str,
+        word_timestamps: list[WordTimestamp],
+        target_cut_seconds: float,
+        segment_duration: float,
+    ) -> list[Shot]:
+        if segment_duration <= 0:
+            return []
+        if target_cut_seconds >= segment_duration:
+            return [Shot(
+                index=0, start_sec=0.0, end_sec=segment_duration,
+                narration_excerpt=segment_text,
+                visual_queries=[segment_text[:60]],
+            )]
+
+        words_payload = [
+            {"word": w.word, "start_sec": w.start_ms / 1000.0, "end_sec": w.end_ms / 1000.0}
+            for w in word_timestamps
+        ]
+        user_prompt = json.dumps({
+            "segment_text": segment_text,
+            "segment_duration": segment_duration,
+            "target_cut_seconds": target_cut_seconds,
+            "word_timestamps": words_payload,
+        })
+
+        data, cost = self._llm.call(self._system_prompt, user_prompt)
+        self.total_cost_usd += cost
+
+        raw_shots = data.get("shots") or []
+        if not raw_shots:
+            raise ValueError("ShotPlanner LLM returned empty shots")
+
+        shots: list[Shot] = []
+        for i, rs in enumerate(raw_shots):
+            shots.append(Shot(
+                index=i,
+                start_sec=float(rs["start_sec"]),
+                end_sec=float(rs["end_sec"]),
+                narration_excerpt=str(rs["narration_excerpt"]),
+                visual_queries=[str(q) for q in rs["visual_queries"]],
+            ))
+
+        # Validate coverage: shots must span [0, segment_duration] contiguously.
+        if abs(shots[0].start_sec) > COVERAGE_TOLERANCE_SEC:
+            raise ValueError(f"ShotPlan coverage: first shot starts at {shots[0].start_sec}")
+        if abs(shots[-1].end_sec - segment_duration) > COVERAGE_TOLERANCE_SEC:
+            raise ValueError(
+                f"ShotPlan coverage: last shot ends at {shots[-1].end_sec}, "
+                f"expected {segment_duration}"
+            )
+        for a, b in zip(shots, shots[1:]):
+            if abs(a.end_sec - b.start_sec) > COVERAGE_TOLERANCE_SEC:
+                raise ValueError(f"ShotPlan gap between shots {a.index} and {b.index}")
+
+        return shots
+
+    def plan_brief(
+        self,
+        segments_with_timing,  # list[tuple[ScriptSegment, list[WordTimestamp], float]]
+        target_cut_seconds: float,
+    ) -> ShotPlan:
+        """Plan all segments. Returns a ShotPlan keyed by segment index."""
+        plan = ShotPlan()
+        for i, (seg, words, dur) in enumerate(segments_with_timing):
+            plan.shots_by_segment[i] = self.plan_segment(
+                segment_text=seg.segment_text,
+                word_timestamps=words,
+                target_cut_seconds=target_cut_seconds,
+                segment_duration=dur,
+            )
+        return plan
