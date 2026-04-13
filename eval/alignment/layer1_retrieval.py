@@ -51,16 +51,22 @@ def compute_retrieval_metrics(
     )
 
 
-def make_live_retrieval_fn(database, embedding_service, limit: int = 12) -> RetrievalFn:
+def make_live_retrieval_fn(
+    database,
+    embedding_service,
+    limit: int = 12,
+    tags: list[str] | None = None,
+) -> RetrievalFn:
     """Build a RetrievalFn that hits the real database via SigLIP text search.
 
-    Uses existing `Database.search_by_text` (see src/assets/database.py).
+    If `tags` is given, restricts retrieval to the tagged pool — matching
+    how the production AssetSelector scopes searches for a tagged brief.
     """
     def _call(query: str) -> list[str]:
-        results = database.search_by_text(
-            text=query,
-            embedding_service=embedding_service,
-            limit=limit,
+        content_emb = embedding_service.embed_text(query)
+        filters = {"tags": tags} if tags else None
+        results = database.search_two_stage(
+            content_emb, limit=limit, filters=filters,
         )
         return [str(r.id) for r in results]
     return _call

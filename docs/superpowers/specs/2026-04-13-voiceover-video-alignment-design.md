@@ -365,6 +365,66 @@ Baseline 30s ad (5 body segments, 2 shots each):
 6. **Eval grader circularity.** Mitigated by different prompt/provider for Layer 2 than in-pipeline judge.
 7. **Scope creep in `brief_processor.py` refactor.** Mitigated by scoping the extraction: only script-writing moves out; brief parsing and intent tagging stay. Cut-rhythm code is off-limits.
 
+## Baseline measurement (2026-04-13)
+
+First live run of the Phase 0 harness against the Amazon UGC brief, full
+production pipeline unchanged, retrieval scoped to the `test_amazon_ugc`
+tag pool (53 clips) to mirror production behavior.
+
+**Layer 1 — retrieval recall** (against 12 hand-labeled narration lines):
+- recall@1: **0.42**
+- recall@5: **0.50**
+- recall@12: **0.58**
+
+**Layer 2 — vision grader** (Gemini 3 Flash Preview, rubric in
+`eval/alignment/layer2_grader.py`):
+- overall: **74.0**
+- semantic: 76.1
+- action: **63.9**
+- beat: 86.3
+
+Worst moments: grader flagged heavily blurred/abstract frames (text-overlay
+shots with no concrete subject) as alignment failures at the hook and an
+early body line.
+
+### Implications for Phase 1
+
+1. **Retrieval IS the ceiling.** recall@12 = 0.58 is well below the 0.8
+   floor the spec called out as "Phase 1 viable." Before expecting a
+   shot-planner and vision judge to close the alignment gap, we need to
+   understand why SigLIP 2 only surfaces an acceptable clip ~58% of the
+   time even with the tag-scoped pool. Likely causes: (a) short queries
+   are too sparse for SigLIP to disambiguate, (b) frame-level embeddings
+   miss motion/temporal signal so "scrolling" matches static-phone frames.
+   This means **query decomposition / rewriting is likely more valuable
+   than a reranker alone** — the reranker can only pick from top-K, and
+   top-12 is failing 42% of the time.
+2. **Action score (63.9) << beat score (86.3)** matches hypothesis B
+   (motion/action mismatch is the second-worst failure mode). Temporal
+   embeddings or richer shot descriptions would attack this directly.
+3. **Semantic score (76.1)** is higher than recall@12 would predict.
+   Grader likely lenient on "close-enough" matches; rubric tuning or an
+   adversarial grader is needed before Phase 1 numbers are trustworthy.
+4. **Aligned measurement caveat**: the in-pipeline judge and the Layer 2
+   grader will share the Gemini family until we add a second provider.
+   Known circularity; mitigate in Phase 1 with different prompts +
+   temperatures or a small OpenAI/human-labeled sanity set.
+
+### What actually ran
+
+- Gemini model: `gemini-3-flash-preview` (2.5-flash was persistently
+  503-ing; added exponential retry in `vision_client.py`).
+- Retrieval scoped via `tags=[test_amazon_ugc]` using
+  `database.search_two_stage` with `filters={"tags": [...]}`, matching
+  `asset_selector._fetch_candidates`.
+- Pipeline wrapper calls `PipelineRunner.process_brief →
+  generate_voiceover → map_words_to_segments → select_assets →
+  prepare_and_render` and reads
+  `clip_trim_specs`/`clip_duration_overrides`/`asset.duration_seconds`
+  in priority order for the `LineOnScreen` timeline.
+- Reports at `reports/baseline-2026-04-13/report.{json,md}` with
+  side-by-side vs reference under `reference_comparison/`.
+
 ## Open questions
 
 None blocking. The following are intentional spike defaults that may change after measurement:

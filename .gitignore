@@ -57,4 +57,5 @@ drive-creds/token.json
 .DS_Store
 
 # Alignment eval harness cache
-eval/alignment/cache/
+eval/alignment/cache/reports/**/*.mp4
+reports/**/frames/

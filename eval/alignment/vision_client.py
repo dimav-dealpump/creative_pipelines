@@ -1,14 +1,14 @@
-"""Anthropic vision client with disk-cached JSON responses.
+"""Gemini vision client with disk-cached JSON responses.
 
 Reuses the lenient JSON parser from src/pipeline/llm_provider.py so responses
 that wrap JSON in extra text are still parsed.
 """
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import logging
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,8 +17,7 @@ from src.pipeline.llm_provider import _parse_json_lenient
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "claude-sonnet-4-6"
-DEFAULT_MAX_TOKENS = 2048
+DEFAULT_MODEL = "gemini-3-flash-preview"
 
 
 @dataclass
@@ -29,24 +28,26 @@ class VisionCost:
 
 
 class VisionClient:
-    """Claude vision wrapper with disk cache for reproducible eval runs."""
+    """Gemini vision wrapper with disk cache for reproducible eval runs.
 
-    # Anthropic Sonnet 4.6 pricing as of 2026-04; update if billing changes.
-    INPUT_COST_PER_M = 3.0
-    OUTPUT_COST_PER_M = 15.0
+    Constructor takes an injected `genai_client` so tests can mock it.
+    In production, build with `google.genai.Client(api_key=...)`.
+    """
+
+    # Gemini 2.5 Flash pricing as of 2026-04; update if billing changes.
+    INPUT_COST_PER_M = 0.30
+    OUTPUT_COST_PER_M = 2.50
 
     def __init__(
         self,
-        anthropic_client,
+        genai_client,
         cache_dir: Path,
         model: str = DEFAULT_MODEL,
-        max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> None:
-        self._client = anthropic_client
+        self._client = genai_client
         self._cache_dir = Path(cache_dir)
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._model = model
-        self._max_tokens = max_tokens
         self._last_cost: VisionCost | None = None
 
     @property
@@ -69,31 +70,48 @@ class VisionClient:
             self._last_cost = VisionCost(0, 0, 0.0)
             return cached["parsed"]
 
-        content_blocks: list[dict] = [{"type": "text", "text": user_text}]
+        # Lazy import so tests using a mocked client don't require the SDK path.
+        from google.genai import types
+
+        contents: list = []
         for img_path in image_paths:
             img_bytes = Path(img_path).read_bytes()
-            content_blocks.append({
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": "image/jpeg",
-                    "data": base64.b64encode(img_bytes).decode("ascii"),
-                },
-            })
+            contents.append(
+                types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg")
+            )
+        contents.append(user_text)
 
-        message = self._client.messages.create(
-            model=self._model,
-            max_tokens=self._max_tokens,
-            system=system_prompt,
-            messages=[{"role": "user", "content": content_blocks}],
-        )
+        response = None
+        last_err: Exception | None = None
+        for attempt in range(5):
+            try:
+                response = self._client.models.generate_content(
+                    model=self._model,
+                    contents=contents,
+                    config={
+                        "system_instruction": system_prompt,
+                        "response_mime_type": "application/json",
+                    },
+                )
+                break
+            except Exception as e:
+                msg = str(e)
+                if "503" in msg or "UNAVAILABLE" in msg or "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                    delay = 2 ** attempt
+                    logger.warning("vision %s, retrying in %ds", msg[:80], delay)
+                    last_err = e
+                    time.sleep(delay)
+                    continue
+                raise
+        if response is None:
+            raise RuntimeError(f"vision request failed after retries: {last_err}")
 
-        raw_text = message.content[0].text
+        raw_text = response.text
         parsed = _parse_json_lenient(raw_text)
 
-        usage = getattr(message, "usage", None)
-        in_toks = getattr(usage, "input_tokens", 0) if usage else 0
-        out_toks = getattr(usage, "output_tokens", 0) if usage else 0
+        usage = getattr(response, "usage_metadata", None)
+        in_toks = (getattr(usage, "prompt_token_count", 0) or 0) if usage else 0
+        out_toks = (getattr(usage, "candidates_token_count", 0) or 0) if usage else 0
         usd = (
             in_toks / 1_000_000 * self.INPUT_COST_PER_M
             + out_toks / 1_000_000 * self.OUTPUT_COST_PER_M

@@ -1,4 +1,4 @@
-"""Tests for the vision client with disk cache."""
+"""Tests for the Gemini vision client with disk cache."""
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -22,63 +22,76 @@ def fake_image(tmp_path) -> Path:
     return p
 
 
-def _mock_anthropic_client(response_json: dict) -> MagicMock:
-    """Build a mock that mimics anthropic.Anthropic().messages.create return value."""
+def _mock_genai_client(response_json: dict) -> MagicMock:
+    """Mimic google.genai.Client.models.generate_content return value."""
     client = MagicMock()
-    message = MagicMock()
-    content_block = MagicMock()
-    content_block.text = json.dumps(response_json)
-    message.content = [content_block]
-    message.usage = MagicMock(input_tokens=100, output_tokens=50)
-    client.messages.create.return_value = message
+    response = MagicMock()
+    response.text = json.dumps(response_json)
+    response.usage_metadata = MagicMock(
+        prompt_token_count=100, candidates_token_count=50,
+    )
+    client.models.generate_content.return_value = response
     return client
 
 
 class TestVisionClient:
     def test_cache_hit_skips_network(self, tmp_cache, fake_image):
-        mock = _mock_anthropic_client({"score": 85})
+        mock = _mock_genai_client({"score": 85})
         client = VisionClient(
-            anthropic_client=mock,
+            genai_client=mock,
             cache_dir=tmp_cache,
-            model="claude-sonnet-4-6",
+            model="gemini-2.5-flash",
         )
 
         result1 = client.judge("sys", "user", [fake_image])
         assert result1 == {"score": 85}
-        assert mock.messages.create.call_count == 1
+        assert mock.models.generate_content.call_count == 1
 
         result2 = client.judge("sys", "user", [fake_image])
         assert result2 == {"score": 85}
-        assert mock.messages.create.call_count == 1
+        assert mock.models.generate_content.call_count == 1
 
     def test_cache_miss_on_different_prompt(self, tmp_cache, fake_image):
-        mock = _mock_anthropic_client({"score": 85})
+        mock = _mock_genai_client({"score": 85})
         client = VisionClient(
-            anthropic_client=mock,
+            genai_client=mock,
             cache_dir=tmp_cache,
-            model="claude-sonnet-4-6",
+            model="gemini-2.5-flash",
         )
         client.judge("sys-a", "user", [fake_image])
         client.judge("sys-b", "user", [fake_image])
-        assert mock.messages.create.call_count == 2
+        assert mock.models.generate_content.call_count == 2
 
     def test_parses_json_from_response(self, tmp_cache, fake_image):
-        mock = _mock_anthropic_client({"nested": {"value": 42}})
+        mock = _mock_genai_client({"nested": {"value": 42}})
         client = VisionClient(
-            anthropic_client=mock,
+            genai_client=mock,
             cache_dir=tmp_cache,
-            model="claude-sonnet-4-6",
+            model="gemini-2.5-flash",
         )
         result = client.judge("sys", "user", [fake_image])
         assert result == {"nested": {"value": 42}}
 
     def test_raises_on_invalid_json(self, tmp_cache, fake_image):
-        client_mock = _mock_anthropic_client({})
-        client_mock.messages.create.return_value.content[0].text = "not json at all"
+        mock = _mock_genai_client({})
+        mock.models.generate_content.return_value.text = "not json at all"
         client = VisionClient(
-            anthropic_client=client_mock,
+            genai_client=mock,
             cache_dir=tmp_cache,
-            model="claude-sonnet-4-6",
+            model="gemini-2.5-flash",
         )
         with pytest.raises(ValueError, match="No JSON object"):
             client.judge("sys", "user", [fake_image])
+
+    def test_cost_tracked(self, tmp_cache, fake_image):
+        mock = _mock_genai_client({"ok": True})
+        client = VisionClient(
+            genai_client=mock,
+            cache_dir=tmp_cache,
+            model="gemini-2.5-flash",
+        )
+        client.judge("sys", "user", [fake_image])
+        assert client.last_cost is not None
+        assert client.last_cost.input_tokens == 100
+        assert client.last_cost.output_tokens == 50
+        assert client.last_cost.usd > 0

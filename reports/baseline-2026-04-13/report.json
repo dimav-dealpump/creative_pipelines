@@ -1,0 +1,148 @@
+{
+  "timestamp": "2026-04-13T11:34:23",
+  "variant": "baseline",
+  "retrieval_metrics": {
+    "recall_at_1": 0.4166666666666667,
+    "recall_at_5": 0.5,
+    "recall_at_12": 0.5833333333333334,
+    "per_line_hits": {
+      "0": 0,
+      "1": 0,
+      "2": 1,
+      "3": 1,
+      "4": 5,
+      "5": 1,
+      "6": 0,
+      "7": 1,
+      "8": 0,
+      "9": 1,
+      "10": 0,
+      "11": 6
+    },
+    "n_lines": 12
+  },
+  "reference_comparison": {
+    "side_by_side": "reports/baseline-2026-04-13/reference_comparison/baseline_vs_reference.mp4",
+    "markdown": "reports/baseline-2026-04-13/reference_comparison/baseline_vs_reference.md"
+  },
+  "alignment_report": {
+    "per_line": [
+      {
+        "line_index": 0,
+        "narration": "[playfully] If you're lazy but still want to look chic every day...",
+        "on_screen_asset_id": "10a9d0b9-3445-4329-9b1c-4d3dfbfbe80e",
+        "timestamp_sec": 1.968215053763441,
+        "semantic_score": 40,
+        "action_score": 10,
+        "beat_score": 85,
+        "overall": 38,
+        "reasoning": "The visual is an out-of-focus, abstract frame that fails to show a person or outfit, relying entirely on text overlays to convey the message."
+      },
+      {
+        "line_index": 1,
+        "narration": "[chuckles] honestly, same.",
+        "on_screen_asset_id": "34c6dd41-cc7d-4c25-b212-43f5580d0c5a",
+        "timestamp_sec": 4.700215053763442,
+        "semantic_score": 95,
+        "action_score": 85,
+        "beat_score": 95,
+        "overall": 91,
+        "reasoning": "The subject's laughing expression and the text overlay perfectly mirror the narration's chuckle and verbal agreement."
+      },
+      {
+        "line_index": 2,
+        "narration": "[sighs] I used to have a closet full of clothes and zero outfits that actually worked.",
+        "on_screen_asset_id": "dd76ad8a-11b0-4b8f-9ea6-63889e98b400",
+        "timestamp_sec": 7.9806780821917815,
+        "semantic_score": 10,
+        "action_score": 10,
+        "beat_score": 25,
+        "overall": 14,
+        "reasoning": "The frame is an extremely blurry close-up of fabric/skin that fails to visually represent the closet or outfits mentioned in the narration."
+      },
+      {
+        "line_index": 3,
+        "narration": "It was just a mess of random pieces that didn't go together.",
+        "on_screen_asset_id": "c29423cc-968a-4b23-a14c-174466093ba2",
+        "timestamp_sec": 12.25317808219178,
+        "semantic_score": 85,
+        "action_score": 80,
+        "beat_score": 95,
+        "overall": 85,
+        "reasoning": "The visual perfectly matches the dialogue about assessing an outfit, with a well-timed overlay and caption supporting the narration."
+      },
+      {
+        "line_index": 4,
+        "narration": "Then I found Findies.",
+        "on_screen_asset_id": "55ee28a0-4dab-4f58-bacc-4ded50a143ff",
+        "timestamp_sec": 14.624540254237289,
+        "semantic_score": 85,
+        "action_score": 70,
+        "beat_score": 95,
+        "overall": 83,
+        "reasoning": "The visual perfectly matches the brand introduction beat with a clear display of the result (a personalized outfit) and synchronized text."
+      },
+      {
+        "line_index": 5,
+        "narration": "[excited] You take this two-minute style quiz, and it builds complete outfits specifically for your body type and budget.",
+        "on_screen_asset_id": "3c561703-a7bb-4a36-b64b-56ecd8c2615f",
+        "timestamp_sec": 18.786764830508474,
+        "semantic_score": 95,
+        "action_score": 85,
+        "beat_score": 100,
+        "overall": 93,
+        "reasoning": "The visual perfectly captures the narration's mention of complete outfits with a clear app UI and matching on-screen text overlay."
+      },
+      {
+        "line_index": 6,
+        "narration": "It's like a personal stylist in your pocket\u2014clothes, shoes, accessories\u2014all with direct links.",
+        "on_screen_asset_id": "66a09646-b70a-475b-adf0-095e26424c57",
+        "timestamp_sec": 25.088724576271186,
+        "semantic_score": 95,
+        "action_score": 70,
+        "beat_score": 95,
+        "overall": 86,
+        "reasoning": "The frame perfectly showcases the clothes, shoes, and accessories mentioned in the narration with well-timed captions, though the 'direct links' aspect is not visualized."
+      },
+      {
+        "line_index": 7,
+        "narration": "[smiling] Stop guessing and just copy-paste your style.",
+        "on_screen_asset_id": "06cff9e8-77f7-463c-8ec4-5891bb2abd44",
+        "timestamp_sec": 29.45716513761468,
+        "semantic_score": 85,
+        "action_score": 80,
+        "beat_score": 95,
+        "overall": 86,
+        "reasoning": "The visual of a stylishly dressed woman posing matches the theme of style, and the text overlay is perfectly synchronized with the narration."
+      },
+      {
+        "line_index": 8,
+        "narration": "Go take the quiz and get your first outfit plan today!",
+        "on_screen_asset_id": "b8c66010-ff56-44c0-b006-f029532e8e6f",
+        "timestamp_sec": 32.65416513761468,
+        "semantic_score": 95,
+        "action_score": 85,
+        "beat_score": 92,
+        "overall": 90,
+        "reasoning": "The frame perfectly illustrates the 'outfit plan' mentioned in the narration, featuring both a relevant app interface and an exact text overlay."
+      }
+    ],
+    "overall": 74.0,
+    "semantic_avg": 76.11111111111111,
+    "action_avg": 63.888888888888886,
+    "beat_avg": 86.33333333333333,
+    "worst_moments": [
+      [
+        7.9806780821917815,
+        "line 2: The frame is an extremely blurry close-up of fabric/skin that fails to visually represent the closet or outfits mentioned in the narration."
+      ],
+      [
+        1.968215053763441,
+        "line 0: The visual is an out-of-focus, abstract frame that fails to show a person or outfit, relying entirely on text overlays to convey the message."
+      ]
+    ],
+    "variant_name": "baseline",
+    "output_path": "output/ad_20260413_143505.mp4",
+    "metadata": {}
+  }
+}
