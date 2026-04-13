@@ -142,6 +142,19 @@ class TestDelegation:
         runner.select_assets(segments, style)
         mocks["selector"].select.assert_called_once_with(
             segments, style, runner.database, runner.embedding_service,
+            shot_plan=None,
+        )
+
+    def test_select_assets_forwards_shot_plan(self):
+        runner, mocks = _make_runner()
+        from src.pipeline.shot_planner import ShotPlan
+        segments = MagicMock()
+        style = MagicMock()
+        plan = ShotPlan()
+        runner.select_assets(segments, style, shot_plan=plan)
+        mocks["selector"].select.assert_called_once_with(
+            segments, style, runner.database, runner.embedding_service,
+            shot_plan=plan,
         )
 
     def test_list_assets_delegates(self):
@@ -907,3 +920,110 @@ class TestPipelineRunnerMusicPassthrough:
         assert rb.music_fade_out == 2.5
         assert rb.music_loop is False
         assert rb.music_duck is False
+
+
+# ------------------------------------------------------------------
+# plan_shots integration
+# ------------------------------------------------------------------
+
+class TestPlanShots:
+    """Integration test for PipelineRunner.plan_shots().
+
+    Monkeypatches GeminiProvider.call so no network call is made.
+    Covers the full wiring: map_words_to_segments → ShotPlanner → ShotPlan.
+    """
+
+    def _make_processed(self):
+        from src.pipeline.brief_processor import (
+            ProcessedBrief, PlatformSpecs, ScriptSegment, StyleConfig,
+        )
+        return ProcessedBrief(
+            full_script="Stop scrolling. Our app saves time.",
+            segments=[
+                ScriptSegment(
+                    segment_text="Stop scrolling",
+                    segment_type="hook",
+                    target_duration=3.0,
+                    visual_search_queries=["stop scrolling", "attention-grabbing"],
+                    visual_style_hint="fast cuts",
+                ),
+                ScriptSegment(
+                    segment_text="Our app saves time",
+                    segment_type="body",
+                    target_duration=4.0,
+                    visual_search_queries=["productivity app", "time saving"],
+                    visual_style_hint="clean professional",
+                ),
+            ],
+            platform_specs=PlatformSpecs.for_platform("meta"),
+            style_config=StyleConfig(
+                consistency=0.5, anchor_mode="first_clip", reference_path=None,
+            ),
+            processing_cost=0.0,
+        )
+
+    def _make_voiceover_result(self):
+        from src.voiceover.elevenlabs_tts import VoiceoverResult, WordTimestamp
+        # Word timestamps that cleanly map to the two segment texts:
+        # "Stop scrolling" → 0–2000 ms, "Our app saves time" → 2000–5500 ms
+        word_timestamps = [
+            WordTimestamp(word="Stop", start_ms=0, end_ms=500),
+            WordTimestamp(word="scrolling", start_ms=500, end_ms=2000),
+            WordTimestamp(word="Our", start_ms=2000, end_ms=2500),
+            WordTimestamp(word="app", start_ms=2500, end_ms=3000),
+            WordTimestamp(word="saves", start_ms=3000, end_ms=4000),
+            WordTimestamp(word="time", start_ms=4000, end_ms=5500),
+        ]
+        return VoiceoverResult(
+            audio_path=Path("output/voiceover.mp3"),
+            duration_seconds=5.5,
+            word_timestamps=word_timestamps,
+        )
+
+    def _fake_gemini_call(self, system_prompt: str, user_prompt: str):
+        """Return a canned shot plan for either segment."""
+        import json
+        payload = json.loads(user_prompt)
+        duration = payload["segment_duration"]
+        # One shot covering the full segment duration (target_cut >= duration triggers early return,
+        # but we return a valid dict anyway to exercise the LLM path for shorter segments)
+        return {
+            "shots": [
+                {
+                    "start_sec": 0.0,
+                    "end_sec": round(duration, 3),
+                    "narration_excerpt": payload["segment_text"],
+                    "visual_queries": ["visual query"],
+                }
+            ]
+        }, 0.0
+
+    def test_plan_shots_returns_shot_plan_wired_to_segments(self, monkeypatch):
+        """plan_shots wires map_words_to_segments → ShotPlanner → ShotPlan correctly."""
+        monkeypatch.setattr(
+            "src.pipeline.llm_provider.GeminiProvider.call",
+            self._fake_gemini_call,
+        )
+
+        runner, _ = _make_runner()
+        processed = self._make_processed()
+        vo_result = self._make_voiceover_result()
+
+        shot_plan = runner.plan_shots(processed, vo_result)
+
+        # Two segments → at least one shot per segment
+        assert shot_plan.total_shots() >= 2
+        assert len(shot_plan.shots_by_segment) == 2
+
+        # Segment 0 ("Stop scrolling"): duration ~2.0s, target_cut_seconds=1.5 → may be split
+        # Segment 1 ("Our app saves time"): duration ~3.5s, target_cut_seconds=1.5 → may be split
+        # At minimum, each segment must have shots covering its full duration
+        for seg_idx in range(2):
+            shots = shot_plan.shots_for_segment(seg_idx)
+            assert len(shots) >= 1, f"Segment {seg_idx} has no shots"
+            assert shots[0].start_sec == pytest.approx(0.0, abs=0.1)
+            # Last shot ends at segment duration (within tolerance)
+            seg_duration = (
+                (2000 - 0) / 1000.0 if seg_idx == 0 else (5500 - 2000) / 1000.0
+            )
+            assert shots[-1].end_sec == pytest.approx(seg_duration, abs=0.1)

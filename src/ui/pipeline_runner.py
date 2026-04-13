@@ -25,6 +25,7 @@ from src.captions.ass_generator import CAPTION_PRESETS, CaptionStyle
 from src.config import settings
 from src.ffmpeg.transitions import TransitionEffect, TransitionType, get_available_transitions
 from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult
+from src.pipeline.shot_planner import ShotPlan, ShotPlanner
 from src.pipeline.transition_utils import (
     build_transitions_list,
     calculate_transition_overlap,
@@ -148,14 +149,42 @@ class PipelineRunner:
         """Parse and validate a creative brief."""
         return self.brief_processor.process(brief)
 
+    def plan_shots(
+        self,
+        processed: ProcessedBrief,
+        voiceover_result: VoiceoverResult,
+    ) -> ShotPlan:
+        """Decompose each script segment into per-shot units aligned to word timestamps.
+
+        Runs between generate_voiceover and select_assets when
+        ``settings.enable_shot_planner`` is True (feature-flagged OFF by default).
+        """
+        from src.pipeline.llm_provider import GeminiProvider
+        seg_vos = map_words_to_segments(
+            voiceover_result.word_timestamps,
+            [s.segment_text for s in processed.segments],
+            voiceover_result.duration_seconds,
+        )
+        planner = ShotPlanner(
+            llm_provider=GeminiProvider(model=settings.llm_model or None),
+            prompt_path="prompts/shot_planner.md",
+        )
+        pairs = [
+            (seg, sv.word_timestamps, sv.duration_seconds)
+            for seg, sv in zip(processed.segments, seg_vos)
+        ]
+        return planner.plan_brief(pairs, target_cut_seconds=settings.shot_planner_target_seconds)
+
     def select_assets(
         self,
         segments: list[ScriptSegment],
         style_config: StyleConfig,
+        shot_plan: ShotPlan | None = None,
     ) -> SelectionResult:
         """Select matching assets for each script segment."""
         return self.asset_selector.select(
             segments, style_config, self.database, self.embedding_service,
+            shot_plan=shot_plan,
         )
 
     def replace_clip_in_selection(

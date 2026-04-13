@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     google_drive_temp_dir: str = "/tmp/creative-pipeline"
     google_drive_max_file_size_gb: float = 10.0
     retrieval_top_k: int = 24
+    enable_shot_planner: bool = False
+    shot_planner_target_seconds: float = 1.5
 
 
 settings = Settings()
