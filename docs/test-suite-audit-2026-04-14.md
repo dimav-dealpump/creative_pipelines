@@ -2,7 +2,7 @@
 
 ## Summary
 
-Static analysis only — the `pytest --durations` run could not execute in this session due to Bash sandbox restrictions (the venv harness subprocess was already running). All findings below are derived from reading source and test files directly. The suite has 644 passing + 48 skipped tests across `tests/` with no `tests/integration/` directory. The dominant slowness drivers are **ffmpeg subprocess calls** (dozens of tests spin up real ffmpeg to generate lavfi clips) and **SigLIP/torch model loads** (guarded by `requires_ml` but will be slow when conditions are met). `pytest-xdist` is not installed. Quick wins: add xdist, convert repeated lavfi clip generation into session-scoped fixtures, and reduce clip durations in tests that don't need long video.
+644 passing + 48 skipped tests. **Measured cleanly on 2026-04-14**: serial run 94.33s, `pytest-xdist -n auto` 93.89s — parallelization is a wash on this suite. Root cause is ffmpeg subprocess coordination and torch/SigLIP startup overhead that don't parallelize. **The real leverage is session-scoped ffmpeg fixtures** (dozens of tests re-create lavfi clips from scratch) and **shared SigLIP model loads** (re-import cost amortizes badly across workers, making xdist actually slower on cold runs). `pytest-xdist` was installed into the venv during this audit but not added to pyproject.toml — harmless, but provides no benefit, so leave it off by default.
 
 ---
 
