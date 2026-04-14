@@ -429,6 +429,37 @@ flowchart LR
 
 **Feature flags:** `pipeline_tier` (`PipelineTier.FAST` | `PipelineTier.ALIGNED`, default `FAST`) — quality tier selected via Streamlit sidebar radio. Aligned enables shot planning and vision-based reranking for higher quality at ~60–90 s extra latency per ad. Additional settings: `vision_judge_top_k` (int, candidates sent to judge), `vision_judge_on_error` (`"fallback"` | `"raise"`), `retrieval_top_k` (int, SigLIP candidates per shot). Default tier is `FAST` — production pipeline unchanged until switched to `ALIGNED`. Note: `ENABLE_SHOT_PLANNER` and `ENABLE_VISION_JUDGE` env vars are retired — use `PIPELINE_TIER=aligned` instead.
 
+### Phase 2c — UI badges + judge re-score on replacement
+
+**New config field:**
+- `Settings.judge_review_threshold: float = 0.65` — threshold below which the `⚠️` needs-review badge fires on a clip card. Env var: `JUDGE_REVIEW_THRESHOLD`.
+
+**New `SegmentAssets` field:**
+- `rewritten_segments: set[int] | None = None` — set of segment indices whose narration was rewritten by Phase 2d. `None` (default) suppresses the badge entirely. When populated, `render_segment_clips` renders a `🔄 Rewritten` badge in the segment header.
+
+**`_judge_score_badge` helper (`src/ui/views/step3_helpers.py`):**
+- Pure function `(score: float | None, threshold: float = 0.65) → (label: str, color: str)`.
+- Color tiers: `green` (≥ 0.85), `orange` (≥ threshold, < 0.85), `red` (< threshold), `gray` (no score).
+- Unit-testable without Streamlit.
+
+**`render_clip_card` extension:**
+- New keyword params: `shot`, `judge_score`, `judge_review_threshold` (all default to values that reproduce pre-2c behavior when omitted).
+- Renders `🎬 Shot: "..."` narration excerpt (first 60 chars) when `shot` is set.
+- Renders `:color[score]` judge badge in the scores caption line.
+- Renders `⚠️` warning caption when `judge_score < judge_review_threshold` (never fires when `judge_score` is `None`).
+
+**`VisionJudge.score_single` (`src/pipeline/vision_judge.py`):**
+- Wraps `rank()` for a single-asset evaluation.
+- Reuses `JUDGE_SYSTEM_PROMPT` verbatim (no separate prompt).
+- Returns `float` (raw score / 100.0); returns `0.0` on empty rank result.
+- Raises on transport errors — caller (`replace_clip_in_selection`) catches and logs.
+
+**`replace_clip_in_selection` re-score branch (`src/ui/pipeline_runner.py`):**
+- Fires when: `tier == ALIGNED` AND `_vision_judge is not None` AND `sa.shots[clip_index] is not None`.
+- Calls `score_single`; updates `sa.per_asset_judge_scores[clip_index]`.
+- On error: logs at ERROR, old score preserved, replacement still proceeds.
+- Fast tier path: unchanged, no latency added.
+
 ### Streamlit UI (multi-step wizard)
 ```mermaid
 flowchart LR
