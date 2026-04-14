@@ -1,0 +1,161 @@
+{
+  "timestamp": "2026-04-14T11:41:07",
+  "variant": "aligned_v1",
+  "retrieval_metrics": {
+    "recall_at_1": 0.4166666666666667,
+    "recall_at_5": 0.5,
+    "recall_at_12": 0.5833333333333334,
+    "per_line_hits": {
+      "0": 0,
+      "1": 13,
+      "2": 1,
+      "3": 1,
+      "4": 5,
+      "5": 1,
+      "6": 16,
+      "7": 1,
+      "8": 0,
+      "9": 1,
+      "10": 23,
+      "11": 6
+    },
+    "n_lines": 12
+  },
+  "reference_comparison": {
+    "side_by_side": "/Users/Dmytro/PycharmProjects/creative_pipeline/.worktrees/alignment-eval-harness/reports/phase2a-regression-2026-04-14/reference_comparison/aligned_v1_vs_reference.mp4",
+    "markdown": "/Users/Dmytro/PycharmProjects/creative_pipeline/.worktrees/alignment-eval-harness/reports/phase2a-regression-2026-04-14/reference_comparison/aligned_v1_vs_reference.md"
+  },
+  "alignment_report": {
+    "per_line": [
+      {
+        "line_index": 0,
+        "narration": "[frustrated] I had a closet full of clothes...",
+        "on_screen_asset_id": "dd76ad8a-11b0-4b8f-9ea6-63889e98b400",
+        "timestamp_sec": 1.4528333333333334,
+        "semantic_score": 100,
+        "action_score": 95,
+        "beat_score": 100,
+        "overall": 98,
+        "reasoning": "The visual of the woman struggling to carry a massive pile of clothes perfectly illustrates the narration and matches her frustrated tone."
+      },
+      {
+        "line_index": 1,
+        "narration": "[sighs] but absolutely nothing to wear.",
+        "on_screen_asset_id": "b1022970-1be0-46b0-b9c1-9998eed60393",
+        "timestamp_sec": 4.137416666666667,
+        "semantic_score": 95,
+        "action_score": 90,
+        "beat_score": 95,
+        "overall": 93,
+        "reasoning": "The visual perfectly illustrates the common ironic trope of claiming to have nothing to wear while carrying a massive pile of clothing."
+      },
+      {
+        "line_index": 2,
+        "narration": "[pause] Sound familiar?",
+        "on_screen_asset_id": "6d714d4a-a9d1-482b-9167-d0fd7f3e96fa",
+        "timestamp_sec": 6.095583333333334,
+        "semantic_score": 85,
+        "action_score": 88,
+        "beat_score": 80,
+        "overall": 84,
+        "reasoning": "The visual of dumping out a messy box provides a relatable, chaotic scenario that perfectly sets up the rhetorical hook 'Sound familiar?'"
+      },
+      {
+        "line_index": 3,
+        "narration": "[smiling] Enter: Findies.",
+        "on_screen_asset_id": "83659c0d-06c2-44c5-b133-4f494241b467",
+        "timestamp_sec": 7.60795467032967,
+        "semantic_score": 95,
+        "action_score": 70,
+        "beat_score": 90,
+        "overall": 86,
+        "reasoning": "The visual perfectly introduces the app mentioned in the narration, though the shot is a static view of the App Store rather than a dynamic entry into the app."
+      },
+      {
+        "line_index": 4,
+        "narration": "It\u2019s basically the laziest way to look chic every day.",
+        "on_screen_asset_id": "0327da81-6c41-4638-abd8-1b869c587693",
+        "timestamp_sec": 10.091571428571429,
+        "semantic_score": 85,
+        "action_score": 80,
+        "beat_score": 100,
+        "overall": 86,
+        "reasoning": "The visual shows a stylish outfit matching the 'chic' description, and the on-screen captions are perfectly synced with the narration."
+      },
+      {
+        "line_index": 5,
+        "narration": "I took a two-minute style quiz\u2014[excited] and now, I get daily outfit templates curated for *my* body type and budget.",
+        "on_screen_asset_id": "674cf941-9426-4ead-bf49-45f1b1b65f8b",
+        "timestamp_sec": 15.467501373626375,
+        "semantic_score": 95,
+        "action_score": 90,
+        "beat_score": 95,
+        "overall": 93,
+        "reasoning": "The visual perfectly aligns with the narration, featuring a personalized outfit result and matching text overlays that track with the audio."
+      },
+      {
+        "line_index": 6,
+        "narration": "[calmly] No more guessing, no more random scrolling.",
+        "on_screen_asset_id": "55ee28a0-4dab-4f58-bacc-4ded50a143ff",
+        "timestamp_sec": 20.78055494505495,
+        "semantic_score": 75,
+        "action_score": 65,
+        "beat_score": 92,
+        "overall": 75,
+        "reasoning": "The curated outfit visualization effectively resolves the 'guessing' mentioned in the narration, with perfectly synced on-screen text."
+      },
+      {
+        "line_index": 7,
+        "narration": "It\u2019s like a \"copy-paste\" for my personal style.",
+        "on_screen_asset_id": "5d328630-0422-4381-9745-9516a2ed054b",
+        "timestamp_sec": 23.892935439560443,
+        "semantic_score": 90,
+        "action_score": 80,
+        "beat_score": 95,
+        "overall": 87,
+        "reasoning": "The visual perfectly captures a 'personal style' showcase with matching text overlays that confirm the clip is perfectly synced to the narration."
+      },
+      {
+        "line_index": 8,
+        "narration": "[chuckles] Clothes, shoes, even the accessories\u2014it\u2019s all right there.",
+        "on_screen_asset_id": "692373ce-42fa-4669-b982-95de46cc6491",
+        "timestamp_sec": 27.539765109890112,
+        "semantic_score": 95,
+        "action_score": 85,
+        "beat_score": 90,
+        "overall": 90,
+        "reasoning": "The visual perfectly captures the 'clothes, shoes, and accessories' mentioned in the narration, with the subject actively showcasing the outfit."
+      },
+      {
+        "line_index": 9,
+        "narration": "[confidently] Stop overthinking your outfits.",
+        "on_screen_asset_id": "81dd415f-a6a9-40a7-b3db-88d7e2c99b05",
+        "timestamp_sec": 31.113621710526317,
+        "semantic_score": 95,
+        "action_score": 90,
+        "beat_score": 100,
+        "overall": 94,
+        "reasoning": "The visual shows the speaker holding multiple outfit options with perfectly timed captions that match the narration."
+      },
+      {
+        "line_index": 10,
+        "narration": "[warmly] Take the quiz on Findies and find what actually works for you\u2014[smiling] it\u2019s a total game changer.",
+        "on_screen_asset_id": "cbbf5301-00d3-40f2-ae75-9fa1c4d16af4",
+        "timestamp_sec": 35.85812171052632,
+        "semantic_score": 95,
+        "action_score": 92,
+        "beat_score": 98,
+        "overall": 94,
+        "reasoning": "The visual perfectly mirrors the narration's sentiment and timing, with on-screen text that is exactly synchronized to the spoken words."
+      }
+    ],
+    "overall": 89.0909090909091,
+    "semantic_avg": 91.36363636363636,
+    "action_avg": 84.0909090909091,
+    "beat_avg": 94.0909090909091,
+    "worst_moments": [],
+    "variant_name": "aligned_v1",
+    "output_path": "output/ad_20260414_145431.mp4",
+    "metadata": {}
+  }
+}
