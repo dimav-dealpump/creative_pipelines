@@ -128,8 +128,12 @@ class PipelineRunner:
         self.brief_processor = BriefProcessor()
         if settings.enable_vision_judge:
             from google import genai
+            from google.genai.types import HttpOptions
             from src.pipeline.vision_judge import VisionJudge
-            genai_client = genai.Client(api_key=settings.gemini_api_key)
+            genai_client = genai.Client(
+                api_key=settings.gemini_api_key,
+                http_options=HttpOptions(timeout=60_000),
+            )
             vision_judge = VisionJudge(genai_client=genai_client)
         else:
             vision_judge = None

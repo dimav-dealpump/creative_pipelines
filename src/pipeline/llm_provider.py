@@ -164,7 +164,11 @@ class GeminiProvider:
                     "Gemini API key not configured. Set GEMINI_API_KEY in .env"
                 )
             _ensure_genai()
-            self._client = genai.Client(api_key=self._api_key)
+            from google.genai.types import HttpOptions
+            self._client = genai.Client(
+                api_key=self._api_key,
+                http_options=HttpOptions(timeout=60_000),  # 60s client-side cap
+            )
         return self._client
 
     def call(self, system_prompt: str, user_prompt: str) -> tuple[dict, float]:
