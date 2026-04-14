@@ -150,3 +150,20 @@ def test_select_all_shot_plan_integration():
     # --- 5. All judge scores are in [0, 1] ---
     for score in sa0.per_asset_judge_scores + sa1.per_asset_judge_scores:
         assert 0.0 <= score <= 1.0, f"Judge score out of range: {score}"
+
+    # Phase 2a: shot provenance and alternatives
+    for sa in result.segment_assets:
+        assert sa.shots is not None, "shot-plan path must set sa.shots"
+        assert len(sa.shots) == len(sa.assets), (
+            f"shots/assets mismatch: {len(sa.shots)} shots vs {len(sa.assets)} assets"
+        )
+        assert len(sa.alternatives) == len(sa.assets), (
+            f"alternatives must be one list per clip slot"
+        )
+        assert len(sa.per_alternative_content_scores) == len(sa.assets)
+        assert len(sa.per_alternative_style_scores) == len(sa.assets)
+
+    # At least one slot has a non-empty alternatives list.
+    # The fake DB returns 5 candidates per shot; after picking 1, at least 4 remain as
+    # alternatives, so this assertion must hold.
+    assert any(len(alts) > 0 for sa in result.segment_assets for alts in sa.alternatives)
