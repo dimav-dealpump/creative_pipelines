@@ -24,7 +24,7 @@ from src.assets.ingest import AssetIngestor
 from src.captions.ass_generator import CAPTION_PRESETS, CaptionStyle
 from src.config import settings
 from src.ffmpeg.transitions import TransitionEffect, TransitionType, get_available_transitions
-from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult
+from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult, TrimSpec
 from src.pipeline.shot_planner import ShotPlan, ShotPlanner
 from src.pipeline.transition_utils import (
     build_transitions_list,
@@ -214,32 +214,66 @@ class PipelineRunner:
     ) -> SelectionResult:
         """Replace a clip in the selection and recalculate scores.
 
-        Mutates ``selection`` in place and returns the same instance. If
-        ``duration_override`` is provided, it is clamped to the new asset's
-        natural duration (we can't stretch) and the render pipeline will
-        trim the new clip to that duration (enforced in _prepare_clips).
+        Mutates ``selection`` in place and returns the same instance. Branches on
+        shot-plan provenance:
+
+          * If ``sa.shots[clip_index]`` is set, recompute the trim_spec using the
+            originating Shot's duration, clamped to the new asset's natural length
+            when the new asset is shorter. VisionJudge is NOT re-run (deferred to
+            Phase 2c).
+          * Otherwise, falls through to the legacy duration-override path.
         """
         from src.assets.database import keyframe_content_score, keyframe_style_score
 
         sa = selection.segment_assets[segment_index]
         sa.assets[clip_index] = new_asset
 
-        # Clamp override to natural duration — we can only trim, not stretch
-        if duration_override is not None and duration_override > 0:
-            natural = new_asset.duration_seconds or 0.0
-            if natural > 0 and duration_override > natural:
-                logger.warning(
-                    "duration_override (%.2fs) exceeds natural duration (%.2fs); clamping",
-                    duration_override, natural,
-                )
-                duration_override = natural
+        is_shot_plan_clip = (
+            sa.shots is not None
+            and clip_index < len(sa.shots)
+            and sa.shots[clip_index] is not None
+        )
 
-        # Sync clip_duration_overrides length with assets (pad or truncate)
-        if len(sa.clip_duration_overrides) > len(sa.assets):
-            sa.clip_duration_overrides = sa.clip_duration_overrides[:len(sa.assets)]
-        while len(sa.clip_duration_overrides) < len(sa.assets):
-            sa.clip_duration_overrides.append(None)
-        sa.clip_duration_overrides[clip_index] = duration_override
+        if is_shot_plan_clip:
+            shot = sa.shots[clip_index]
+            natural = new_asset.duration_seconds or 0.0
+            trim_dur = min(shot.duration, natural) if natural > 0 else shot.duration
+
+            kfs_map = self.database.get_keyframes_for_assets(
+                [new_asset.id] if new_asset.id else [],
+            )
+            kfs = kfs_map.get(new_asset.id) if new_asset.id else None
+            anchor_ts: float | None = None
+            if kfs:
+                mid = natural / 2.0
+                anchor_ts = min(kfs, key=lambda k: abs(k.timestamp_sec - mid)).timestamp_sec
+
+            anchor = anchor_ts if anchor_ts is not None else natural / 2.0
+            raw_start = anchor - trim_dur / 2.0
+            start = max(0.0, min(max(0.0, natural - trim_dur), raw_start))
+
+            while len(sa.clip_trim_specs) <= clip_index:
+                sa.clip_trim_specs.append(
+                    TrimSpec(start_sec=0.0, duration_sec=trim_dur, anchor_keyframe_ts=None)
+                )
+            sa.clip_trim_specs[clip_index] = TrimSpec(
+                start_sec=start, duration_sec=trim_dur, anchor_keyframe_ts=anchor_ts,
+            )
+        else:
+            if duration_override is not None and duration_override > 0:
+                natural = new_asset.duration_seconds or 0.0
+                if natural > 0 and duration_override > natural:
+                    logger.warning(
+                        "duration_override (%.2fs) exceeds natural duration (%.2fs); clamping",
+                        duration_override, natural,
+                    )
+                    duration_override = natural
+
+            if len(sa.clip_duration_overrides) > len(sa.assets):
+                sa.clip_duration_overrides = sa.clip_duration_overrides[:len(sa.assets)]
+            while len(sa.clip_duration_overrides) < len(sa.assets):
+                sa.clip_duration_overrides.append(None)
+            sa.clip_duration_overrides[clip_index] = duration_override
 
         # Recalculate scores for the replaced clip
         kfs_map = self.database.get_keyframes_for_assets(
@@ -259,14 +293,15 @@ class PipelineRunner:
         if sa.per_asset_style_scores:
             sa.avg_style_score = sum(sa.per_asset_style_scores) / len(sa.per_asset_style_scores)
 
-        # Recalculate total duration — use override where set
-        def effective_dur(i: int, asset) -> float:
-            ov = sa.clip_duration_overrides[i] if i < len(sa.clip_duration_overrides) else None
-            if ov is not None and ov > 0:
-                return ov
-            return asset.duration_seconds or 0.0
-
-        sa.total_duration = sum(effective_dur(i, a) for i, a in enumerate(sa.assets))
+        if is_shot_plan_clip:
+            sa.total_duration = sum(t.duration_sec for t in sa.clip_trim_specs)
+        else:
+            def effective_dur(i: int, asset) -> float:
+                ov = sa.clip_duration_overrides[i] if i < len(sa.clip_duration_overrides) else None
+                if ov is not None and ov > 0:
+                    return ov
+                return asset.duration_seconds or 0.0
+            sa.total_duration = sum(effective_dur(i, a) for i, a in enumerate(sa.assets))
         sa.needs_trimming = sa.total_duration > sa.segment.target_duration
 
         # Recalculate overall style coherence
