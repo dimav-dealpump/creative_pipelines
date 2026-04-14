@@ -1018,12 +1018,10 @@ class TestPlanShots:
         # Segment 0 ("Stop scrolling"): duration ~2.0s, target_cut_seconds=1.5 → may be split
         # Segment 1 ("Our app saves time"): duration ~3.5s, target_cut_seconds=1.5 → may be split
         # At minimum, each segment must have shots covering its full duration
-        for seg_idx in range(2):
-            shots = shot_plan.shots_for_segment(seg_idx)
+        seg_durations = [(2000 - 0) / 1000.0, (5500 - 2000) / 1000.0]
+        for seg_idx, seg in enumerate(processed.segments):
+            shots = shot_plan.shots_for_segment(seg.segment_id)
             assert len(shots) >= 1, f"Segment {seg_idx} has no shots"
             assert shots[0].start_sec == pytest.approx(0.0, abs=0.1)
             # Last shot ends at segment duration (within tolerance)
-            seg_duration = (
-                (2000 - 0) / 1000.0 if seg_idx == 0 else (5500 - 2000) / 1000.0
-            )
-            assert shots[-1].end_sec == pytest.approx(seg_duration, abs=0.1)
+            assert shots[-1].end_sec == pytest.approx(seg_durations[seg_idx], abs=0.1)

@@ -301,8 +301,8 @@ class AssetSelector:
         selected_asset_ids: set[UUID] = set()
         segment_assets_list: list[SegmentAssets] = []
 
-        for seg_index, seg in enumerate(segments):
-            shots = shot_plan.shots_for_segment(seg_index)
+        for seg in segments:
+            shots = shot_plan.shots_for_segment(seg.segment_id)
             if shots:
                 sa = self._select_for_shot_plan(
                     segment=seg, shots=shots,

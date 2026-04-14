@@ -94,13 +94,13 @@ def test_select_all_shot_plan_integration():
 
     # --- ShotPlan: 2 shots in seg0, 1 shot in seg1 (3 total) ---
     plan = ShotPlan(shots_by_segment={
-        0: [
+        seg0.segment_id: [
             Shot(index=0, start_sec=0.0, end_sec=1.5,
                  narration_excerpt="segment zero", visual_queries=["product"]),
             Shot(index=1, start_sec=1.5, end_sec=3.0,
                  narration_excerpt="hello world", visual_queries=["phone"]),
         ],
-        1: [
+        seg1.segment_id: [
             Shot(index=0, start_sec=0.0, end_sec=2.0,
                  narration_excerpt="segment one", visual_queries=["outdoor"]),
         ],

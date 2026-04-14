@@ -39,7 +39,7 @@ def test_select_uses_shot_plan_when_provided():
         segment_text="hello world", segment_type="hook", target_duration=2.0,
         visual_search_queries=["q"], visual_style_hint="",
     )
-    plan = ShotPlan(shots_by_segment={0: [
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
         Shot(index=0, start_sec=0.0, end_sec=1.0, narration_excerpt="hello", visual_queries=["q1", "q2"]),
         Shot(index=1, start_sec=1.0, end_sec=2.0, narration_excerpt="world", visual_queries=["q3"]),
     ]})
@@ -97,7 +97,7 @@ def test_vision_judge_overrides_scorer_top1():
         segment_text="product demo", segment_type="hook", target_duration=2.0,
         visual_search_queries=["product"], visual_style_hint="",
     )
-    plan = ShotPlan(shots_by_segment={0: [
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
         Shot(index=0, start_sec=0.0, end_sec=1.0, narration_excerpt="buy now", visual_queries=["product close-up"]),
         Shot(index=1, start_sec=1.0, end_sec=2.0, narration_excerpt="limited offer", visual_queries=["sale"]),
     ]})
@@ -151,7 +151,7 @@ def test_vision_judge_none_keeps_scorer_top1():
         segment_text="product demo", segment_type="hook", target_duration=2.0,
         visual_search_queries=["product"], visual_style_hint="",
     )
-    plan = ShotPlan(shots_by_segment={0: [
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
         Shot(index=0, start_sec=0.0, end_sec=1.0, narration_excerpt="buy now", visual_queries=["product close-up"]),
         Shot(index=1, start_sec=1.0, end_sec=2.0, narration_excerpt="limited offer", visual_queries=["sale"]),
     ]})

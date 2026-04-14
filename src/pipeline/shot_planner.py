@@ -28,11 +28,11 @@ class Shot:
 
 @dataclass
 class ShotPlan:
-    """Per-segment list of shots produced by ShotPlanner."""
-    shots_by_segment: dict[int, list[Shot]] = field(default_factory=dict)
+    """Per-segment list of shots produced by ShotPlanner, keyed by segment_id."""
+    shots_by_segment: dict[str, list[Shot]] = field(default_factory=dict)
 
-    def shots_for_segment(self, segment_index: int) -> list[Shot]:
-        return self.shots_by_segment.get(segment_index, [])
+    def shots_for_segment(self, segment_id: str) -> list[Shot]:
+        return self.shots_by_segment.get(segment_id, [])
 
     def total_shots(self) -> int:
         return sum(len(v) for v in self.shots_by_segment.values())
@@ -117,10 +117,10 @@ class ShotPlanner:
         segments_with_timing,  # list[tuple[ScriptSegment, list[WordTimestamp], float]]
         target_cut_seconds: float,
     ) -> ShotPlan:
-        """Plan all segments. Returns a ShotPlan keyed by segment index."""
+        """Plan all segments. Returns a ShotPlan keyed by segment_id."""
         plan = ShotPlan()
-        for i, (seg, words, dur) in enumerate(segments_with_timing):
-            plan.shots_by_segment[i] = self.plan_segment(
+        for seg, words, dur in segments_with_timing:
+            plan.shots_by_segment[seg.segment_id] = self.plan_segment(
                 segment_text=seg.segment_text,
                 word_timestamps=words,
                 target_cut_seconds=target_cut_seconds,

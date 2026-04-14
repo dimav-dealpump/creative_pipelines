@@ -23,10 +23,10 @@ def test_shot_dataclass_round_trip():
 def test_shot_plan_groups_shots_by_segment():
     s0 = Shot(index=0, start_sec=0.0, end_sec=1.0, narration_excerpt="a", visual_queries=["q"])
     s1 = Shot(index=1, start_sec=1.0, end_sec=2.0, narration_excerpt="b", visual_queries=["q"])
-    plan = ShotPlan(shots_by_segment={0: [s0, s1]})
+    plan = ShotPlan(shots_by_segment={"seg-a": [s0, s1]})
     assert plan.total_shots() == 2
-    assert plan.shots_for_segment(0) == [s0, s1]
-    assert plan.shots_for_segment(99) == []
+    assert plan.shots_for_segment("seg-a") == [s0, s1]
+    assert plan.shots_for_segment("missing") == []
 
 
 def test_shot_planner_calls_llm_and_parses_shots():
@@ -85,15 +85,43 @@ def test_plan_brief_aggregates_multiple_segments():
     )
     planner = ShotPlanner(llm_provider=fake_llm, prompt_path="prompts/shot_planner.md")
 
-    # Build two fake segments as simple objects with segment_text attribute
     class FakeSeg:
-        def __init__(self, text):
+        def __init__(self, text, seg_id):
             self.segment_text = text
+            self.segment_id = seg_id
 
     words = [_ts("a", 0.0, 1.0), _ts("b", 1.0, 2.0)]
     segments_with_timing = [
-        (FakeSeg("a b"), words, 2.0),
-        (FakeSeg("a b"), words, 2.0),
+        (FakeSeg("a b", "seg-0"), words, 2.0),
+        (FakeSeg("a b", "seg-1"), words, 2.0),
     ]
     shot_plan = planner.plan_brief(segments_with_timing, target_cut_seconds=1.0)
     assert shot_plan.total_shots() == 4
+    assert set(shot_plan.shots_by_segment.keys()) == {"seg-0", "seg-1"}
+    assert len(shot_plan.shots_for_segment("seg-0")) == 2
+
+
+def test_plan_brief_keys_by_segment_id_not_position():
+    """plan_brief must key the plan by segment.segment_id, not list position."""
+    fake_llm = MagicMock()
+    fake_llm.call.return_value = (
+        {"shots": [
+            {"start_sec": 0.0, "end_sec": 1.0, "narration_excerpt": "hi",
+             "visual_queries": ["a", "b", "c"]},
+        ]},
+        0.0,
+    )
+    planner = ShotPlanner(llm_provider=fake_llm, prompt_path="prompts/shot_planner.md")
+
+    class FakeSeg:
+        def __init__(self, seg_id):
+            self.segment_text = "hi"
+            self.segment_id = seg_id
+
+    words = [_ts("hi", 0.0, 1.0)]
+    segments_with_timing = [
+        (FakeSeg("uuid-abc-123"), words, 1.0),
+    ]
+    plan = planner.plan_brief(segments_with_timing, target_cut_seconds=1.0)
+    assert "uuid-abc-123" in plan.shots_by_segment
+    assert 0 not in plan.shots_by_segment
