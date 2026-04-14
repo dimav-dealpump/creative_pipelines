@@ -81,3 +81,35 @@ class TestShotExcerptCaption:
         assert shot_captions
         assert "A" * 80 not in shot_captions[0]
         assert "…" in shot_captions[0] or "..." in shot_captions[0]
+
+
+class TestJudgeBadgeRendering:
+    def _caption_calls(self, judge_score, threshold=0.65):
+        from src.ui.views.step3_helpers import render_clip_card
+        mock_st = _mk_mock_st()
+        with patch("src.ui.views.step3_helpers.st", mock_st):
+            render_clip_card(
+                asset=_mk_asset(),
+                content_score=0.8,
+                style_score=0.7,
+                clip_key="s0_c0",
+                judge_score=judge_score,
+                judge_review_threshold=threshold,
+            )
+        return [str(c) for c in mock_st.caption.call_args_list]
+
+    def test_green_badge_at_high_score(self):
+        calls = self._caption_calls(0.90)
+        assert any(":green[0.90]" in c for c in calls), calls
+
+    def test_orange_badge_at_moderate_score(self):
+        calls = self._caption_calls(0.72)
+        assert any(":orange[0.72]" in c for c in calls), calls
+
+    def test_red_badge_at_low_score(self):
+        calls = self._caption_calls(0.55)
+        assert any(":red[0.55]" in c for c in calls), calls
+
+    def test_gray_badge_when_no_judge_score(self):
+        calls = self._caption_calls(None)
+        assert any(":gray[no judge]" in c for c in calls), calls
