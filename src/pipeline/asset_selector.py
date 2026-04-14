@@ -55,6 +55,7 @@ class SegmentAssets:
     clip_duration_overrides: list[float | None] = field(default_factory=list)
     initial_clip_durations: list[float] = field(default_factory=list)
     clip_trim_specs: list[TrimSpec] = field(default_factory=list)
+    per_asset_judge_scores: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -104,6 +105,7 @@ class AssetSelector:
         self.vision_judge_top_k = vision_judge_top_k
         self.variety_weight = variety_weight
         self.max_asset_duration = max_asset_duration
+        self._judge_fallback_count: int = 0
 
     def _compute_coherence(self, assets: list[AssetRecord]) -> float:
         """Compute mean pairwise style similarity across all assets."""
@@ -348,9 +350,10 @@ class AssetSelector:
         used: set[UUID] = set(selected_asset_ids)
         per_content: list[float] = []
         per_style: list[float] = []
+        per_judge: list[float] = []
 
         for shot in shots:
-            asset, content_score, style_score, anchor_ts = self._select_for_shot(
+            asset, content_score, style_score, anchor_ts, judge_score = self._select_for_shot(
                 shot=shot, database=database, embedding_service=embedding_service,
                 style_anchor=style_anchor, style_consistency=style_consistency,
                 already_used=used, tags=tags,
@@ -361,6 +364,8 @@ class AssetSelector:
             picked.append(asset)
             per_content.append(content_score)
             per_style.append(style_score)
+            if judge_score is not None:
+                per_judge.append(judge_score)
             clip_dur = asset.duration_seconds or 0.0
             anchor = anchor_ts if anchor_ts is not None else clip_dur / 2.0
             raw_start = anchor - shot.duration / 2.0
@@ -387,6 +392,7 @@ class AssetSelector:
             per_alternative_content_scores=[],
             per_alternative_style_scores=[],
             clip_trim_specs=trim_specs,
+            per_asset_judge_scores=per_judge,
         )
 
     def _select_for_shot(
@@ -398,14 +404,15 @@ class AssetSelector:
         style_consistency: float,
         already_used: set[UUID],
         tags: list[str] | None = None,
-    ) -> tuple[AssetRecord | None, float, float, float | None]:
+    ) -> tuple[AssetRecord | None, float, float, float | None, float | None]:
         """Retrieve top-K for one shot, score, return best unused asset.
 
-        No vision-judge yet — that comes in Task 7. Style score is 0.0 for
-        this task; shot-level style scoring is deferred.
+        Returns (best_asset, content_score, style_score, anchor_ts, judge_score) or
+        (None, 0.0, 0.0, None, None) if nothing suitable is found.
 
-        Returns (best_asset, content_score, style_score, anchor_ts) or
-        (None, 0.0, 0.0, None) if nothing suitable is found.
+        judge_score is verdict.score / 100.0 when the judge fires, or None otherwise.
+        content_score is always the raw scorer composite (not the judge score), so
+        scales remain separate across shots.
         """
         query_embeddings = [embedding_service.embed_text(q) for q in shot.visual_queries]
         candidates = self._fetch_candidates(
@@ -415,7 +422,7 @@ class AssetSelector:
         )
         valid = [a for a in candidates.values() if a.content_embedding is not None]
         if not valid:
-            return None, 0.0, 0.0, None
+            return None, 0.0, 0.0, None, None
 
         candidate_ids = [a.id for a in valid if a.id is not None]
         keyframes_map = database.get_keyframes_for_assets(candidate_ids)
@@ -434,7 +441,7 @@ class AssetSelector:
             scored.append(((score, anchor_ts), a))
 
         if not scored:
-            return None, 0.0, 0.0, None
+            return None, 0.0, 0.0, None, None
 
         scored.sort(key=lambda x: x[0][0], reverse=True)
 
@@ -469,8 +476,18 @@ class AssetSelector:
                     visual_queries=shot.visual_queries,
                     candidates=candidates_for_judge,
                 )
-            except Exception:
-                logger.exception("VisionJudge.rank failed; falling back to scorer top-1")
+            except Exception as _judge_exc:
+                from google.genai.errors import ClientError as _ClientError, ServerError as _ServerError
+                if not isinstance(_judge_exc, (_ServerError, _ClientError)):
+                    raise
+                from src.config import settings as _settings
+                if _settings.vision_judge_on_error == "fail":
+                    raise
+                logger.warning(
+                    "VisionJudge.rank failed (code=%s); falling back to scorer top-1",
+                    getattr(_judge_exc, "code", "?"),
+                )
+                self._judge_fallback_count += 1
                 verdicts = []
             for verdict in verdicts:
                 winner = next(
@@ -479,11 +496,14 @@ class AssetSelector:
                 )
                 if winner is not None:
                     (score_tuple, winner_asset) = winner
-                    _content_score, anchor_ts = score_tuple
-                    return winner_asset, verdict.score / 100.0, 0.0, anchor_ts
+                    scorer_composite, anchor_ts = score_tuple
+                    judge_score = verdict.score / 100.0
+                    # Return the scorer's composite as content_score to keep
+                    # scale separate from the judge score.
+                    return winner_asset, scorer_composite, 0.0, anchor_ts, judge_score
 
         (best_score, anchor_ts), best = scored[0]
-        return best, best_score, 0.0, anchor_ts
+        return best, best_score, 0.0, anchor_ts, None
 
     def _fill_duration(
         self,

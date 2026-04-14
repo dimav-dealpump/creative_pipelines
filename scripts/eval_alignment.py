@@ -134,12 +134,20 @@ def _build_aligned_v1_runner():
     from src.voiceover.segment_mapper import map_words_to_segments
     from src.config import settings
 
-    # Enable both feature flags before PipelineRunner.__init__ so the
-    # VisionJudge is wired up when AssetSelector is constructed.
-    settings.enable_shot_planner = True
-    settings.enable_vision_judge = True
-
     def _run(brief_dict: dict) -> dict:
+        # Snapshot and restore settings so back-to-back variant runs in the
+        # same Python process don't bleed aligned_v1 flags into baseline runs.
+        _old_shot_planner = settings.enable_shot_planner
+        _old_vision_judge = settings.enable_vision_judge
+        settings.enable_shot_planner = True
+        settings.enable_vision_judge = True
+        try:
+            return _run_inner(brief_dict)
+        finally:
+            settings.enable_shot_planner = _old_shot_planner
+            settings.enable_vision_judge = _old_vision_judge
+
+    def _run_inner(brief_dict: dict) -> dict:
         brief = CreativeBrief(**brief_dict)
         runner = PipelineRunner()
         try:

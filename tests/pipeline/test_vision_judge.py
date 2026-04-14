@@ -1,8 +1,9 @@
 """Tests for VisionJudge — mocked Gemini client, no real network calls."""
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from pathlib import Path
 
 import pytest
+from google.genai.errors import ServerError
 
 from src.pipeline.vision_judge import VisionJudge, JudgeCandidate, JudgeVerdict
 
@@ -93,3 +94,88 @@ def test_vision_judge_sorts_highest_first(tmp_path):
     assert verdicts[0].score == 90
     assert verdicts[0].asset_id == "a"
     assert verdicts[1].score == 30
+
+
+def test_vision_judge_retries_on_503(tmp_path):
+    """Transient 503 errors are retried; success on the 3rd attempt is returned."""
+    img = tmp_path / "frame.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xd9")
+
+    transient_err = ServerError(
+        503,
+        {"error": {"code": 503, "message": "Service Unavailable", "status": "UNAVAILABLE"}},
+    )
+    success_response = _mk_response(
+        '{"verdicts": [{"asset_id": "x", "score": 80, "reason": "retry worked"}]}'
+    )
+
+    fake = MagicMock()
+    # First 2 calls raise 503, 3rd succeeds.
+    fake.models.generate_content.side_effect = [
+        transient_err,
+        transient_err,
+        success_response,
+    ]
+
+    judge = VisionJudge(genai_client=fake, model="gemini-3-flash-preview")
+    cands = [JudgeCandidate(asset_id="x", keyframe_paths=[img])]
+
+    with patch("src.pipeline.vision_judge.time.sleep"):
+        verdicts = judge.rank(
+            narration_excerpt="retry test",
+            visual_queries=["something"],
+            candidates=cands,
+        )
+
+    assert len(verdicts) == 1
+    assert verdicts[0].asset_id == "x"
+    assert verdicts[0].score == 80
+    assert fake.models.generate_content.call_count == 3
+
+
+def test_vision_judge_raises_after_max_retries(tmp_path):
+    """After 5 failed attempts on transient errors the last exception is re-raised."""
+    img = tmp_path / "frame.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xd9")
+
+    transient_err = ServerError(
+        503,
+        {"error": {"code": 503, "message": "Service Unavailable", "status": "UNAVAILABLE"}},
+    )
+
+    fake = MagicMock()
+    fake.models.generate_content.side_effect = transient_err
+
+    judge = VisionJudge(genai_client=fake)
+    cands = [JudgeCandidate(asset_id="y", keyframe_paths=[img])]
+
+    with patch("src.pipeline.vision_judge.time.sleep"):
+        with pytest.raises(ServerError):
+            judge.rank("test", ["q"], cands)
+
+    assert fake.models.generate_content.call_count == 5
+
+
+def test_vision_judge_does_not_retry_auth_errors(tmp_path):
+    """Non-transient ClientError (403) propagates immediately without retry."""
+    img = tmp_path / "frame.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xd9")
+
+    from google.genai.errors import ClientError
+    auth_err = ClientError(
+        403,
+        {"error": {"code": 403, "message": "Forbidden", "status": "PERMISSION_DENIED"}},
+    )
+
+    fake = MagicMock()
+    fake.models.generate_content.side_effect = auth_err
+
+    judge = VisionJudge(genai_client=fake)
+    cands = [JudgeCandidate(asset_id="z", keyframe_paths=[img])]
+
+    with patch("src.pipeline.vision_judge.time.sleep"):
+        with pytest.raises(ClientError):
+            judge.rank("test", ["q"], cands)
+
+    # Should NOT retry — raises immediately after the first call.
+    assert fake.models.generate_content.call_count == 1

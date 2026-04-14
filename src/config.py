@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -44,6 +46,7 @@ class Settings(BaseSettings):
     shot_planner_target_seconds: float = 1.5
     enable_vision_judge: bool = False
     vision_judge_top_k: int = 12
+    vision_judge_on_error: Literal["fail", "fallback"] = "fallback"
 
 
 settings = Settings()

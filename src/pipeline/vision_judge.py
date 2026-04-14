@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+_TRANSIENT_CODES = {429, 503}
+_TRANSIENT_STATUSES = {"UNAVAILABLE", "RESOURCE_EXHAUSTED"}
 
 JUDGE_SYSTEM_PROMPT = """You are a video editor scoring stock clips for fit to a narration moment.
 
@@ -91,15 +95,40 @@ class VisionJudge:
                     gtypes.Part.from_bytes(data=kf.read_bytes(), mime_type="image/jpeg")
                 )
 
-        resp = self._client.models.generate_content(
-            model=self._model,
-            contents=[gtypes.Content(role="user", parts=parts)],
-            config=gtypes.GenerateContentConfig(
-                system_instruction=JUDGE_SYSTEM_PROMPT,
-                response_mime_type="application/json",
-                temperature=0.0,
-            ),
-        )
+        # Retry loop: up to 5 attempts, exponential backoff (2, 4, 8, 16, 32s).
+        # Only retries on transient transport errors (503, 429, UNAVAILABLE,
+        # RESOURCE_EXHAUSTED). Auth errors and other client errors are re-raised
+        # immediately. json.JSONDecodeError stays as a hard failure (see below).
+        from google.genai.errors import ClientError as _ClientError, ServerError as _ServerError
+
+        resp = None
+        last_err: Exception | None = None
+        for attempt in range(5):
+            try:
+                resp = self._client.models.generate_content(
+                    model=self._model,
+                    contents=[gtypes.Content(role="user", parts=parts)],
+                    config=gtypes.GenerateContentConfig(
+                        system_instruction=JUDGE_SYSTEM_PROMPT,
+                        response_mime_type="application/json",
+                        temperature=0.0,
+                    ),
+                )
+                break
+            except (_ServerError, _ClientError) as e:
+                if e.code in _TRANSIENT_CODES or (e.status or "") in _TRANSIENT_STATUSES:
+                    delay = 2 ** (attempt + 1)
+                    logger.warning(
+                        "VisionJudge transient error (code=%s status=%s), retrying in %ds",
+                        e.code, e.status, delay,
+                    )
+                    last_err = e
+                    time.sleep(delay)
+                else:
+                    raise
+        if resp is None:
+            assert last_err is not None
+            raise last_err
 
         usage = getattr(resp, "usage_metadata", None)
         if usage is not None:

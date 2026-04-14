@@ -1,6 +1,7 @@
 # tests/pipeline/test_asset_selector_per_shot.py
 from unittest.mock import MagicMock
 import numpy as np
+import pytest
 from src.pipeline.asset_selector import AssetSelector
 from src.pipeline.brief_processor import ScriptSegment, StyleConfig
 from src.pipeline.shot_planner import Shot, ShotPlan
@@ -113,8 +114,11 @@ def test_vision_judge_overrides_scorer_top1():
     assert sa.assets[0].id == a2_id, (
         f"Expected judge winner a2={a2_id}, got {sa.assets[0].id}"
     )
-    # Score returned should reflect judge's score (90 / 100 = 0.9)
-    assert abs(sa.per_asset_content_scores[0] - 0.9) < 1e-6
+    # Fix 2: content_score is the raw scorer composite, NOT the judge score.
+    # The judge score (90/100 = 0.9) lives in per_asset_judge_scores.
+    assert sa.per_asset_judge_scores[0] == pytest.approx(0.9, abs=1e-6)
+    # content_score must NOT be 0.9 — it's the scorer's composite (a different scale).
+    assert abs(sa.per_asset_content_scores[0] - 0.9) > 1e-6
 
 
 def test_vision_judge_none_keeps_scorer_top1():
@@ -164,3 +168,5 @@ def test_vision_judge_none_keeps_scorer_top1():
     assert sa.assets[0].id == a1_id, (
         f"Expected scorer winner a1={a1_id}, got {sa.assets[0].id}"
     )
+    # Fix 2: no judge fired, so judge scores list must be empty.
+    assert sa.per_asset_judge_scores == []
