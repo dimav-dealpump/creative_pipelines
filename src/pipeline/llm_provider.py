@@ -6,6 +6,7 @@ import logging
 from typing import Protocol
 
 from src.config import settings
+from src.pipeline.gemini_retry import call_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -172,9 +173,11 @@ class GeminiProvider:
         return self._client
 
     def call(self, system_prompt: str, user_prompt: str) -> tuple[dict, float]:
+        import httpx
         client = self._get_client()
-        try:
-            response = client.models.generate_content(
+
+        def _do_call():
+            return client.models.generate_content(
                 model=self.model,
                 contents=user_prompt,
                 config={
@@ -182,9 +185,17 @@ class GeminiProvider:
                     "response_mime_type": "application/json",
                 },
             )
+
+        try:
+            response = call_with_retry(_do_call, label="gemini_provider")
         except (TypeError, AttributeError):
             raise  # Don't mask programming errors
+        except httpx.ReadTimeout as e:
+            raise LLMOverloadedError(f"Gemini API timed out after retries: {e}") from e
         except Exception as e:
+            from google.genai.errors import ServerError as _ServerError
+            if isinstance(e, _ServerError):
+                raise LLMOverloadedError(f"Gemini API overloaded after retries: {e}") from e
             err_str = str(e)
             if any(code in err_str for code in _RETRYABLE_STATUS_CODES):
                 raise LLMOverloadedError(f"Gemini API overloaded: {e}") from e

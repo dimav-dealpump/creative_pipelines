@@ -120,7 +120,7 @@ def test_vision_judge_retries_on_503(tmp_path):
     judge = VisionJudge(genai_client=fake, model="gemini-3-flash-preview")
     cands = [JudgeCandidate(asset_id="x", keyframe_paths=[img])]
 
-    with patch("src.pipeline.vision_judge.time.sleep"):
+    with patch("src.pipeline.gemini_retry.time.sleep"):
         verdicts = judge.rank(
             narration_excerpt="retry test",
             visual_queries=["something"],
@@ -149,7 +149,7 @@ def test_vision_judge_raises_after_max_retries(tmp_path):
     judge = VisionJudge(genai_client=fake)
     cands = [JudgeCandidate(asset_id="y", keyframe_paths=[img])]
 
-    with patch("src.pipeline.vision_judge.time.sleep"):
+    with patch("src.pipeline.gemini_retry.time.sleep"):
         with pytest.raises(ServerError):
             judge.rank("test", ["q"], cands)
 
@@ -173,7 +173,7 @@ def test_vision_judge_does_not_retry_auth_errors(tmp_path):
     judge = VisionJudge(genai_client=fake)
     cands = [JudgeCandidate(asset_id="z", keyframe_paths=[img])]
 
-    with patch("src.pipeline.vision_judge.time.sleep"):
+    with patch("src.pipeline.gemini_retry.time.sleep"):
         with pytest.raises(ClientError):
             judge.rank("test", ["q"], cands)
 
