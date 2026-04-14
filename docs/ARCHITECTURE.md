@@ -285,7 +285,7 @@ graph TD
 - **Key classes:**
   - `BriefProcessor` — Main class. `process(brief)` sends the brief to the LLM and returns a `ProcessedBrief` with `processing_cost`. Constructor accepts optional `LLMProvider` (default: created via `create_llm_provider()` factory, which reads `settings.llm_provider`). `_call_llm()` extracts system/user from a messages list and delegates to `provider.call()`, returning `tuple[dict, float]` (parsed JSON + cost in USD).
   - `CreativeBrief` — Input dataclass: `hook_text`, `body_text`, `cta_text`, `creative_direction`, `brief_text` (single-text alternative to hook/body/cta), `platform` (meta/tiktok/youtube_shorts), `duration_target` (seconds), `style_consistency` (0.0–1.0), `style_anchor_mode` (first_clip/reference_clip/average), `style_reference_path`, `default_transition` (str|None), `default_transition_duration` (default 0.3), `transition_overrides` (list[dict]|None), `voice_id` (default "default"), `tts_model` (default "eleven_v3"), `voice_style` (default "auto" — one of 10 presets: auto/energetic/calm/urgent/playful/cinematic/warm/mysterious/professional/raw; only effective with V3 model), `caption_style` (`str | CaptionStyle`, default `"bold_white"` — accepts a preset key string or a fully-constructed `CaptionStyle` object from the UI editor), `background_music_path` (Path|None), `music_volume` (0.0–1.0, default 0.2), `music_fade_in`/`music_fade_out` (seconds, default 2.0), `music_loop` (bool, default True), `music_duck` (bool, default True), `output_path`, `tags` (list[str], default empty — optional tag filter for asset selection). Validated in `__post_init__`. See [ADR-006](adr/006-background-music.md) for music fields.
-  - `ScriptSegment` — Dataclass: `segment_text` (voiceover text), `segment_type` (Literal["hook", "body", "cta"]), `target_duration` (seconds), `visual_search_queries` (2-3 concrete visual descriptions for SigLIP text-to-image matching), `visual_style_hint`.
+  - `ScriptSegment` — Dataclass: `segment_text` (voiceover text), `segment_type` (Literal["hook", "body", "cta"]), `target_duration` (seconds), `visual_search_queries` (2-3 concrete visual descriptions for SigLIP text-to-image matching), `visual_style_hint`, `segment_id` (UUID4 str, stable identity assigned at construction — used as key in `ShotPlan.shots_by_segment`; see [ADR-010](adr/010-shot-list-vision-judge-alignment.md)).
   - `PlatformSpecs` — Dataclass: `width`, `height`, `max_duration`, `safe_zone_pct`. Factory `for_platform()` with presets for meta/tiktok/youtube_shorts.
   - `StyleConfig` — Dataclass: `consistency` (0.0–1.0 weight), `anchor_mode`, `reference_path`, `tags` (list[str], default empty — passed through from CreativeBrief for optional tag-based pre-filtering in AssetSelector). Carries style parameters from the brief for downstream asset selection without coupling to `CreativeBrief`.
   - `ProcessedBrief` — Output dataclass: `full_script`, `segments` (list[ScriptSegment]), `platform_specs`, `style_config`, `processing_cost` (float, USD from LLM token usage). `estimated_duration` is a computed `@property` (sum of segment durations).
@@ -318,6 +318,46 @@ graph TD
 - **Style coherence:** Mean pairwise cosine similarity of all selected assets' style embeddings, clamped to [0.0, 1.0].
 - **`preview(result)`:** Human-readable summary with per-asset scores, coherence label (excellent/good/mixed/inconsistent), reuse warnings, mode-specific anchor display.
 - **Dependencies:** numpy (vector math). Uses existing `AssetDatabase`, `EmbeddingService`, `ScriptSegment`, `StyleConfig`.
+
+### pipeline/shot_planner (Phase 2a — feature-flagged)
+
+- **Path:** `src/pipeline/shot_planner.py`
+- **Status:** Implemented; disabled by default (`settings.enable_shot_planner = False`)
+- **Purpose:** LLM-driven decomposition of each `ScriptSegment` into fine-grained "shots" (~1.5 s units) aligned to voiceover word timestamps. Runs between TTS and asset selection when enabled. See [ADR-010](adr/010-shot-list-vision-judge-alignment.md).
+- **Key classes:**
+  - `ShotPlanner` — Main class. `plan(segments, voiceover_result)` sends each segment's word timestamps to Gemini 2.5 Flash Preview and returns a `ShotPlan`. Retry on transient API errors.
+  - `Shot` — Dataclass: `shot_id` (UUID4), `segment_id` (str, FK to `ScriptSegment.segment_id`), `motion_aware_query` (visual description tuned to the action beat), `anchor_ts` (float seconds — scoring timestamp within the selected clip), `start_ms` / `end_ms` (approximate narration window for this shot).
+  - `ShotPlan` — Dataclass: `shots_by_segment` (dict[segment_id → list[Shot]]). Keyed by stable `segment_id`, not list position.
+- **Pipeline position (when enabled):** BriefProcessor → TTS → **ShotPlanner** → AssetSelector (per-shot path) → Rendering.
+- **Config:** `settings.enable_shot_planner` (bool, default False).
+
+### pipeline/vision_judge (Phase 2a — feature-flagged)
+
+- **Path:** `src/pipeline/vision_judge.py`
+- **Status:** Implemented; disabled by default (`settings.enable_vision_judge = False`)
+- **Purpose:** Gemini vision-LLM reranker that inspects actual keyframe JPEGs to rerank top-K SigLIP candidates per shot. Replaces raw SigLIP top-1 with the candidate whose keyframe best matches the shot's `motion_aware_query`. See [ADR-010](adr/010-shot-list-vision-judge-alignment.md).
+- **Key classes:**
+  - `VisionJudge` — Main class. `rerank(candidates, shot, keyframe_cache)` extracts keyframes for each candidate via `KeyframeCache`, sends them to Gemini vision with the `motion_aware_query`, and returns the reranked candidate list.
+- **Error handling:** Exponential backoff (2/4/8/16/32 s). `settings.vision_judge_on_error` controls whether a persistent failure falls back to SigLIP top-1 (default) or raises.
+- **Config:** `settings.enable_vision_judge` (bool, default False), `settings.vision_judge_top_k` (int, default 5 — candidates sent to judge), `settings.vision_judge_on_error` (str: `"fallback"` | `"raise"`, default `"fallback"`).
+
+### pipeline/keyframe_cache (Phase 2a)
+
+- **Path:** `src/pipeline/keyframe_cache.py`
+- **Status:** Implemented
+- **Purpose:** On-demand ffmpeg extraction of JPEG keyframes at `Shot.anchor_ts` timestamps, with persistent caching under `/tmp/creative_pipeline_keyframe_cache/`. Shared across VisionJudge calls to avoid redundant ffmpeg invocations when multiple shots reference the same asset.
+- **Key classes:**
+  - `KeyframeCache` — Main class. `get(asset_path, timestamp_s)` returns a local JPEG path, extracting via ffmpeg on cache miss.
+
+### pipeline/asset_selector — aligned path (Phase 2a)
+
+When `settings.enable_shot_planner` is True, `AssetSelector.select()` routes to `_select_all_shot_plan` instead of the baseline segment loop:
+
+- **`_select_all_shot_plan(shot_plan, segments, ...)`** — iterates shots rather than segments.
+- **`_select_for_shot(shot, ...)`** — runs a top-K SigLIP query using `shot.motion_aware_query`. If `enable_vision_judge` is True, passes candidates to `VisionJudge.rerank()` before picking the top result. Returns one clip per shot.
+- `SegmentAssets.shots` and `alternatives[]` are populated in this path; `replace_clip_in_selection` branches on provenance and recomputes trim specs from the originating `Shot`.
+- Style anchor modes (`first_clip`, `reference_clip`) are honored identically to the baseline path.
+- **Tuning flags:** `settings.retrieval_top_k` (int, default 10 — candidates per shot query).
 
 ### cli
 
@@ -374,12 +414,20 @@ graph TD
 flowchart LR
     Brief["CreativeBrief"] --> BP["BriefProcessor\n(LLM)"]
     BP --> PB["ProcessedBrief\n(segments + queries)"]
-    PB --> AS["AssetSelector\n(embeddings)"]
-    AS --> SR["SelectionResult\n(clips per segment)"]
+    PB --> TTS["VoiceoverGenerator\n(TTS)"]
+    TTS --> SP["ShotPlanner\n(LLM — if enabled)"]
+    SP --> AS["AssetSelector\n(per-shot retrieval\n+ VisionJudge rerank)"]
+    PB --> AS2["AssetSelector\n(baseline — if disabled)"]
+    AS --> SR["SelectionResult\n(clips per shot/segment)"]
+    AS2 --> SR
     SR --> Trim["_prepare_clips\n(trim to fit)"]
     Trim --> S1["Stage1Pipeline"]
     S1 --> Result["Stage2RenderResult\n(video + costs + traceability)"]
 ```
+
+**Aligned path** (when `enable_shot_planner=True`): BriefProcessor → TTS → ShotPlanner → AssetSelector (per-shot SigLIP retrieval + optional VisionJudge rerank) → Rendering. Adds 60–90 s wall clock per ad. See [ADR-010](adr/010-shot-list-vision-judge-alignment.md).
+
+**Feature flags:** `enable_shot_planner` (bool), `enable_vision_judge` (bool), `vision_judge_top_k` (int, candidates sent to judge), `vision_judge_on_error` (`"fallback"` | `"raise"`), `retrieval_top_k` (int, SigLIP candidates per shot). All default OFF — production pipeline unchanged until explicitly enabled.
 
 ### Streamlit UI (multi-step wizard)
 ```mermaid
