@@ -124,32 +124,19 @@ def _build_pipeline_runner():
 def _build_aligned_v1_runner():
     """Like _build_pipeline_runner but with ShotPlanner + VisionJudge enabled.
 
-    Flips enable_shot_planner and enable_vision_judge at call time so running
-    --variant baseline later in the same process still works correctly.
+    Uses PipelineRunner(tier=PipelineTier.ALIGNED) so the runner activates
+    shot-planner and vision-judge paths without mutating global settings.
     Returns a pipeline_runner that also emits 'shot_plan' in its result dict
     for use by the aligned_v1 Layer 1 retrieval fn.
     """
     from src.pipeline.brief_processor import CreativeBrief
     from src.ui.pipeline_runner import PipelineRunner
     from src.voiceover.segment_mapper import map_words_to_segments
-    from src.config import settings
+    from src.config import PipelineTier
 
     def _run(brief_dict: dict) -> dict:
-        # Snapshot and restore settings so back-to-back variant runs in the
-        # same Python process don't bleed aligned_v1 flags into baseline runs.
-        _old_shot_planner = settings.enable_shot_planner
-        _old_vision_judge = settings.enable_vision_judge
-        settings.enable_shot_planner = True
-        settings.enable_vision_judge = True
-        try:
-            return _run_inner(brief_dict)
-        finally:
-            settings.enable_shot_planner = _old_shot_planner
-            settings.enable_vision_judge = _old_vision_judge
-
-    def _run_inner(brief_dict: dict) -> dict:
         brief = CreativeBrief(**brief_dict)
-        runner = PipelineRunner()
+        runner = PipelineRunner(tier=PipelineTier.ALIGNED)
         try:
             # Stage 1a: parse brief → segments + queries
             processed = runner.process_brief(brief)
