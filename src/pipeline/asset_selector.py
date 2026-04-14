@@ -57,6 +57,7 @@ class SegmentAssets:
     clip_trim_specs: list[TrimSpec] = field(default_factory=list)
     per_asset_judge_scores: list[float] = field(default_factory=list)
     shots: list[Shot] | None = None  # Phase 2a: originating Shot per clip slot (shot-plan path only)
+    rewritten_segments: set[int] | None = None  # Phase 2c schema; populated by Phase 2d
 
 
 @dataclass

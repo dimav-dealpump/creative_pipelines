@@ -317,6 +317,16 @@ def render_segment_clips(
     """
     clip_overrides: list[dict] = []
 
+    # Phase 2c: rewritten segment badge
+    if (
+        sa.rewritten_segments is not None
+        and segment_index in sa.rewritten_segments
+    ):
+        st.markdown(
+            "🔄 **Rewritten**",
+            help="Narration for this segment was rewritten to improve clip availability.",
+        )
+
     # Show segment context: voiceover text and search queries
     st.markdown(f"*{sa.segment.segment_text}*")
     queries = ", ".join(sa.segment.visual_search_queries)

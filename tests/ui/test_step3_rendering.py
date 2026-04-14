@@ -141,3 +141,80 @@ class TestNeedsReviewWarning:
     def test_warning_not_shown_when_no_judge_score(self):
         calls = self._caption_texts(None)
         assert not any("⚠️" in c for c in calls)
+
+
+# ---------------------------------------------------------------------------
+# Task 6: rewritten segment badge
+# ---------------------------------------------------------------------------
+
+class TestRewrittenBadge:
+    """🔄 Rewritten badge renders when segment_index is in sa.rewritten_segments."""
+
+    def _mk_sa(self, rewritten_segments):
+        from src.pipeline.asset_selector import SegmentAssets
+        from src.pipeline.brief_processor import ScriptSegment
+        seg = ScriptSegment(
+            segment_text="Buy now and save big.",
+            segment_type="cta",
+            target_duration=3.0,
+            visual_search_queries=["product close-up"],
+            visual_style_hint="",
+        )
+        return SegmentAssets(
+            segment=seg,
+            assets=[_mk_asset()],
+            total_duration=3.0,
+            needs_trimming=False,
+            avg_content_score=0.7,
+            avg_style_score=0.7,
+            per_asset_content_scores=[0.7],
+            per_asset_style_scores=[0.7],
+            rewritten_segments=rewritten_segments,
+        )
+
+    def _mk_mock_st_for_segment(self):
+        mock_st = MagicMock()
+        mock_st.columns.return_value = [
+            MagicMock(__enter__=lambda s: s, __exit__=MagicMock(return_value=False)),
+            MagicMock(__enter__=lambda s: s, __exit__=MagicMock(return_value=False)),
+        ]
+        mock_st.checkbox.return_value = False
+        mock_st.session_state = MagicMock()
+        mock_st.session_state.get.return_value = None
+        return mock_st
+
+    def test_badge_shown_when_segment_in_set(self):
+        from src.ui.views.step3_helpers import render_segment_clips
+        mock_st = self._mk_mock_st_for_segment()
+        sa = self._mk_sa(rewritten_segments={0})
+        selection = MagicMock()
+        with patch("src.ui.views.step3_helpers.st", mock_st):
+            render_segment_clips(
+                segment_index=0,
+                sa=sa,
+                selection=selection,
+                default_transition=None,
+                global_clip_offset=0,
+            )
+        markdown_calls = [str(c) for c in mock_st.markdown.call_args_list]
+        assert any("🔄" in c and "Rewritten" in c for c in markdown_calls), (
+            f"Expected '🔄 Rewritten' in: {markdown_calls}"
+        )
+
+    def test_badge_hidden_when_rewritten_segments_is_none(self):
+        from src.ui.views.step3_helpers import render_segment_clips
+        mock_st = self._mk_mock_st_for_segment()
+        sa = self._mk_sa(rewritten_segments=None)
+        selection = MagicMock()
+        with patch("src.ui.views.step3_helpers.st", mock_st):
+            render_segment_clips(
+                segment_index=0,
+                sa=sa,
+                selection=selection,
+                default_transition=None,
+                global_clip_offset=0,
+            )
+        markdown_calls = [str(c) for c in mock_st.markdown.call_args_list]
+        assert not any("🔄" in c for c in markdown_calls), (
+            f"Unexpected '🔄' in: {markdown_calls}"
+        )
