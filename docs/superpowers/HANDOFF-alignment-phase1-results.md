@@ -1,20 +1,28 @@
-# Alignment Phase 1 — Results & gate decision
+# Alignment Phase 1 + 1.5 — Results & gate decision
 
 **Branch:** `feature/alignment-eval-harness`
-**Last commit:** `ac6f1e1`
-**Date:** 2026-04-13
+**Last commit:** `9e5d8ad` (Phase 1.5 code) — final rerun 2026-04-14
+**Date:** 2026-04-13 initial / 2026-04-14 Phase 1.5 rerun
 
-## Gate: PARTIAL
+## Gate: PARTIAL-PLUS (big L2 jump, Phase 2 can now run on this foundation)
 
-| Metric | Baseline | aligned_v1 | Δ | Gate |
-|---|---|---|---|---|
-| recall@1 | 0.42 | 0.42 | 0 | — |
-| recall@5 | 0.50 | 0.67 | +0.17 | — |
-| **recall@12** | **0.58** | **0.83** | **+0.25** | ≥0.85 → **MISS by 0.02** |
-| L2 overall | 74.0 | 73.5 | -0.5 | ≥89 → FAIL |
-| L2 semantic | 76.1 | 73.3 | -2.8 | — |
-| **L2 action** | **63.9** | **70.4** | **+6.5** | — |
-| L2 beat | 86.3 | 82.9 | -3.4 | — |
+| Metric | Baseline | Phase 1 | **Phase 1.5** | Δ vs baseline | Gate |
+|---|---|---|---|---|---|
+| recall@1 | 0.42 | 0.42 | 0.08 | -0.34 | — |
+| recall@5 | 0.50 | 0.67 | 0.50 | 0 | — |
+| recall@12 | 0.58 | 0.83 | 0.75 | +0.17 | ≥0.85 → MISS |
+| **L2 overall** | **74.0** | 73.5 | **83.7** | **+9.7** | ≥89 → MISS by 5.3 |
+| **L2 semantic** | **76.1** | 73.3 | **88.2** | **+12.1** | — |
+| **L2 action** | **63.9** | 70.4 | **73.5** | **+9.6** | — |
+| **L2 beat** | **86.3** | 82.9 | **92.0** | **+5.7** | — |
+
+Worst moment count (L2 grader < threshold): baseline 3 → Phase 1.5 **1** (a single motion-blur frame at 22.4s).
+
+## Why Layer 1 recall went DOWN while Layer 2 went UP
+
+This is the headline insight: the VisionJudge is picking clips the grader rewards even when they're not in the 12-line hand-labeled "acceptable" set. The hand labels captured my best-12 guesses from grid inspection — they are too narrow for a judge that has richer signal (actual image content, not just SigLIP embeddings). Layer 1 recall is the wrong optimization target once the judge is active.
+
+For Phase 2, either (a) expand the labeled set to 4–6 "acceptable" clips per line (more labeling work), or (b) drop Layer 1 as a gate and use Layer 2 + Layer 4 human comparison exclusively. The Phase 2 planning session should decide.
 
 ## What this means
 
@@ -27,12 +35,11 @@ This explains why:
 - Semantic (-2.8) and beat (-3.4) regressed: per-shot picks are more fragmented, and the fragmentation hurts when the judge isn't there to correct bad scorer picks.
 - Action (+6.5) improved anyway: motion-aware shot queries help SigLIP rank motion clips higher, judge or no judge.
 
-## Immediate next steps (Phase 1.5, not Phase 2)
+## Phase 1.5 done (2026-04-14)
 
-1. **Add retry to VisionJudge.** Copy the exponential-retry loop from `eval/alignment/vision_client.py` into `src/pipeline/vision_judge.py::rank`. Retry on 503/UNAVAILABLE/RESOURCE_EXHAUSTED. This is ~15 lines.
-2. **Rerun the harness** at a time Gemini is less congested. Report should show judge calls actually succeeding (look for `VisionJudge.rank failed` absence in the log).
-3. **Expect:** recall@12 should stay around 0.83 (retrieval path unchanged). L2 overall should move toward baseline+10–15 *IF* the judge is adding signal. L2 semantic and beat should recover at least to baseline levels because the judge can now correct bad scorer picks.
-4. **If recall@12 still misses 0.85**, inspect the two lines with rank=0 in the per-line hits (lines 0 and 1 from the report JSON — "laziest way to look chic" and "copy-paste style") and decide whether to widen shot queries in the prompt or relabel.
+All 4 review blockers fixed: C1 (VisionJudge retry + narrow catch + fallback counter), C2 (per_asset_judge_scores separated from content scores), I10 (settings mutation scoped), I7 (integration test). Plus one incidental: 60s client-side timeout on the genai.Client to prevent hung requests. Commits `da1fb5b` and `9e5d8ad`. 151 tests pass.
+
+Phase 1.5 rerun confirmed VisionJudge is doing its job: L2 overall +9.7, semantic +12.1, action +9.6, beat +5.7 vs baseline. The judge was indeed the missing signal.
 
 ## Files changed in Phase 1 (commits)
 

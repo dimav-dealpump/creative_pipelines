@@ -1,0 +1,155 @@
+{
+  "timestamp": "2026-04-14T09:15:32",
+  "variant": "aligned_v1",
+  "retrieval_metrics": {
+    "recall_at_1": 0.08333333333333333,
+    "recall_at_5": 0.5,
+    "recall_at_12": 0.75,
+    "per_line_hits": {
+      "0": 29,
+      "1": 5,
+      "2": 2,
+      "3": 2,
+      "4": 11,
+      "5": 1,
+      "6": 15,
+      "7": 5,
+      "8": 11,
+      "9": 3,
+      "10": 23,
+      "11": 6
+    },
+    "n_lines": 12
+  },
+  "reference_comparison": {
+    "side_by_side": "/Users/Dmytro/PycharmProjects/creative_pipeline/.worktrees/alignment-eval-harness/reports/aligned-v1-phase15-2026-04-14/reference_comparison/aligned_v1_vs_reference.mp4",
+    "markdown": "/Users/Dmytro/PycharmProjects/creative_pipeline/.worktrees/alignment-eval-harness/reports/aligned-v1-phase15-2026-04-14/reference_comparison/aligned_v1_vs_reference.md"
+  },
+  "alignment_report": {
+    "per_line": [
+      {
+        "line_index": 0,
+        "narration": "[smiling] Okay, here is literally the laziest way to look chic every day\u2014 [playfully] it\u2019s basically copy-pasting your style.",
+        "on_screen_asset_id": "c5ce3718-66bf-48fa-a001-d87eeeae22d0",
+        "timestamp_sec": 3.713,
+        "semantic_score": 95,
+        "action_score": 85,
+        "beat_score": 100,
+        "overall": 93,
+        "reasoning": "The visual perfectly depicts a 'chic' outfit as described, and the on-screen text aligns exactly with the narration line."
+      },
+      {
+        "line_index": 1,
+        "narration": "[sighs] I used to love shopping, but my wardrobe still felt...",
+        "on_screen_asset_id": "79cd2882-d895-4612-bbf9-a58c434f4d7b",
+        "timestamp_sec": 9.297562162162162,
+        "semantic_score": 95,
+        "action_score": 90,
+        "beat_score": 95,
+        "overall": 92,
+        "reasoning": "The visual perfectly captures the frustration mentioned in the narration with a matching shrugging gesture and perfectly timed text overlay."
+      },
+      {
+        "line_index": 2,
+        "narration": "[hesitates] random.",
+        "on_screen_asset_id": "674cf941-9426-4ead-bf49-45f1b1b65f8b",
+        "timestamp_sec": 11.742667567567567,
+        "semantic_score": 95,
+        "action_score": 85,
+        "beat_score": 98,
+        "overall": 92,
+        "reasoning": "The visual of the creator holding a messy, overflowing pile of mismatched clothes perfectly illustrates the concept of a 'random' wardrobe."
+      },
+      {
+        "line_index": 3,
+        "narration": "I had plenty of clothes, but nothing ever looked [emphasized] put together.",
+        "on_screen_asset_id": "b1022970-1be0-46b0-b9c1-9998eed60393",
+        "timestamp_sec": 14.580197297297296,
+        "semantic_score": 100,
+        "action_score": 85,
+        "beat_score": 90,
+        "overall": 92,
+        "reasoning": "The visual is a perfect literal representation of having 'plenty of clothes' in a messy, uncoordinated pile, exactly matching the narrative context."
+      },
+      {
+        "line_index": 4,
+        "narration": "[pause] Then I found Findies.",
+        "on_screen_asset_id": "83659c0d-06c2-44c5-b133-4f494241b467",
+        "timestamp_sec": 17.71959189189189,
+        "semantic_score": 100,
+        "action_score": 80,
+        "beat_score": 95,
+        "overall": 92,
+        "reasoning": "The visual perfectly matches the dialogue by showing the Findies App Store page at the exact moment the narrator mentions finding it."
+      },
+      {
+        "line_index": 5,
+        "narration": "[excited] You take this quick style quiz, and it gives you complete outfit templates built around *your* body type and budget.",
+        "on_screen_asset_id": "0b038607-6f35-4192-994e-5f2de0184fab",
+        "timestamp_sec": 22.368341463414634,
+        "semantic_score": 40,
+        "action_score": 20,
+        "beat_score": 85,
+        "overall": 43,
+        "reasoning": "While the text overlay matches the narration, the visual is a heavy motion blur that fails to actually depict an outfit template."
+      },
+      {
+        "line_index": 6,
+        "narration": "[chuckles] No more scrolling for hours or guessing what matches.",
+        "on_screen_asset_id": "81dd415f-a6a9-40a7-b3db-88d7e2c99b05",
+        "timestamp_sec": 28.05830081300813,
+        "semantic_score": 92,
+        "action_score": 30,
+        "beat_score": 80,
+        "overall": 68,
+        "reasoning": "The visual perfectly demonstrates 'what matches' with a curated outfit, but the line mentions 'scrolling' which is represented by a static frame."
+      },
+      {
+        "line_index": 7,
+        "narration": "It\u2019s all styled for me\u2014clothes, shoes, even accessories.",
+        "on_screen_asset_id": "10a9d0b9-3445-4329-9b1c-4d3dfbfbe80e",
+        "timestamp_sec": 31.651959349593497,
+        "semantic_score": 85,
+        "action_score": 80,
+        "beat_score": 90,
+        "overall": 84,
+        "reasoning": "The frame clearly shows the clothes and accessories mentioned, although the shoes are not visible in this specific crop."
+      },
+      {
+        "line_index": 8,
+        "narration": "[warmly] Just take the two-minute quiz and get your own personalized outfit ideas.",
+        "on_screen_asset_id": "ea81243f-9131-43f0-9a2b-5241f771659a",
+        "timestamp_sec": 35.785525423728814,
+        "semantic_score": 90,
+        "action_score": 85,
+        "beat_score": 95,
+        "overall": 90,
+        "reasoning": "The frame perfectly aligns with the narration as the subject showcases a complete outfit while the text overlay directly mirrors the spoken line."
+      },
+      {
+        "line_index": 9,
+        "narration": "[smiling] It\u2019s a total game changer.",
+        "on_screen_asset_id": "f72d6010-341d-48f7-9432-174ff5e154f0",
+        "timestamp_sec": 39.32052542372881,
+        "semantic_score": 90,
+        "action_score": 95,
+        "beat_score": 92,
+        "overall": 91,
+        "reasoning": "The woman's enthusiastic expression and hands-up gesture perfectly capture the 'game changer' sentiment, with the text overlay being well-timed."
+      }
+    ],
+    "overall": 83.7,
+    "semantic_avg": 88.2,
+    "action_avg": 73.5,
+    "beat_avg": 92.0,
+    "worst_moments": [
+      [
+        22.368341463414634,
+        "line 5: While the text overlay matches the narration, the visual is a heavy motion blur that fails to actually depict an outfit template."
+      ]
+    ],
+    "variant_name": "aligned_v1",
+    "output_path": "output/ad_20260414_122837.mp4",
+    "metadata": {}
+  }
+}
