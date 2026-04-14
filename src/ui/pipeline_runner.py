@@ -144,6 +144,7 @@ class PipelineRunner:
             vision_judge = VisionJudge(genai_client=genai_client)
         else:
             vision_judge = None
+        self._vision_judge = vision_judge  # Phase 2c: stored for single-clip re-score
         self.asset_selector = AssetSelector(
             top_k_per_query=settings.retrieval_top_k,
             vision_judge=vision_judge,
@@ -310,6 +311,44 @@ class PipelineRunner:
                 return asset.duration_seconds or 0.0
             sa.total_duration = sum(effective_dur(i, a) for i, a in enumerate(sa.assets))
         sa.needs_trimming = sa.total_duration > sa.segment.target_duration
+
+        # Phase 2c: re-run VisionJudge for Aligned tier shot-plan clips
+        from src.config import PipelineTier
+        _tier = getattr(self, "tier", None)
+        _vision_judge = getattr(self, "_vision_judge", None)
+        if (
+            _tier == PipelineTier.ALIGNED
+            and _vision_judge is not None
+            and sa.shots is not None
+            and clip_index < len(sa.shots)
+            and sa.shots[clip_index] is not None
+        ):
+            shot = sa.shots[clip_index]
+            try:
+                new_score = _vision_judge.score_single(
+                    asset=new_asset,
+                    visual_queries=shot.visual_queries,
+                    narration_excerpt=shot.narration_excerpt,
+                    database=self.database,
+                )
+                logger.info(
+                    "VisionJudge re-scored replacement clip %s: %.3f",
+                    new_asset.filename,
+                    new_score,
+                )
+                if clip_index < len(sa.per_asset_judge_scores):
+                    sa.per_asset_judge_scores[clip_index] = new_score
+                else:
+                    sa.per_asset_judge_scores.extend(
+                        [0.0] * (clip_index - len(sa.per_asset_judge_scores))
+                    )
+                    sa.per_asset_judge_scores.append(new_score)
+            except Exception:
+                logger.error(
+                    "VisionJudge.score_single failed for clip %s; keeping old score",
+                    new_asset.filename,
+                    exc_info=True,
+                )
 
         # Recalculate overall style coherence
         all_assets = [a for seg_a in selection.segment_assets for a in seg_a.assets]

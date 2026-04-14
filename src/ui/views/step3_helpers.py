@@ -352,15 +352,40 @@ def render_segment_clips(
         is_replacing = st.session_state.get(replacing_key) == j
         vo_slice = _estimate_voiceover_slice(sa.segment.segment_text, clip_durations, j)
 
+        # Phase 2c: extract shot and judge score for badge/excerpt rendering
+        from src.config import settings as _settings
+        shot = (
+            sa.shots[j]
+            if sa.shots is not None and j < len(sa.shots)
+            else None
+        )
+        judge_score = (
+            sa.per_asset_judge_scores[j]
+            if sa.per_asset_judge_scores and j < len(sa.per_asset_judge_scores)
+            else None
+        )
+
         if is_replacing:
             # Side-by-side: clip card on left, replacement panel on right
             col_left, col_right = st.columns([2, 3])
             with col_left:
-                replace_clicked = render_clip_card(asset, cs, ss, clip_key, voiceover_slice=vo_slice)
+                replace_clicked = render_clip_card(
+                    asset, cs, ss, clip_key,
+                    voiceover_slice=vo_slice,
+                    shot=shot,
+                    judge_score=judge_score,
+                    judge_review_threshold=_settings.judge_review_threshold,
+                )
             with col_right:
                 render_replacement_panel(segment_index, j, sa, selection)
         else:
-            replace_clicked = render_clip_card(asset, cs, ss, clip_key, voiceover_slice=vo_slice)
+            replace_clicked = render_clip_card(
+                asset, cs, ss, clip_key,
+                voiceover_slice=vo_slice,
+                shot=shot,
+                judge_score=judge_score,
+                judge_review_threshold=_settings.judge_review_threshold,
+            )
 
         if replace_clicked:
             # Toggle: click again to collapse
