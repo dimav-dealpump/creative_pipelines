@@ -122,11 +122,18 @@ class PipelineRunner:
     exclusively through this class.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, tier: "PipelineTier | None" = None) -> None:
+        from src.config import PipelineTier as _Tier
+        effective_tier = tier if tier is not None else settings.pipeline_tier
+        _enable_vision_judge = effective_tier == _Tier.ALIGNED
+
+        logger.info("PipelineRunner starting with tier=%s", effective_tier.value)
+        self.tier = effective_tier
+
         self.database = AssetDatabase(settings.database_url)
         self.embedding_service = EmbeddingService()
         self.brief_processor = BriefProcessor()
-        if settings.enable_vision_judge:
+        if _enable_vision_judge:
             from google import genai
             from google.genai.types import HttpOptions
             from src.pipeline.vision_judge import VisionJudge
@@ -172,7 +179,7 @@ class PipelineRunner:
         """Decompose each script segment into per-shot units aligned to word timestamps.
 
         Runs between generate_voiceover and select_assets when
-        ``settings.enable_shot_planner`` is True (feature-flagged OFF by default).
+        ``self.tier == PipelineTier.ALIGNED`` (feature-flagged OFF by default).
         """
         from src.pipeline.llm_provider import GeminiProvider
         seg_vos = map_words_to_segments(
