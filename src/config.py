@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     shot_planner_target_seconds: float = 1.5
     vision_judge_top_k: int = 12
     vision_judge_on_error: Literal["fail", "fallback"] = "fallback"
+    judge_review_threshold: float = 0.65
 
     @property
     def enable_shot_planner(self) -> bool:
