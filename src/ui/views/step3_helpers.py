@@ -5,6 +5,28 @@ import streamlit as st
 
 
 # ---------------------------------------------------------------------------
+# Judge score badge helper (pure function — no Streamlit; unit-testable)
+# ---------------------------------------------------------------------------
+
+def _judge_score_badge(score: float | None, threshold: float = 0.65) -> tuple[str, str]:
+    """Return ``(label, color)`` for a judge score badge.
+
+    Tiers:
+      - score >= 0.85                 → green  ("High confidence")
+      - threshold <= score < 0.85     → orange ("Moderate")
+      - 0 <= score < threshold        → red    ("Low confidence — review")
+      - score is None                 → gray   ("No judge / Fast tier")
+    """
+    if score is None:
+        return "no judge", "gray"
+    if score >= 0.85:
+        return f"{score:.2f}", "green"
+    if score >= threshold:
+        return f"{score:.2f}", "orange"
+    return f"{score:.2f}", "red"
+
+
+# ---------------------------------------------------------------------------
 # Clip card
 # ---------------------------------------------------------------------------
 
