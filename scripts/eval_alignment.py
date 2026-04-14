@@ -111,6 +111,7 @@ def _build_pipeline_runner():
                 "start_sec":      seg_cursor,
                 "end_sec":        seg_cursor + seg_duration,
                 "clip_intervals": clip_intervals,
+                "segment_id":     seg.segment_id,
             })
             seg_cursor += seg_duration
 
@@ -207,6 +208,7 @@ def _build_aligned_v1_runner():
                 "start_sec":      seg_cursor,
                 "end_sec":        seg_cursor + seg_duration,
                 "clip_intervals": clip_intervals,
+                "segment_id":     seg.segment_id,
             })
             seg_cursor += seg_duration
 
@@ -258,7 +260,7 @@ def _build_aligned_v1_retrieval_fn_factory(labeled_set_path: Path):
         for seg_idx, seg in enumerate(segment_timelines):
             narration = seg["narration_text"]
             seg_lines = _split_lines(narration)
-            seg_shots = shot_plan.shots_for_segment(seg_idx)
+            seg_shots = shot_plan.shots_for_segment(seg["segment_id"])
             for i in range(len(seg_lines)):
                 line_idx = cursor_line_idx + i
                 shots_for_line[line_idx] = seg_shots
