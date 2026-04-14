@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from src.captions.ass_generator import CaptionStyle
 from src.pipeline.llm_provider import LLMProvider, create_llm_provider
@@ -183,6 +184,7 @@ class ScriptSegment:
     target_duration: float
     visual_search_queries: list[str]
     visual_style_hint: str
+    segment_id: str = field(default_factory=lambda: str(uuid4()))
 
 
 @dataclass
