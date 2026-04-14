@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.config import PipelineTier
+
 # Default values for all session state keys
 _DEFAULTS: dict[str, Any] = {
     "wizard_step": 1,
@@ -18,6 +20,7 @@ _DEFAULTS: dict[str, Any] = {
     "generated_video_id": None,
     "intermediate_id": None,
     "_editing_captions": False,
+    "pipeline_tier": PipelineTier.FAST.value,  # "fast"
 }
 
 # Keys to clear when resetting to a given step

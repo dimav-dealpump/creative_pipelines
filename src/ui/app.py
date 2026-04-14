@@ -13,6 +13,7 @@ if _PROJECT_ROOT not in sys.path:
 
 import streamlit as st  # noqa: E402
 
+from src.config import PipelineTier  # noqa: E402
 from src.pipeline.intermediates import cleanup_stale_intermediates  # noqa: E402
 from src.ui.pipeline_runner import PipelineRunner, get_voice_meta, TTS_MODEL_OPTIONS  # noqa: E402
 from src.ui.state import init_state  # noqa: E402
@@ -24,14 +25,18 @@ logger = logging.getLogger(__name__)
 class _ManagedRunner(PipelineRunner):
     """PipelineRunner with __del__ for st.cache_resource cleanup."""
 
+    def __init__(self, tier: PipelineTier = PipelineTier.FAST) -> None:
+        self._tier = tier
+        super().__init__(tier=tier)
+
     def __del__(self) -> None:
         self.close()
 
 
 @st.cache_resource
-def get_runner() -> _ManagedRunner:
-    """Create a singleton PipelineRunner (cached across reruns, auto-cleanup)."""
-    return _ManagedRunner()
+def get_runner(tier: str = PipelineTier.FAST.value) -> _ManagedRunner:
+    """Create a PipelineRunner for the given tier (cached per-tier)."""
+    return _ManagedRunner(tier=PipelineTier(tier))
 
 
 ALLOWED_DOMAIN = "dealpump.co"
@@ -65,10 +70,11 @@ def main() -> None:
     init_state(st.session_state)
 
     # Store runner in session state for pages to access
-    if st.session_state.get("pipeline_runner") is None:
-        st.session_state["pipeline_runner"] = get_runner()
-        # Clean up stale intermediates on first load
+    selected_tier = st.session_state.get("pipeline_tier", PipelineTier.FAST.value)
+    st.session_state["pipeline_runner"] = get_runner(tier=selected_tier)
+    if st.session_state.get("_first_load") is None:
         cleanup_stale_intermediates()
+        st.session_state["_first_load"] = True
 
     runner: PipelineRunner = st.session_state["pipeline_runner"]
 
@@ -121,6 +127,28 @@ def main() -> None:
 
     if st.session_state.get("anchor_mode") == "reference_clip":
         st.sidebar.text_input("Reference Video Path", key="reference_path")
+
+    # --- Quality Tier selector ---
+    _TIER_OPTIONS: dict[str, str] = {
+        "Fast (default)": PipelineTier.FAST.value,
+        "Aligned (higher quality, slower)": PipelineTier.ALIGNED.value,
+    }
+    _tier_label = st.sidebar.radio(
+        "Quality Tier",
+        list(_TIER_OPTIONS.keys()),
+        index=0,
+        key="pipeline_tier_label",
+        help="Aligned mode adds ~60-90s per ad via shot planning and vision-based clip reranking.",
+    )
+    selected_tier = _TIER_OPTIONS[_tier_label]
+    st.session_state["pipeline_tier"] = selected_tier
+
+    if selected_tier == PipelineTier.ALIGNED.value:
+        st.sidebar.info(
+            "Aligned mode makes ~5-15 Gemini vision calls per ad. "
+            "Estimated cost: **$0.02-0.05 per ad**."
+        )
+    # --- end Quality Tier ---
 
     st.sidebar.text_input("Tags (comma-separated)", key="tags_input")
 
