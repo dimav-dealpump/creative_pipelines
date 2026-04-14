@@ -125,3 +125,83 @@ def test_plan_brief_keys_by_segment_id_not_position():
     plan = planner.plan_brief(segments_with_timing, target_cut_seconds=1.0)
     assert "uuid-abc-123" in plan.shots_by_segment
     assert 0 not in plan.shots_by_segment
+
+
+def test_rejects_zero_segment_duration():
+    fake_llm = MagicMock()
+    planner = ShotPlanner(llm_provider=fake_llm, prompt_path="prompts/shot_planner.md")
+    with pytest.raises(ValueError, match="segment_duration"):
+        planner.plan_segment(
+            segment_text="hi", word_timestamps=[_ts("hi", 0, 1)],
+            target_cut_seconds=1.0, segment_duration=0.0,
+        )
+    fake_llm.call.assert_not_called()
+
+
+def test_rejects_non_monotonic_shot_starts():
+    fake_llm = MagicMock()
+    fake_llm.call.return_value = (
+        {"shots": [
+            {"start_sec": 1.0, "end_sec": 2.0, "narration_excerpt": "b",
+             "visual_queries": ["q"]},
+            {"start_sec": 0.0, "end_sec": 1.0, "narration_excerpt": "a",
+             "visual_queries": ["q"]},
+        ]},
+        0.0,
+    )
+    planner = ShotPlanner(llm_provider=fake_llm, prompt_path="prompts/shot_planner.md")
+    with pytest.raises(ValueError, match="monotonic"):
+        planner.plan_segment(
+            segment_text="a b", word_timestamps=[_ts("a", 0, 1), _ts("b", 1, 2)],
+            target_cut_seconds=1.0, segment_duration=2.0,
+        )
+
+
+def test_rejects_negative_shot_duration():
+    fake_llm = MagicMock()
+    fake_llm.call.return_value = (
+        {"shots": [
+            {"start_sec": 1.0, "end_sec": 0.5, "narration_excerpt": "x",
+             "visual_queries": ["q"]},
+        ]},
+        0.0,
+    )
+    planner = ShotPlanner(llm_provider=fake_llm, prompt_path="prompts/shot_planner.md")
+    with pytest.raises(ValueError, match="duration"):
+        planner.plan_segment(
+            segment_text="x", word_timestamps=[_ts("x", 0, 2)],
+            target_cut_seconds=1.0, segment_duration=2.0,
+        )
+
+
+def test_rejects_empty_visual_queries():
+    fake_llm = MagicMock()
+    fake_llm.call.return_value = (
+        {"shots": [
+            {"start_sec": 0.0, "end_sec": 2.0, "narration_excerpt": "x",
+             "visual_queries": []},
+        ]},
+        0.0,
+    )
+    planner = ShotPlanner(llm_provider=fake_llm, prompt_path="prompts/shot_planner.md")
+    with pytest.raises(ValueError, match="visual_queries"):
+        planner.plan_segment(
+            segment_text="x", word_timestamps=[_ts("x", 0, 2)],
+            target_cut_seconds=1.0, segment_duration=2.0,
+        )
+
+
+def test_rejects_missing_json_keys():
+    fake_llm = MagicMock()
+    fake_llm.call.return_value = (
+        {"shots": [
+            {"start_sec": 0.0, "end_sec": 2.0, "visual_queries": ["q"]},  # missing narration_excerpt
+        ]},
+        0.0,
+    )
+    planner = ShotPlanner(llm_provider=fake_llm, prompt_path="prompts/shot_planner.md")
+    with pytest.raises(ValueError, match="narration_excerpt"):
+        planner.plan_segment(
+            segment_text="x", word_timestamps=[_ts("x", 0, 2)],
+            target_cut_seconds=1.0, segment_duration=2.0,
+        )

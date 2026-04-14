@@ -62,7 +62,9 @@ class ShotPlanner:
         segment_duration: float,
     ) -> list[Shot]:
         if segment_duration <= 0:
-            return []
+            raise ValueError(
+                f"segment_duration must be > 0, got {segment_duration}"
+            )
         if target_cut_seconds >= segment_duration:
             return [Shot(
                 index=0, start_sec=0.0, end_sec=segment_duration,
@@ -88,17 +90,40 @@ class ShotPlanner:
         if not raw_shots:
             raise ValueError("ShotPlanner LLM returned empty shots")
 
+        required_keys = {"start_sec", "end_sec", "narration_excerpt", "visual_queries"}
         shots: list[Shot] = []
         for i, rs in enumerate(raw_shots):
+            missing = required_keys - rs.keys()
+            if missing:
+                raise ValueError(
+                    f"shot {i} missing required key(s): {sorted(missing)}"
+                )
+            visual_queries = [str(q) for q in rs["visual_queries"]]
+            if not visual_queries:
+                raise ValueError(f"shot {i} has empty visual_queries")
+            start_sec = float(rs["start_sec"])
+            end_sec = float(rs["end_sec"])
+            if end_sec <= start_sec:
+                raise ValueError(
+                    f"shot {i} has non-positive duration: start={start_sec} end={end_sec}"
+                )
             shots.append(Shot(
                 index=i,
-                start_sec=float(rs["start_sec"]),
-                end_sec=float(rs["end_sec"]),
+                start_sec=start_sec,
+                end_sec=end_sec,
                 narration_excerpt=str(rs["narration_excerpt"]),
-                visual_queries=[str(q) for q in rs["visual_queries"]],
+                visual_queries=visual_queries,
             ))
 
-        # Validate coverage: shots must span [0, segment_duration] contiguously.
+        # Monotonic starts
+        for a, b in zip(shots, shots[1:]):
+            if b.start_sec < a.start_sec:
+                raise ValueError(
+                    f"shot starts not monotonic: {a.index} starts at {a.start_sec}, "
+                    f"{b.index} starts at {b.start_sec}"
+                )
+
+        # Coverage: shots must span [0, segment_duration] contiguously.
         if abs(shots[0].start_sec) > COVERAGE_TOLERANCE_SEC:
             raise ValueError(f"ShotPlan coverage: first shot starts at {shots[0].start_sec}")
         if abs(shots[-1].end_sec - segment_duration) > COVERAGE_TOLERANCE_SEC:
