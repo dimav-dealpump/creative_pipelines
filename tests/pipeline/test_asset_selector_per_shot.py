@@ -170,3 +170,60 @@ def test_vision_judge_none_keeps_scorer_top1():
     )
     # Fix 2: no judge fired, so judge scores list must be empty.
     assert sa.per_asset_judge_scores == []
+
+
+def test_select_all_shot_plan_plumbs_style_anchor_first_clip(monkeypatch):
+    """When anchor_mode='first_clip', the shot-plan path must pass a non-None
+    style_anchor into _select_for_shot_plan (derived from the hook segment's
+    first asset). Today it hardcodes None — this test pins the fix."""
+    from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult
+    from src.pipeline.brief_processor import ScriptSegment, StyleConfig
+    from src.pipeline.shot_planner import ShotPlan, Shot
+    import numpy as np
+
+    selector = AssetSelector()
+
+    seg1 = ScriptSegment(
+        segment_text="hook", segment_type="hook", target_duration=2.0,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+    seg2 = ScriptSegment(
+        segment_text="body", segment_type="body", target_duration=2.0,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+    shot = Shot(index=0, start_sec=0.0, end_sec=2.0, narration_excerpt="x", visual_queries=["q"])
+    shot_plan = ShotPlan(shots_by_segment={seg1.segment_id: [shot], seg2.segment_id: [shot]})
+
+    captured_style_anchors: list = []
+
+    def fake_select_for_shot_plan(*, segment, shots, database, embedding_service,
+                                  style_anchor, style_consistency, selected_asset_ids, tags=None):
+        captured_style_anchors.append(style_anchor)
+        from src.assets.database import AssetRecord
+        from uuid import uuid4 as _uuid4
+        fake_asset = AssetRecord(
+            id=_uuid4(), file_path="x.mp4", filename="x.mp4", duration_seconds=2.0,
+            content_embedding=np.ones(1152, dtype=np.float32),
+            style_embedding=np.ones(1152, dtype=np.float32),
+        )
+        return SegmentAssets(
+            segment=segment, assets=[fake_asset],
+            total_duration=2.0, needs_trimming=False,
+            avg_content_score=0.5, avg_style_score=0.5,
+            per_asset_content_scores=[0.5], per_asset_style_scores=[0.5],
+        )
+
+    monkeypatch.setattr(selector, "_select_for_shot_plan", fake_select_for_shot_plan)
+
+    style_cfg = StyleConfig(consistency=0.5, anchor_mode="first_clip", reference_path=None, tags=[])
+    selector._select_all_shot_plan(
+        segments=[seg1, seg2], shot_plan=shot_plan,
+        database=MagicMock(), embedding_service=MagicMock(),
+        style_config=style_cfg,
+    )
+    # The first (hook) segment has no prior anchor, so None is acceptable.
+    # The second segment must see the style_embedding from the hook's first asset.
+    assert len(captured_style_anchors) == 2
+    assert captured_style_anchors[1] is not None, (
+        "second segment must receive a non-None style_anchor from the hook clip"
+    )

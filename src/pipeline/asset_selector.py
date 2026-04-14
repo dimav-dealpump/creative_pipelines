@@ -295,42 +295,100 @@ class AssetSelector:
     ) -> SelectionResult:
         """Dispatch per-shot retrieval for all segments using a ShotPlan.
 
-        For segments that have no shots in the plan, falls back to
-        _select_for_segment with no style anchor.
+        Style anchor handling mirrors the segment-level modes:
+          * reference_clip: compute anchor from external reference file up-front
+          * first_clip:     pick hook segment first, derive anchor from its first asset
+          * average:        not yet supported with shot plan — proceeds without anchor
+          * none:           no style anchoring
         """
+        anchor_mode = style_config.anchor_mode
         selected_asset_ids: set[UUID] = set()
-        segment_assets_list: list[SegmentAssets] = []
+        segment_assets_map: dict[str, SegmentAssets] = {}
+        style_anchor: np.ndarray | None = None
+        style_anchor_asset_id: UUID | None = None
 
-        for seg in segments:
+        if anchor_mode == "reference_clip":
+            if style_config.reference_path is None:
+                raise ValueError("reference_clip mode requires reference_path, got None")
+            if not style_config.reference_path.exists():
+                raise FileNotFoundError(
+                    f"Reference clip not found: {style_config.reference_path}"
+                )
+            style_anchor = embedding_service.compute_style_vector(style_config.reference_path)
+
+        def _select_one(seg, style_anchor_for_seg):
             shots = shot_plan.shots_for_segment(seg.segment_id)
             if shots:
-                sa = self._select_for_shot_plan(
+                return self._select_for_shot_plan(
                     segment=seg, shots=shots,
                     database=database, embedding_service=embedding_service,
-                    style_anchor=None,
+                    style_anchor=style_anchor_for_seg,
                     style_consistency=style_config.consistency,
                     selected_asset_ids=selected_asset_ids,
                     tags=style_config.tags,
                 )
-            else:
-                sa = self._select_for_segment(
-                    segment=seg, database=database, embedding_service=embedding_service,
-                    style_anchor=None, style_consistency=style_config.consistency,
-                    selected_asset_ids=selected_asset_ids,
-                    candidates_per_query=self.candidates_per_query,
-                    tags=style_config.tags,
-                )
-            segment_assets_list.append(sa)
-            for a in sa.assets:
+            return self._select_for_segment(
+                segment=seg, database=database, embedding_service=embedding_service,
+                style_anchor=style_anchor_for_seg, style_consistency=style_config.consistency,
+                selected_asset_ids=selected_asset_ids,
+                candidates_per_query=self.candidates_per_query,
+                tags=style_config.tags,
+            )
+
+        if anchor_mode == "first_clip":
+            hook_idx = 0
+            for i, seg in enumerate(segments):
+                if seg.segment_type == "hook":
+                    hook_idx = i
+                    break
+            hook_seg = segments[hook_idx]
+            hook_sa = _select_one(hook_seg, None)
+            segment_assets_map[hook_seg.segment_id] = hook_sa
+            for a in hook_sa.assets:
                 if a.id:
                     selected_asset_ids.add(a.id)
+                if style_anchor is None and a.style_embedding is not None:
+                    style_anchor = a.style_embedding
+                    style_anchor_asset_id = a.id
+            if style_anchor is None:
+                logger.warning(
+                    "No style_embedding on hook assets; shot-plan path proceeds without style anchor"
+                )
+            for seg in segments:
+                if seg.segment_id == hook_seg.segment_id:
+                    continue
+                sa = _select_one(seg, style_anchor)
+                segment_assets_map[seg.segment_id] = sa
+                for a in sa.assets:
+                    if a.id:
+                        selected_asset_ids.add(a.id)
+        else:
+            for seg in segments:
+                sa = _select_one(seg, style_anchor)
+                segment_assets_map[seg.segment_id] = sa
+                for a in sa.assets:
+                    if a.id:
+                        selected_asset_ids.add(a.id)
+
+        segment_assets_list = [segment_assets_map[seg.segment_id] for seg in segments]
 
         all_assets = [a for sa in segment_assets_list for a in sa.assets]
+
+        all_query_embeddings = []
+        for seg in segments:
+            all_query_embeddings.append([
+                embedding_service.embed_text(q) for q in seg.visual_search_queries
+            ])
+
+        effective_mode = anchor_mode if anchor_mode in ("first_clip", "reference_clip") else "none"
         return SelectionResult(
             segment_assets=segment_assets_list,
-            style_anchor_asset_id=None,
+            style_anchor_asset_id=style_anchor_asset_id,
             style_coherence_score=self._compute_coherence(all_assets),
-            anchor_mode="none",
+            anchor_mode=effective_mode,
+            reference_path=style_config.reference_path if anchor_mode == "reference_clip" else None,
+            query_embeddings_per_segment=all_query_embeddings,
+            style_anchor_embedding=style_anchor,
         )
 
     def _select_for_shot_plan(
