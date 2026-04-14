@@ -131,3 +131,42 @@ class VisionJudge:
         ]
         verdicts.sort(key=lambda x: x.score, reverse=True)
         return verdicts
+
+    def score_single(
+        self,
+        asset: "AssetRecord",
+        visual_queries: list[str],
+        narration_excerpt: str,
+        database,
+    ) -> float:
+        """Score one asset against a shot's visual queries and narration.
+
+        Reuses JUDGE_SYSTEM_PROMPT verbatim (same as batch ranking).
+        Returns a normalized float 0.0–1.0 (raw score / 100).
+        Returns 0.0 when rank produces no verdicts.
+        Raises on Gemini transport errors (caller is responsible for catch).
+
+        Args:
+            asset: The AssetRecord to score.
+            visual_queries: The shot's visual_queries list.
+            narration_excerpt: The shot's narration_excerpt string.
+            database: AssetDatabase instance used to look up keyframe paths.
+        """
+        kfs_map = database.get_keyframes_for_assets(
+            [asset.id] if asset.id else [],
+        )
+        kfs = kfs_map.get(asset.id) or []
+        keyframe_paths = [kf.file_path for kf in kfs]
+
+        candidate = JudgeCandidate(
+            asset_id=str(asset.id) if asset.id else "",
+            keyframe_paths=keyframe_paths,
+        )
+        verdicts = self.rank(
+            narration_excerpt=narration_excerpt,
+            visual_queries=visual_queries,
+            candidates=[candidate],
+        )
+        if not verdicts:
+            return 0.0
+        return verdicts[0].score / 100.0
