@@ -1,3 +1,4 @@
+from enum import Enum
 from typing import Literal
 
 from pydantic import field_validator
@@ -11,6 +12,16 @@ ELEVENLABS_MODEL_CHAR_LIMITS: dict[str, int] = {
     "eleven_turbo_v2": 10000,
     "eleven_monolingual_v1": 10000,
 }
+
+
+class PipelineTier(str, Enum):
+    """Quality tier for the pipeline.
+
+    FAST    — default; ShotPlanner and VisionJudge are disabled.
+    ALIGNED — ShotPlanner + VisionJudge enabled; ~60-90 s extra latency per ad.
+    """
+    FAST = "fast"
+    ALIGNED = "aligned"
 
 
 class Settings(BaseSettings):
@@ -42,11 +53,20 @@ class Settings(BaseSettings):
     google_drive_temp_dir: str = "/tmp/creative-pipeline"
     google_drive_max_file_size_gb: float = 10.0
     retrieval_top_k: int = 24
-    enable_shot_planner: bool = False
+    pipeline_tier: PipelineTier = PipelineTier.FAST
     shot_planner_target_seconds: float = 1.5
-    enable_vision_judge: bool = False
     vision_judge_top_k: int = 12
     vision_judge_on_error: Literal["fail", "fallback"] = "fallback"
+
+    @property
+    def enable_shot_planner(self) -> bool:
+        """True when pipeline_tier is ALIGNED."""
+        return self.pipeline_tier == PipelineTier.ALIGNED
+
+    @property
+    def enable_vision_judge(self) -> bool:
+        """True when pipeline_tier is ALIGNED."""
+        return self.pipeline_tier == PipelineTier.ALIGNED
 
 
 settings = Settings()
