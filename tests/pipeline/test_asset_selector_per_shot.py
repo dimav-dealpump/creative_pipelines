@@ -227,3 +227,64 @@ def test_select_all_shot_plan_plumbs_style_anchor_first_clip(monkeypatch):
     assert captured_style_anchors[1] is not None, (
         "second segment must receive a non-None style_anchor from the hook clip"
     )
+
+
+def test_shot_plan_populates_alternatives_and_shots():
+    """The shot-plan path must fill sa.alternatives and sa.shots 1:1 with picks."""
+    from src.pipeline.asset_selector import AssetSelector
+    from src.pipeline.brief_processor import ScriptSegment, StyleConfig
+    from src.pipeline.shot_planner import ShotPlan, Shot
+    from src.assets.database import AssetRecord
+    from uuid import uuid4 as _uuid4
+    import numpy as np
+
+    def _mk(i):
+        return AssetRecord(
+            id=_uuid4(),
+            file_path=f"a{i}.mp4",
+            filename=f"a{i}.mp4",
+            duration_seconds=3.0,
+            content_embedding=np.array([float(i)] * 1152, dtype=np.float32) / 10.0,
+            style_embedding=np.array([0.5] * 1152, dtype=np.float32),
+        )
+    pool = [_mk(i) for i in range(6)]
+
+    class FakeDB:
+        def search_by_content(self, embedding, limit, filters=None):
+            return pool
+        def get_keyframes_for_assets(self, ids):
+            return {aid: [] for aid in ids}
+
+    class FakeEmb:
+        def embed_text(self, q):
+            return np.ones(1152, dtype=np.float32)
+
+    selector = AssetSelector()
+
+    seg = ScriptSegment(
+        segment_text="hello",
+        segment_type="hook",
+        target_duration=3.0,
+        visual_search_queries=["q"],
+        visual_style_hint="",
+    )
+    shot = Shot(index=0, start_sec=0.0, end_sec=3.0, narration_excerpt="hello", visual_queries=["q"])
+    shot_plan = ShotPlan(shots_by_segment={seg.segment_id: [shot]})
+    style_cfg = StyleConfig(consistency=0.5, anchor_mode="none", reference_path=None, tags=[])
+
+    result = selector.select(
+        segments=[seg], style_config=style_cfg,
+        database=FakeDB(), embedding_service=FakeEmb(),
+        shot_plan=shot_plan,
+    )
+
+    sa = result.segment_assets[0]
+    assert sa.shots is not None, "shot-plan path must set sa.shots"
+    assert len(sa.shots) == len(sa.assets)
+    assert sa.shots[0] is shot
+    assert len(sa.alternatives) == 1
+    assert len(sa.alternatives[0]) > 0, "alternatives slot must be non-empty"
+    assert len(sa.per_alternative_content_scores) == 1
+    assert len(sa.per_alternative_content_scores[0]) == len(sa.alternatives[0])
+    assert len(sa.per_alternative_style_scores) == 1
+    assert len(sa.per_alternative_style_scores[0]) == len(sa.alternatives[0])

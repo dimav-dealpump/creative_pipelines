@@ -410,9 +410,14 @@ class AssetSelector:
         per_content: list[float] = []
         per_style: list[float] = []
         per_judge: list[float] = []
+        shots_for_picked: list = []  # list[Shot]
+        alternatives_per_slot: list[list[AssetRecord]] = []
+        alt_content_per_slot: list[list[float]] = []
+        alt_style_per_slot: list[list[float]] = []
 
         for shot in shots:
-            asset, content_score, style_score, anchor_ts, judge_score = self._select_for_shot(
+            (asset, content_score, style_score, anchor_ts, judge_score,
+             alts, alt_cs, alt_ss) = self._select_for_shot(
                 shot=shot, database=database, embedding_service=embedding_service,
                 style_anchor=style_anchor, style_consistency=style_consistency,
                 already_used=used, tags=tags,
@@ -425,6 +430,10 @@ class AssetSelector:
             per_style.append(style_score)
             if judge_score is not None:
                 per_judge.append(judge_score)
+            shots_for_picked.append(shot)
+            alternatives_per_slot.append(alts)
+            alt_content_per_slot.append(alt_cs)
+            alt_style_per_slot.append(alt_ss)
             clip_dur = asset.duration_seconds or 0.0
             anchor = anchor_ts if anchor_ts is not None else clip_dur / 2.0
             raw_start = anchor - shot.duration / 2.0
@@ -447,11 +456,12 @@ class AssetSelector:
             avg_style_score=sum(per_style) / len(per_style) if per_style else 0.0,
             per_asset_content_scores=per_content,
             per_asset_style_scores=per_style,
-            alternatives=[],
-            per_alternative_content_scores=[],
-            per_alternative_style_scores=[],
+            alternatives=alternatives_per_slot,
+            per_alternative_content_scores=alt_content_per_slot,
+            per_alternative_style_scores=alt_style_per_slot,
             clip_trim_specs=trim_specs,
             per_asset_judge_scores=per_judge,
+            shots=shots_for_picked,
         )
 
     def _select_for_shot(
@@ -463,15 +473,24 @@ class AssetSelector:
         style_consistency: float,
         already_used: set[UUID],
         tags: list[str] | None = None,
-    ) -> tuple[AssetRecord | None, float, float, float | None, float | None]:
-        """Retrieve top-K for one shot, score, return best unused asset.
+    ) -> tuple[
+        AssetRecord | None,
+        float,
+        float,
+        float | None,
+        float | None,
+        list[AssetRecord],
+        list[float],
+        list[float],
+    ]:
+        """Retrieve top-K for one shot, score, return best unused asset + runner-ups.
 
-        Returns (best_asset, content_score, style_score, anchor_ts, judge_score) or
-        (None, 0.0, 0.0, None, None) if nothing suitable is found.
+        Returns (best_asset, content_score, style_score, anchor_ts, judge_score,
+                 alternatives, alt_content_scores, alt_style_scores). The alternatives
+        list contains up to 5 runner-ups from the same shot's scored pool (excluding
+        the winner and anything already used). Scores are re-computed per-asset.
 
-        judge_score is verdict.score / 100.0 when the judge fires, or None otherwise.
-        content_score is always the raw scorer composite (not the judge score), so
-        scales remain separate across shots.
+        On miss: (None, 0.0, 0.0, None, None, [], [], []).
         """
         query_embeddings = [embedding_service.embed_text(q) for q in shot.visual_queries]
         candidates = self._fetch_candidates(
@@ -481,7 +500,7 @@ class AssetSelector:
         )
         valid = [a for a in candidates.values() if a.content_embedding is not None]
         if not valid:
-            return None, 0.0, 0.0, None, None
+            return None, 0.0, 0.0, None, None, [], [], []
 
         candidate_ids = [a.id for a in valid if a.id is not None]
         keyframes_map = database.get_keyframes_for_assets(candidate_ids)
@@ -500,9 +519,18 @@ class AssetSelector:
             scored.append(((score, anchor_ts), a))
 
         if not scored:
-            return None, 0.0, 0.0, None, None
+            return None, 0.0, 0.0, None, None, [], [], []
 
         scored.sort(key=lambda x: x[0][0], reverse=True)
+
+        def _build_alts(winner_id):
+            alts = [a for (_s, a) in scored if a.id != winner_id][:5]
+            alt_cs, alt_ss = [], []
+            for alt in alts:
+                kfs = keyframes_map.get(alt.id, [])
+                alt_cs.append(keyframe_content_score(query_embeddings, kfs, alt.content_embedding))
+                alt_ss.append(keyframe_style_score(style_anchor, kfs, alt.style_embedding))
+            return alts, alt_cs, alt_ss
 
         # Vision-judge reranker: optional, feature-flagged off by default.
         if self._vision_judge is not None and len(scored) >= 2:
@@ -511,13 +539,13 @@ class AssetSelector:
             top_k = scored[: self.vision_judge_top_k]
             candidates_for_judge = []
             for (score_tuple, asset) in top_k:
-                _score, anchor_ts = score_tuple
+                _score, anchor_ts_top = score_tuple
                 # Pick the keyframe closest to the anchor (the one that won
                 # the content match). Fall back to the first keyframe, then
                 # to the clip midpoint.
                 kfs = keyframes_map.get(asset.id, [])
-                if kfs and anchor_ts is not None:
-                    ts = min(kfs, key=lambda k: abs(k.timestamp_sec - anchor_ts)).timestamp_sec
+                if kfs and anchor_ts_top is not None:
+                    ts = min(kfs, key=lambda k: abs(k.timestamp_sec - anchor_ts_top)).timestamp_sec
                 elif kfs:
                     ts = kfs[0].timestamp_sec
                 else:
@@ -555,14 +583,17 @@ class AssetSelector:
                 )
                 if winner is not None:
                     (score_tuple, winner_asset) = winner
-                    scorer_composite, anchor_ts = score_tuple
+                    scorer_composite, anchor_ts_win = score_tuple
                     judge_score = verdict.score / 100.0
-                    # Return the scorer's composite as content_score to keep
-                    # scale separate from the judge score.
-                    return winner_asset, scorer_composite, 0.0, anchor_ts, judge_score
+                    alts, alt_cs, alt_ss = _build_alts(winner_asset.id)
+                    return (
+                        winner_asset, scorer_composite, 0.0, anchor_ts_win, judge_score,
+                        alts, alt_cs, alt_ss,
+                    )
 
         (best_score, anchor_ts), best = scored[0]
-        return best, best_score, 0.0, anchor_ts, None
+        alts, alt_cs, alt_ss = _build_alts(best.id)
+        return best, best_score, 0.0, anchor_ts, None, alts, alt_cs, alt_ss
 
     def _fill_duration(
         self,
