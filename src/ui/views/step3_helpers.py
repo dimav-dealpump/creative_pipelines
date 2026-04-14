@@ -63,10 +63,18 @@ def render_clip_card(
     style_score: float,
     clip_key: str,
     voiceover_slice: str = "",
+    shot: "Shot | None" = None,
+    judge_score: float | None = None,
+    judge_review_threshold: float = 0.65,
 ) -> bool:
     """Render a single clip card with video preview and scores.
 
     Returns True when the Replace button is clicked.
+
+    Phase 2c additions (all optional, default preserves pre-2c behavior):
+    - ``shot``: when set, renders a ``🎬 Shot: "..."`` narration excerpt caption.
+    - ``judge_score``: when set, appends a colored judge badge to the scores line.
+    - ``judge_review_threshold``: score below this triggers a ``⚠️`` warning caption.
     """
     col_video, col_info = st.columns([1, 3])
     with col_video:
@@ -77,13 +85,24 @@ def render_clip_card(
     with col_info:
         if voiceover_slice:
             st.markdown(f':blue["{voiceover_slice}"]')
+        if shot is not None:
+            excerpt = shot.narration_excerpt[:60]
+            if len(shot.narration_excerpt) > 60:
+                excerpt += "…"
+            st.caption(f'🎬 Shot: "{excerpt}"')
         st.caption(f"{asset.filename}")
         dur = asset.duration_seconds or 0.0
+        label, color = _judge_score_badge(judge_score, judge_review_threshold)
         st.caption(
             f"Duration: {dur:.1f}s  ·  "
             f"Content: {content_score:.2f}  ·  "
-            f"Style: {style_score:.2f}"
+            f"Style: {style_score:.2f}  ·  "
+            f"Judge: :{color}[{label}]"
         )
+        if judge_score is not None and judge_score < judge_review_threshold:
+            st.caption(
+                "⚠️ Judge confidence below threshold — review this clip before rendering."
+            )
         replace_clicked = st.button("Replace", key=f"replace_{clip_key}")
     return replace_clicked
 
