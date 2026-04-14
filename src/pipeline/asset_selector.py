@@ -56,6 +56,7 @@ class SegmentAssets:
     initial_clip_durations: list[float] = field(default_factory=list)
     clip_trim_specs: list[TrimSpec] = field(default_factory=list)
     per_asset_judge_scores: list[float] = field(default_factory=list)
+    shots: list[Shot] | None = None  # Phase 2a: originating Shot per clip slot (shot-plan path only)
 
 
 @dataclass
