@@ -113,3 +113,31 @@ class TestJudgeBadgeRendering:
     def test_gray_badge_when_no_judge_score(self):
         calls = self._caption_calls(None)
         assert any(":gray[no judge]" in c for c in calls), calls
+
+
+class TestNeedsReviewWarning:
+    def _caption_texts(self, judge_score, threshold=0.65):
+        from src.ui.views.step3_helpers import render_clip_card
+        mock_st = _mk_mock_st()
+        with patch("src.ui.views.step3_helpers.st", mock_st):
+            render_clip_card(
+                asset=_mk_asset(),
+                content_score=0.8,
+                style_score=0.7,
+                clip_key="s0_c0",
+                judge_score=judge_score,
+                judge_review_threshold=threshold,
+            )
+        return [str(c) for c in mock_st.caption.call_args_list]
+
+    def test_warning_shown_when_score_below_threshold(self):
+        calls = self._caption_texts(0.52)
+        assert any("⚠️" in c for c in calls), f"Expected ⚠️: {calls}"
+
+    def test_warning_not_shown_when_score_above_threshold(self):
+        calls = self._caption_texts(0.71)
+        assert not any("⚠️" in c for c in calls)
+
+    def test_warning_not_shown_when_no_judge_score(self):
+        calls = self._caption_texts(None)
+        assert not any("⚠️" in c for c in calls)
