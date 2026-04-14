@@ -322,24 +322,24 @@ graph TD
 ### pipeline/shot_planner (Phase 2a — feature-flagged)
 
 - **Path:** `src/pipeline/shot_planner.py`
-- **Status:** Implemented; disabled by default (`settings.enable_shot_planner = False`)
+- **Status:** Implemented; disabled by default (`pipeline_tier=PipelineTier.FAST`). Enable via sidebar 'Quality Tier → Aligned'.
 - **Purpose:** LLM-driven decomposition of each `ScriptSegment` into fine-grained "shots" (~1.5 s units) aligned to voiceover word timestamps. Runs between TTS and asset selection when enabled. See [ADR-010](adr/010-shot-list-vision-judge-alignment.md).
 - **Key classes:**
   - `ShotPlanner` — Main class. `plan(segments, voiceover_result)` sends each segment's word timestamps to Gemini 2.5 Flash Preview and returns a `ShotPlan`. Retry on transient API errors.
   - `Shot` — Dataclass: `shot_id` (UUID4), `segment_id` (str, FK to `ScriptSegment.segment_id`), `motion_aware_query` (visual description tuned to the action beat), `anchor_ts` (float seconds — scoring timestamp within the selected clip), `start_ms` / `end_ms` (approximate narration window for this shot).
   - `ShotPlan` — Dataclass: `shots_by_segment` (dict[segment_id → list[Shot]]). Keyed by stable `segment_id`, not list position.
 - **Pipeline position (when enabled):** BriefProcessor → TTS → **ShotPlanner** → AssetSelector (per-shot path) → Rendering.
-- **Config:** `settings.enable_shot_planner` (bool, default False).
+- **Config:** `settings.pipeline_tier` (`PipelineTier.FAST` | `PipelineTier.ALIGNED`, default `FAST`).
 
 ### pipeline/vision_judge (Phase 2a — feature-flagged)
 
 - **Path:** `src/pipeline/vision_judge.py`
-- **Status:** Implemented; disabled by default (`settings.enable_vision_judge = False`)
+- **Status:** Implemented; disabled by default (`pipeline_tier=PipelineTier.FAST`). Enable via sidebar 'Quality Tier → Aligned'.
 - **Purpose:** Gemini vision-LLM reranker that inspects actual keyframe JPEGs to rerank top-K SigLIP candidates per shot. Replaces raw SigLIP top-1 with the candidate whose keyframe best matches the shot's `motion_aware_query`. See [ADR-010](adr/010-shot-list-vision-judge-alignment.md).
 - **Key classes:**
   - `VisionJudge` — Main class. `rerank(candidates, shot, keyframe_cache)` extracts keyframes for each candidate via `KeyframeCache`, sends them to Gemini vision with the `motion_aware_query`, and returns the reranked candidate list.
 - **Error handling:** Exponential backoff (2/4/8/16/32 s). `settings.vision_judge_on_error` controls whether a persistent failure falls back to SigLIP top-1 (default) or raises.
-- **Config:** `settings.enable_vision_judge` (bool, default False), `settings.vision_judge_top_k` (int, default 5 — candidates sent to judge), `settings.vision_judge_on_error` (str: `"fallback"` | `"raise"`, default `"fallback"`).
+- **Config:** `settings.pipeline_tier` (`PipelineTier.FAST` | `PipelineTier.ALIGNED`, default `FAST`), `settings.vision_judge_top_k` (int, default 5 — candidates sent to judge), `settings.vision_judge_on_error` (str: `"fallback"` | `"raise"`, default `"fallback"`).
 
 ### pipeline/keyframe_cache (Phase 2a)
 
@@ -351,10 +351,10 @@ graph TD
 
 ### pipeline/asset_selector — aligned path (Phase 2a)
 
-When `settings.enable_shot_planner` is True, `AssetSelector.select()` routes to `_select_all_shot_plan` instead of the baseline segment loop:
+When `settings.pipeline_tier == PipelineTier.ALIGNED`, `AssetSelector.select()` routes to `_select_all_shot_plan` instead of the baseline segment loop:
 
 - **`_select_all_shot_plan(shot_plan, segments, ...)`** — iterates shots rather than segments.
-- **`_select_for_shot(shot, ...)`** — runs a top-K SigLIP query using `shot.motion_aware_query`. If `enable_vision_judge` is True, passes candidates to `VisionJudge.rerank()` before picking the top result. Returns one clip per shot.
+- **`_select_for_shot(shot, ...)`** — runs a top-K SigLIP query using `shot.motion_aware_query`. If `pipeline_tier == PipelineTier.ALIGNED`, passes candidates to `VisionJudge.rerank()` before picking the top result. Returns one clip per shot.
 - `SegmentAssets.shots` and `alternatives[]` are populated in this path; `replace_clip_in_selection` branches on provenance and recomputes trim specs from the originating `Shot`.
 - Style anchor modes (`first_clip`, `reference_clip`) are honored identically to the baseline path.
 - **Tuning flags:** `settings.retrieval_top_k` (int, default 10 — candidates per shot query).
@@ -415,9 +415,9 @@ flowchart LR
     Brief["CreativeBrief"] --> BP["BriefProcessor\n(LLM)"]
     BP --> PB["ProcessedBrief\n(segments + queries)"]
     PB --> TTS["VoiceoverGenerator\n(TTS)"]
-    TTS --> SP["ShotPlanner\n(LLM — if enabled)"]
+    TTS --> SP["ShotPlanner\n(LLM — if pipeline_tier=ALIGNED)"]
     SP --> AS["AssetSelector\n(per-shot retrieval\n+ VisionJudge rerank)"]
-    PB --> AS2["AssetSelector\n(baseline — if disabled)"]
+    PB --> AS2["AssetSelector\n(baseline — if pipeline_tier=FAST)"]
     AS --> SR["SelectionResult\n(clips per shot/segment)"]
     AS2 --> SR
     SR --> Trim["_prepare_clips\n(trim to fit)"]
@@ -425,9 +425,9 @@ flowchart LR
     S1 --> Result["Stage2RenderResult\n(video + costs + traceability)"]
 ```
 
-**Aligned path** (when `enable_shot_planner=True`): BriefProcessor → TTS → ShotPlanner → AssetSelector (per-shot SigLIP retrieval + optional VisionJudge rerank) → Rendering. Adds 60–90 s wall clock per ad. See [ADR-010](adr/010-shot-list-vision-judge-alignment.md).
+**Aligned path** (when `pipeline_tier=ALIGNED`): BriefProcessor → TTS → ShotPlanner → AssetSelector (per-shot SigLIP retrieval + optional VisionJudge rerank) → Rendering. Adds 60–90 s wall clock per ad. See [ADR-010](adr/010-shot-list-vision-judge-alignment.md).
 
-**Feature flags:** `enable_shot_planner` (bool), `enable_vision_judge` (bool), `vision_judge_top_k` (int, candidates sent to judge), `vision_judge_on_error` (`"fallback"` | `"raise"`), `retrieval_top_k` (int, SigLIP candidates per shot). All default OFF — production pipeline unchanged until explicitly enabled.
+**Feature flags:** `pipeline_tier` (`PipelineTier.FAST` | `PipelineTier.ALIGNED`, default `FAST`) — quality tier selected via Streamlit sidebar radio. Aligned enables shot planning and vision-based reranking for higher quality at ~60–90 s extra latency per ad. Additional settings: `vision_judge_top_k` (int, candidates sent to judge), `vision_judge_on_error` (`"fallback"` | `"raise"`), `retrieval_top_k` (int, SigLIP candidates per shot). Default tier is `FAST` — production pipeline unchanged until switched to `ALIGNED`. Note: `ENABLE_SHOT_PLANNER` and `ENABLE_VISION_JUDGE` env vars are retired — use `PIPELINE_TIER=aligned` instead.
 
 ### Streamlit UI (multi-step wizard)
 ```mermaid

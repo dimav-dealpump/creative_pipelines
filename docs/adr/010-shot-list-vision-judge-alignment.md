@@ -1,5 +1,7 @@
 # ADR-010: Shot-List Decomposition + Vision-Judge Reranker for VO↔Video Alignment
 
+> **Update 2026-04-14:** Phase 2b replaced the two bool flags (`settings.enable_shot_planner`, `settings.enable_vision_judge`) with `PipelineTier`. Use `PIPELINE_TIER=aligned` or the Streamlit sidebar 'Quality Tier → Aligned' toggle to enable the aligned path. The flag names in the Decision and Consequences sections below reflect the original Phase 2a design.
+
 **Status:** Accepted  
 **Date:** 2026-04-14
 
