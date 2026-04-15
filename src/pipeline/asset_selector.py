@@ -26,6 +26,17 @@ logger = logging.getLogger(__name__)
 MIN_TAG_CANDIDATES = 10
 
 
+class ZeroClipsError(ValueError):
+    """Raised when the shot-plan path picks 0 clips for a segment."""
+
+    def __init__(self, segment_id: str, segment_text: str) -> None:
+        super().__init__(
+            f"ShotPlan path picked 0 clips for segment '{segment_text[:40]}'"
+        )
+        self.segment_id = segment_id
+        self.segment_text = segment_text
+
+
 @dataclass
 class TrimSpec:
     """Instruction for how to trim a picked asset clip.
@@ -444,8 +455,9 @@ class AssetSelector:
             ))
 
         if not picked:
-            raise ValueError(
-                f"ShotPlan path picked 0 clips for segment '{segment.segment_text[:40]}'"
+            raise ZeroClipsError(
+                segment_id=segment.segment_id,
+                segment_text=segment.segment_text,
             )
 
         return SegmentAssets(
