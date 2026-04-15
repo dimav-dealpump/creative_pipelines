@@ -847,15 +847,24 @@ def _render_step2() -> None:
                     )
                     seg.target_duration = sv.duration_seconds
 
-                with st.spinner("Selecting assets..."):
-                    selection = runner.select_assets(updated_segments, style_config)
+                # Update processed brief with edited segments before selection so
+                # run_aligned_selection receives the user's edits and the correct
+                # style_config (may differ from the initial process_brief run).
+                processed.segments[:] = updated_segments
+                processed.full_script = " ".join(e["text"] for e in edited)
+                processed.style_config = style_config
 
+                with st.spinner("Selecting assets..."):
+                    selection, vo_result, processed, _shot_plan = runner.run_aligned_selection(
+                        processed, vo_result, brief,
+                    )
+
+                # Persist returned objects — processed/vo_result may have been
+                # updated by the rewrite loop (ALIGNED tier).
                 st.session_state["voiceover_result"] = vo_result
                 st.session_state["edited_segments"] = edited
                 st.session_state["selection_result"] = selection
-                # Update processed brief with edited segments
-                processed.segments[:] = updated_segments
-                processed.full_script = " ".join(e["text"] for e in edited)
+                st.session_state["processed_brief"] = processed
                 # Clear render since assets changed
                 st.session_state["render_result"] = None
                 st.session_state["download_video_bytes"] = None
@@ -1102,13 +1111,21 @@ def _render_step3() -> None:
                     reference_path=brief.style_reference_path,
                     tags=parsed_tags,
                 )
+                # Propagate user-adjusted style params into processed before
+                # re-selection so run_aligned_selection picks them up.
+                processed.style_config = style_config
 
+                vo_result = st.session_state.get("voiceover_result")
                 with st.spinner("Re-selecting assets..."):
                     runner = _get_runner()
-                    selection = runner.select_assets(
-                        processed.segments, style_config,
+                    selection, vo_result, processed, _shot_plan = runner.run_aligned_selection(
+                        processed, vo_result, brief,
                     )
+                # Persist returned objects — processed/vo_result may have been
+                # updated by the rewrite loop (ALIGNED tier).
                 st.session_state["selection_result"] = selection
+                st.session_state["voiceover_result"] = vo_result
+                st.session_state["processed_brief"] = processed
                 st.session_state["render_result"] = None
                 st.session_state["download_video_bytes"] = None
                 st.rerun()
