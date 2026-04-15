@@ -121,13 +121,15 @@ class VisionJudge:
 
         # Raises json.JSONDecodeError on malformed response — intentional.
         data = json.loads(resp.text)
+        # Gemini occasionally returns a bare JSON array instead of {"verdicts": [...]}.
+        raw_verdicts = data if isinstance(data, list) else data.get("verdicts", [])
         verdicts = [
             JudgeVerdict(
                 asset_id=str(v["asset_id"]),
                 score=int(v["score"]),
                 reason=str(v.get("reason", "")),
             )
-            for v in data.get("verdicts", [])
+            for v in raw_verdicts
         ]
         verdicts.sort(key=lambda x: x.score, reverse=True)
         return verdicts
