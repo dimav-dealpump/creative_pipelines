@@ -183,6 +183,7 @@ class GeminiProvider:
                 config={
                     "system_instruction": system_prompt,
                     "response_mime_type": "application/json",
+                    "temperature": 0.0,
                 },
             )
 
