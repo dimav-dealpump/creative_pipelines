@@ -69,6 +69,8 @@ class SegmentAssets:
     per_asset_judge_scores: list[float] = field(default_factory=list)
     shots: list[Shot] | None = None  # Phase 2a: originating Shot per clip slot (shot-plan path only)
     rewritten_segments: set[int] | None = None  # Phase 2c schema; populated by Phase 2d
+    original_narration: str | None = None   # Phase 2d: text before rewrite
+    needs_review: bool = False              # Phase 2d: exhausted all rewrites
 
 
 @dataclass
