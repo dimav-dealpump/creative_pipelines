@@ -431,8 +431,9 @@ flowchart LR
 
 ### Phase 2c — UI badges + judge re-score on replacement
 
-**New config field:**
+**New config fields:**
 - `Settings.judge_review_threshold: float = 0.65` — threshold below which the `⚠️` needs-review badge fires on a clip card. Env var: `JUDGE_REVIEW_THRESHOLD`.
+- `Settings.rewrite_soft_threshold: float | None = None` — when set, segments with best judge score below this value trigger a narration rewrite after hard-failure retries are exhausted. Disabled by default.
 
 **New `SegmentAssets` field:**
 - `rewritten_segments: set[int] | None = None` — set of segment indices whose narration was rewritten by Phase 2d. `None` (default) suppresses the badge entirely. When populated, `render_segment_clips` renders a `🔄 Rewritten` badge in the segment header.
@@ -459,6 +460,27 @@ flowchart LR
 - Calls `score_single`; updates `sa.per_asset_judge_scores[clip_index]`.
 - On error: logs at ERROR, old score preserved, replacement still proceeds.
 - Fast tier path: unchanged, no latency added.
+
+### Phase 2d — narration rewrite loop (PipelineTier.ALIGNED only)
+
+**Phase 2d — narration rewrite loop (PipelineTier.ALIGNED only):**
+- `ZeroClipsError` (src/pipeline/asset_selector.py): typed ValueError subclass raised from
+  `_select_for_shot_plan` when the shot-planner path cannot pick any clip for a segment.
+  Carries `.segment_id` and `.segment_text`.
+- `NarrationRewriter` (src/pipeline/narration_rewriter.py): LLM wrapper that reads
+  `prompts/narration_rewriter.md` and rewrites a failing narration line to match what the
+  library can show. Rejects rewrites longer than 120% of the original word count.
+- `PipelineRunner._attempt_aligned_selection`: orchestration loop wrapping
+  `plan_shots` + `select_assets`. Catches `ZeroClipsError`, rewrites via `NarrationRewriter`,
+  regenerates TTS via `VoiceoverGenerator.regenerate_full_script`, retries.
+  `MAX_REWRITE_ATTEMPTS = 2` per run. Hook/CTA segments never rewritten.
+- `PipelineRunner.run_aligned_selection`: unified entry point; delegates to
+  `_attempt_aligned_selection` for ALIGNED tier, bypass for FAST tier.
+- On exhaustion (max rewrites or rewriter returns None), falls back to the non-shot-plan
+  path and sets `SegmentAssets.needs_review = True` on the affected segment.
+- New `SegmentAssets` fields: `original_narration: str | None` (set on any rewritten segment),
+  `needs_review: bool` (set on exhaustion).
+- Cost telemetry: `self.total_rewrite_cost_usd` logged at INFO on run completion.
 
 ### Streamlit UI (multi-step wizard)
 ```mermaid

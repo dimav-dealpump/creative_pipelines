@@ -54,3 +54,23 @@ Both ShotPlanner and VisionJudge are **feature-flagged off by default** (`settin
 - Phase 2a implementation plan: `docs/superpowers/plans/2026-04-14-alignment-phase2a.md`
 - Multi-vector keyframe embeddings (prerequisite): [ADR-009](009-multi-vector-keyframe-embeddings.md)
 - Voiceover-driven duration (Stage 2 flow): [ADR-005](005-voiceover-driven-duration.md)
+
+## Amendment — Phase 2d (2026-04-15)
+
+**Decision:** When `ZeroClipsError` fires during `_select_for_shot_plan`, the pipeline rewrites
+the failing segment's narration via `NarrationRewriter` (Gemini text LLM), regenerates full
+TTS, and retries shot selection. Hard cap: 2 rewrite attempts per run. Hook and CTA segments
+are never rewritten. A settings-gated soft-threshold pass (`settings.rewrite_soft_threshold`,
+default `None`) extends the same mechanism to successful-but-low-scoring selections.
+
+**Rationale:** Accepting low-quality visual matches (prior behavior) hurts output quality more
+than the extra 30-60 s latency per rewrite. Full TTS regeneration (vs. segment splice) chosen
+for simplicity; splice deferred to Phase 2e.
+
+**Consequences:**
+- `SegmentAssets` gains `original_narration: str | None` and `needs_review: bool`.
+- `src/pipeline/narration_rewriter.py` and `prompts/narration_rewriter.md` are new artifacts.
+- `settings.rewrite_soft_threshold` (default `None`) enables a second soft-failure trigger.
+- `PipelineRunner.run_aligned_selection` is the unified entry point harnesses and UI should use.
+- L2 regression guard: overall >= 89 on the alignment harness after landing (currently tracked
+  separately — see regression investigation task).
