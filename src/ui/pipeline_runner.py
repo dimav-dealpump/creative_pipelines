@@ -24,7 +24,13 @@ from src.assets.ingest import AssetIngestor
 from src.captions.ass_generator import CAPTION_PRESETS, CaptionStyle
 from src.config import settings
 from src.ffmpeg.transitions import TransitionEffect, TransitionType, get_available_transitions
-from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult, TrimSpec
+from src.pipeline.asset_selector import (
+    AssetSelector,
+    SegmentAssets,
+    SelectionResult,
+    TrimSpec,
+    ZeroClipsError,
+)
 from src.pipeline.shot_planner import ShotPlan, ShotPlanner
 from src.pipeline.transition_utils import (
     build_transitions_list,
@@ -43,6 +49,54 @@ from src.voiceover.elevenlabs_tts import VoiceoverResult, WordTimestamp
 from src.voiceover.segment_mapper import map_words_to_segments
 
 logger = logging.getLogger(__name__)
+
+# Phase 2d: max times we'll attempt to rewrite a failing segment's narration
+# before falling back to the non-shot-plan path.
+MAX_REWRITE_ATTEMPTS = 2
+
+
+def _replace_segment_text(processed: ProcessedBrief, segment_id: str, new_text: str) -> ProcessedBrief:
+    """Return a new ProcessedBrief with one segment's text replaced.
+
+    Pure function — does not mutate the input. ProcessedBrief and ScriptSegment
+    are dataclasses, so we use dataclasses.replace to clone.
+    """
+    new_segments = []
+    for seg in processed.segments:
+        if seg.segment_id == segment_id:
+            new_segments.append(dataclasses.replace(seg, segment_text=new_text))
+        else:
+            new_segments.append(seg)
+    new_full_script = " ".join(s.segment_text for s in new_segments)
+    return dataclasses.replace(processed, segments=new_segments, full_script=new_full_script)
+
+
+def _find_segment_assets(selection: SelectionResult, segment_id: str) -> SegmentAssets:
+    """Locate the SegmentAssets entry for the given segment_id."""
+    for sa in selection.segment_assets:
+        seg = getattr(sa, "segment", None)
+        if seg is not None and getattr(seg, "segment_id", None) == segment_id:
+            return sa
+    raise KeyError(f"SegmentAssets for segment_id={segment_id} not found")
+
+
+def _annotate_rewrites(
+    selection: SelectionResult,
+    updated_processed: ProcessedBrief,
+    original_processed: ProcessedBrief,
+) -> None:
+    """Set ``original_narration`` on SegmentAssets whose segment text was rewritten."""
+    original_by_id = {s.segment_id: s.segment_text for s in original_processed.segments}
+    updated_by_id = {s.segment_id: s.segment_text for s in updated_processed.segments}
+    for seg_id, new_text in updated_by_id.items():
+        orig_text = original_by_id.get(seg_id)
+        if orig_text is not None and orig_text != new_text:
+            try:
+                sa = _find_segment_assets(selection, seg_id)
+                sa.original_narration = orig_text
+            except KeyError:
+                pass
+
 
 # Re-export pipeline types for UI pages (so pages never import pipeline internals)
 __all__ = [
@@ -156,6 +210,8 @@ class PipelineRunner:
             embedding_service=self.embedding_service,
             assets_dir=settings.assets_dir,
         )
+        # Phase 2d: cumulative cost from narration-rewrite LLM calls across a run
+        self.total_rewrite_cost_usd: float = 0.0
 
     def close(self) -> None:
         """Release resources (database connections, etc.)."""
@@ -209,6 +265,178 @@ class PipelineRunner:
             segments, style_config, self.database, self.embedding_service,
             shot_plan=shot_plan,
         )
+
+    # ------------------------------------------------------------------
+    # Phase 2d: narration rewrite recovery loop
+    # ------------------------------------------------------------------
+
+    def _rewrite_segment(
+        self,
+        segment_id: str,
+        processed: ProcessedBrief,
+        brief: CreativeBrief,
+    ) -> str | None:
+        """Rewrite one failing body segment's narration via NarrationRewriter.
+
+        Returns the new text, or ``None`` if the segment is non-body, not found,
+        or the LLM rewrite failed/was rejected.
+        """
+        seg = next((s for s in processed.segments if s.segment_id == segment_id), None)
+        if seg is None:
+            return None
+        seg_type = getattr(seg, "segment_type", None)
+        seg_type_str = seg_type.value if hasattr(seg_type, "value") else str(seg_type)
+        if seg_type_str != "body":
+            logger.info("Skipping rewrite for non-body segment %s (type=%s)",
+                        segment_id, seg_type_str)
+            return None
+
+        # Ask the DB what it actually has for this segment's queries so the
+        # rewriter can pivot toward realistic visual content.
+        try:
+            query_embeddings = [
+                self.embedding_service.embed_text(q)
+                for q in getattr(seg, "visual_search_queries", []) or []
+            ]
+            candidates_map = self.asset_selector._fetch_candidates(
+                query_embeddings=query_embeddings,
+                database=self.database,
+                limit=self.asset_selector.top_k_per_query,
+                segment_target_duration=getattr(seg, "target_duration", 0.0),
+            )
+            candidates = list(candidates_map.values())
+        except Exception:
+            logger.warning("Failed to fetch rewrite candidates for %s", segment_id,
+                           exc_info=True)
+            candidates = []
+
+        available = [
+            {
+                "caption": getattr(c, "caption", None) or getattr(c, "filename", str(c)),
+                "content_score": float(getattr(c, "content_score", 0.0) or 0.0),
+            }
+            for c in candidates[:8]
+        ]
+
+        from src.pipeline.llm_provider import GeminiProvider
+        from src.pipeline.narration_rewriter import NarrationRewriter
+
+        llm_provider = GeminiProvider(model=settings.llm_model or None)
+        rewriter = NarrationRewriter(llm_provider)
+        result = rewriter.rewrite(
+            original_text=seg.segment_text,
+            failed_visual_queries=list(getattr(seg, "visual_search_queries", []) or []),
+            available_clips=available,
+            brief_goal=(
+                f"{getattr(brief, 'hook_text', '') or ''} "
+                f"{getattr(brief, 'creative_direction', '') or ''}"
+            ).strip(),
+            target_duration=float(getattr(seg, "target_duration", 3.0) or 3.0),
+        )
+        if result is None:
+            return None
+
+        if not hasattr(self, "total_rewrite_cost_usd"):
+            self.total_rewrite_cost_usd = 0.0
+        self.total_rewrite_cost_usd += rewriter.total_cost_usd
+        return result.rewritten_text
+
+    def _regenerate_voiceover(
+        self,
+        processed: ProcessedBrief,
+        brief: CreativeBrief,
+    ) -> VoiceoverResult:
+        """Regenerate the full voiceover after a narration rewrite.
+
+        Full regeneration is ~30s and wasteful for a single segment — TODO
+        (Phase 2e): per-segment splice so we only re-TTS the one changed line.
+        """
+        full_text = " ".join(s.segment_text for s in processed.segments)
+        voice_id = getattr(brief, "voice_id", None) or "default"
+        voice_settings = getattr(brief, "voice_settings", None)
+        model_id = getattr(brief, "tts_model", None)
+        return self.stage1.voiceover.regenerate_full_script(
+            full_script_text=full_text,
+            voice_id=voice_id,
+            voice_settings=voice_settings,
+            model_id=model_id,
+        )
+
+    def _attempt_aligned_selection(
+        self,
+        processed: ProcessedBrief,
+        voiceover_result: VoiceoverResult,
+        brief: CreativeBrief,
+    ) -> tuple[SelectionResult, VoiceoverResult, ProcessedBrief]:
+        """Run aligned-tier selection with ZeroClipsError → rewrite recovery.
+
+        Returns ``(selection, voiceover_result, processed)`` where the latter
+        two may be updated if any segment was rewritten.
+        """
+        total_rewrites = 0
+        current_processed = processed
+        current_vo = voiceover_result
+        selection: SelectionResult | None = None
+
+        while True:
+            shot_plan = self.plan_shots(current_processed, current_vo)
+            try:
+                selection = self.select_assets(
+                    current_processed.segments,
+                    current_processed.style_config,
+                    shot_plan=shot_plan,
+                )
+            except ZeroClipsError as e:
+                logger.warning("ZeroClipsError on segment %s: %s", e.segment_id, e)
+                if total_rewrites >= MAX_REWRITE_ATTEMPTS:
+                    logger.warning(
+                        "Max rewrites (%d) reached; falling back to non-shot-plan path",
+                        MAX_REWRITE_ATTEMPTS,
+                    )
+                    selection = self.select_assets(
+                        current_processed.segments,
+                        current_processed.style_config,
+                        shot_plan=None,
+                    )
+                    try:
+                        _find_segment_assets(selection, e.segment_id).needs_review = True
+                    except KeyError:
+                        pass
+                    break
+
+                new_text = self._rewrite_segment(e.segment_id, current_processed, brief)
+                if new_text is None:
+                    logger.warning(
+                        "Rewriter returned None for %s; falling back to non-shot-plan path",
+                        e.segment_id,
+                    )
+                    selection = self.select_assets(
+                        current_processed.segments,
+                        current_processed.style_config,
+                        shot_plan=None,
+                    )
+                    try:
+                        _find_segment_assets(selection, e.segment_id).needs_review = True
+                    except KeyError:
+                        pass
+                    break
+
+                current_processed = _replace_segment_text(
+                    current_processed, e.segment_id, new_text,
+                )
+                current_vo = self._regenerate_voiceover(current_processed, brief)
+                total_rewrites += 1
+                continue
+            # Success path — Task 8 will insert soft-threshold pass here.
+            break
+
+        _annotate_rewrites(selection, current_processed, processed)
+        logger.info(
+            "Aligned run complete: rewrites=%d, rewrite_cost_usd=%.4f",
+            total_rewrites,
+            getattr(self, "total_rewrite_cost_usd", 0.0),
+        )
+        return selection, current_vo, current_processed
 
     def replace_clip_in_selection(
         self,
