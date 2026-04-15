@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     vision_judge_top_k: int = 12
     vision_judge_on_error: Literal["fail", "fallback"] = "fallback"
     judge_review_threshold: float = 0.65
+    rewrite_soft_threshold: float | None = None  # None = disabled; soft-failure rewrite gate
 
     @property
     def enable_shot_planner(self) -> bool:

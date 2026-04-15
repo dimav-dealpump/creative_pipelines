@@ -431,7 +431,31 @@ class PipelineRunner:
                 current_vo = self._regenerate_voiceover(current_processed, brief)
                 total_rewrites += 1
                 continue
-            # Success path — Task 8 will insert soft-threshold pass here.
+            # Success path: hard failures handled. Now check soft threshold.
+            soft_threshold = settings.rewrite_soft_threshold
+            if (
+                soft_threshold is not None
+                and total_rewrites < MAX_REWRITE_ATTEMPTS
+            ):
+                low_segments = []
+                for sa in selection.segment_assets:
+                    scores = getattr(sa, "per_asset_judge_scores", None) or []
+                    if scores and min(scores) < soft_threshold:
+                        low_segments.append(sa)
+                if low_segments:
+                    target_sa = low_segments[0]
+                    seg_id = getattr(target_sa, "segment_id", None) or getattr(
+                        getattr(target_sa, "segment", None), "segment_id", None
+                    )
+                    if seg_id is not None:
+                        new_text = self._rewrite_segment(seg_id, current_processed, brief)
+                        if new_text is not None:
+                            current_processed = _replace_segment_text(
+                                current_processed, seg_id, new_text
+                            )
+                            current_vo = self._regenerate_voiceover(current_processed, brief)
+                            total_rewrites += 1
+                            continue
             break
 
         _annotate_rewrites(selection, current_processed, processed)
