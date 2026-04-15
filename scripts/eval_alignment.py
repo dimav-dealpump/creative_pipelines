@@ -159,17 +159,9 @@ def _build_aligned_v1_runner():
             for seg, sv in zip(processed.segments, seg_vos):
                 seg.target_duration = sv.duration_seconds
 
-            # Stage 1b-ii: ShotPlanner — decompose segments into per-shot units
-            shot_plan = runner.plan_shots(processed, voiceover_result)
-            logger.info(
-                "ShotPlanner: %d total shots across %d segments",
-                shot_plan.total_shots(),
-                len(processed.segments),
-            )
-
-            # Stage 1c-d: selection with shot_plan (triggers per-shot path + VisionJudge)
-            selection = runner.select_assets(
-                processed.segments, processed.style_config, shot_plan=shot_plan,
+            # Stage 1b-ii through 1c-d: aligned selection (ShotPlanner + rewrite loop + VisionJudge)
+            selection, voiceover_result, processed, shot_plan = runner.run_aligned_selection(
+                processed, voiceover_result, brief,
             )
 
             # Log VisionJudge cost while runner is still open

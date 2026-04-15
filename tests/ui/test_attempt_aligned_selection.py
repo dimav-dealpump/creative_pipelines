@@ -59,7 +59,7 @@ class TestAttemptAlignedSelection:
         runner.select_assets = MagicMock(return_value=expected)
 
         processed = _make_processed()
-        result, vo, proc = runner._attempt_aligned_selection(
+        result, vo, proc, sp = runner._attempt_aligned_selection(
             processed, MagicMock(), MagicMock()
         )
 
@@ -75,7 +75,7 @@ class TestAttemptAlignedSelection:
         runner.select_assets = MagicMock(side_effect=[err, success])
 
         processed = _make_processed()
-        result, vo, proc = runner._attempt_aligned_selection(
+        result, vo, proc, sp = runner._attempt_aligned_selection(
             processed, MagicMock(), MagicMock()
         )
 
@@ -133,3 +133,37 @@ class TestAttemptAlignedSelection:
         )
 
         runner._rewrite_segment.assert_called_once()
+
+
+class TestRunAlignedSelectionWiring:
+    def test_aligned_tier_delegates_to_attempt(self):
+        """run_aligned_selection routes ALIGNED tier to _attempt_aligned_selection."""
+        from src.config import PipelineTier
+        runner = PipelineRunner.__new__(PipelineRunner)
+        runner.tier = PipelineTier.ALIGNED
+        runner._attempt_aligned_selection = MagicMock(
+            return_value=("sel", "vo", "proc", "sp")
+        )
+        result = runner.run_aligned_selection("p", "v", "b")
+        runner._attempt_aligned_selection.assert_called_once_with("p", "v", "b")
+        assert result == ("sel", "vo", "proc", "sp")
+
+    def test_fast_tier_skips_attempt(self):
+        """run_aligned_selection in FAST tier does NOT call _attempt_aligned_selection."""
+        from src.config import PipelineTier
+        runner = PipelineRunner.__new__(PipelineRunner)
+        runner.tier = PipelineTier.FAST
+        runner._attempt_aligned_selection = MagicMock()
+        runner.select_assets = MagicMock(return_value="fast_sel")
+
+        processed = MagicMock()
+        processed.segments = []
+        processed.style_config = MagicMock()
+
+        selection, vo, proc, shot_plan = runner.run_aligned_selection(processed, "vo_in", "brief")
+        runner._attempt_aligned_selection.assert_not_called()
+        runner.select_assets.assert_called_once()
+        assert selection == "fast_sel"
+        assert vo == "vo_in"
+        assert proc is processed
+        assert shot_plan is None

@@ -367,16 +367,18 @@ class PipelineRunner:
         processed: ProcessedBrief,
         voiceover_result: VoiceoverResult,
         brief: CreativeBrief,
-    ) -> tuple[SelectionResult, VoiceoverResult, ProcessedBrief]:
+    ) -> tuple[SelectionResult, VoiceoverResult, ProcessedBrief, object]:
         """Run aligned-tier selection with ZeroClipsError → rewrite recovery.
 
-        Returns ``(selection, voiceover_result, processed)`` where the latter
-        two may be updated if any segment was rewritten.
+        Returns ``(selection, voiceover_result, processed, shot_plan)`` where
+        voiceover_result and processed may be updated if any segment was rewritten,
+        and shot_plan is the final one used in the successful selection call.
         """
         total_rewrites = 0
         current_processed = processed
         current_vo = voiceover_result
         selection: SelectionResult | None = None
+        shot_plan = None
 
         while True:
             shot_plan = self.plan_shots(current_processed, current_vo)
@@ -398,6 +400,7 @@ class PipelineRunner:
                         current_processed.style_config,
                         shot_plan=None,
                     )
+                    shot_plan = None
                     try:
                         _find_segment_assets(selection, e.segment_id).needs_review = True
                     except KeyError:
@@ -415,6 +418,7 @@ class PipelineRunner:
                         current_processed.style_config,
                         shot_plan=None,
                     )
+                    shot_plan = None
                     try:
                         _find_segment_assets(selection, e.segment_id).needs_review = True
                     except KeyError:
@@ -436,7 +440,27 @@ class PipelineRunner:
             total_rewrites,
             getattr(self, "total_rewrite_cost_usd", 0.0),
         )
-        return selection, current_vo, current_processed
+        return selection, current_vo, current_processed, shot_plan
+
+    def run_aligned_selection(
+        self,
+        processed: ProcessedBrief,
+        voiceover_result: VoiceoverResult,
+        brief: CreativeBrief,
+    ) -> tuple[SelectionResult, VoiceoverResult, ProcessedBrief, object]:
+        """Unified entry point for the selection phase.
+
+        ALIGNED tier runs the full rewrite loop via ``_attempt_aligned_selection``.
+        All other tiers run plain ``select_assets`` without shot planning.
+
+        Returns ``(selection, voiceover_result, processed, shot_plan)`` in all
+        cases; ``shot_plan`` is ``None`` for non-ALIGNED tiers.
+        """
+        from src.config import PipelineTier
+        if self.tier == PipelineTier.ALIGNED:
+            return self._attempt_aligned_selection(processed, voiceover_result, brief)
+        selection = self.select_assets(processed.segments, processed.style_config)
+        return selection, voiceover_result, processed, None
 
     def replace_clip_in_selection(
         self,
