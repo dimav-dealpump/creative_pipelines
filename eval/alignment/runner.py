@@ -124,11 +124,23 @@ def run_baseline(
         )
     retrieval_metrics = compute_retrieval_metrics(labeled, retrieval_fn)
     logger.info(
-        "Layer 1: recall@1=%.2f recall@5=%.2f recall@12=%.2f",
+        "Layer 1 (smoke test, informational): recall@1=%.2f recall@5=%.2f recall@12=%.2f",
         retrieval_metrics.recall_at_1,
         retrieval_metrics.recall_at_5,
         retrieval_metrics.recall_at_12,
     )
+    # Layer 1 is a smoke test, not a gate: the hand-labeled set has one
+    # "correct" clip per line while many library clips are editorially
+    # acceptable, so a capable judge routinely picks valid-but-unlabeled
+    # clips and recall drops. Only a fully-zero recall signals a real
+    # retrieval failure (e.g. NaN embeddings, empty candidate pool).
+    if retrieval_metrics.recall_at_12 == 0.0 and retrieval_metrics.n_lines > 0:
+        logger.error(
+            "Layer 1 smoke test failed: recall@12=0.0 across %d lines — "
+            "retriever is returning no labeled clips at all. Check embeddings "
+            "and candidate pool.",
+            retrieval_metrics.n_lines,
+        )
 
     # Timeline
     timeline: list[LineOnScreen] = []
@@ -200,7 +212,8 @@ def run_baseline(
 
     md_parts = [
         f"# {variant_label} alignment report\n\nTimestamp: {timestamp}\n",
-        "## Layer 1 — retrieval recall\n",
+        "## Layer 1 — retrieval smoke test (informational)\n",
+        "_Labeled set has one correct clip per line; judge often picks valid-but-unlabeled clips, so low recall does not mean retrieval is broken. Use L2/L4 for quality._\n",
         f"- recall@1: {retrieval_metrics.recall_at_1:.2f}",
         f"- recall@5: {retrieval_metrics.recall_at_5:.2f}",
         f"- recall@12: {retrieval_metrics.recall_at_12:.2f}",
