@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.pipeline.llm_provider import LLMProvider
+from src.pipeline.llm_provider import LLMOverloadedError, LLMProvider
 
 logger = logging.getLogger(__name__)
 
@@ -46,15 +46,20 @@ class NarrationRewriter:
                 system_prompt=self._system_prompt,
                 user_prompt=user_payload,
             )
+        except LLMOverloadedError:
+            # Let the caller decide retry policy — don't silently drop on overload.
+            raise
+        except (RuntimeError, ValueError, TypeError) as exc:
+            logger.warning("NarrationRewriter LLM call failed: %s", exc, exc_info=True)
+            return None
+        try:
             # Real LLMProvider.call returns (dict, cost_usd); tests may pass a raw
-            # JSON string via MagicMock.  Handle both gracefully.
+            # JSON string via MagicMock. Handle both gracefully.
             if isinstance(raw, tuple):
                 data, cost = raw
                 self.total_cost_usd += cost
             else:
-                # raw is a string (test mock path)
                 data = json.loads(raw)
-
             rewritten = data["rewritten_text"]
         except (json.JSONDecodeError, KeyError, TypeError, ValueError, RuntimeError) as exc:
             logger.warning("NarrationRewriter failed: %s", exc, exc_info=True)

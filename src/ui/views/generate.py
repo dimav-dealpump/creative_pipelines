@@ -847,16 +847,20 @@ def _render_step2() -> None:
                     )
                     seg.target_duration = sv.duration_seconds
 
-                # Update processed brief with edited segments before selection so
-                # run_aligned_selection receives the user's edits and the correct
-                # style_config (may differ from the initial process_brief run).
-                processed.segments[:] = updated_segments
-                processed.full_script = " ".join(e["text"] for e in edited)
-                processed.style_config = style_config
+                # Build a fresh ProcessedBrief with the user's edits rather than
+                # mutating the session-cached object in place: selection may fail,
+                # and we don't want partial edits stuck in session state.
+                from dataclasses import replace as _dc_replace
+                processed_for_selection = _dc_replace(
+                    processed,
+                    segments=list(updated_segments),
+                    full_script=" ".join(e["text"] for e in edited),
+                    style_config=style_config,
+                )
 
                 with st.spinner("Selecting assets..."):
                     selection, vo_result, processed, _shot_plan = runner.run_aligned_selection(
-                        processed, vo_result, brief,
+                        processed_for_selection, vo_result, brief,
                     )
 
                 # Persist returned objects — processed/vo_result may have been
@@ -1111,15 +1115,16 @@ def _render_step3() -> None:
                     reference_path=brief.style_reference_path,
                     tags=parsed_tags,
                 )
-                # Propagate user-adjusted style params into processed before
-                # re-selection so run_aligned_selection picks them up.
-                processed.style_config = style_config
+                # Use a fresh ProcessedBrief with the new style_config rather
+                # than mutating the session-cached copy before a fallible call.
+                from dataclasses import replace as _dc_replace
+                processed_for_selection = _dc_replace(processed, style_config=style_config)
 
                 vo_result = st.session_state.get("voiceover_result")
                 with st.spinner("Re-selecting assets..."):
                     runner = _get_runner()
                     selection, vo_result, processed, _shot_plan = runner.run_aligned_selection(
-                        processed, vo_result, brief,
+                        processed_for_selection, vo_result, brief,
                     )
                 # Persist returned objects — processed/vo_result may have been
                 # updated by the rewrite loop (ALIGNED tier).

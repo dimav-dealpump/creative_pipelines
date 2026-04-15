@@ -64,6 +64,17 @@ class TestNarrationRewriter:
         result = rw.rewrite(ORIGINAL, [], AVAILABLE, BRIEF_GOAL, 3.0)
         assert result is None
 
+    def test_overloaded_error_propagates(self):
+        """LLMOverloadedError must propagate so the caller can retry."""
+        from src.pipeline.llm_provider import LLMOverloadedError
+        provider = MagicMock()
+        provider.call.side_effect = LLMOverloadedError("503 overloaded")
+        with patch("src.pipeline.narration_rewriter.Path") as mock_path:
+            mock_path.return_value.read_text.return_value = "SYSTEM_PROMPT"
+            rw = NarrationRewriter(llm_provider=provider)
+        with pytest.raises(LLMOverloadedError):
+            rw.rewrite(ORIGINAL, [], AVAILABLE, BRIEF_GOAL, 3.0)
+
     def test_llm_exception_returns_none(self):
         provider = MagicMock()
         provider.call.side_effect = RuntimeError("API down")

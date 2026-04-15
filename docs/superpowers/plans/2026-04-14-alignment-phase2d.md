@@ -772,7 +772,7 @@ After the `break` target (successful selection, before `_annotate_rewrites`), in
             low_segments = [
                 sa for sa in selection.segment_assets
                 if sa.per_asset_judge_scores
-                and min(sa.per_asset_judge_scores) < _settings.rewrite_soft_threshold
+                and max(sa.per_asset_judge_scores) < _settings.rewrite_soft_threshold
             ]
             if low_segments:
                 seg_id = low_segments[0].segment_id
