@@ -56,8 +56,8 @@ class NarrationRewriter:
                 data = json.loads(raw)
 
             rewritten = data["rewritten_text"]
-        except (json.JSONDecodeError, KeyError, Exception) as exc:
-            logger.warning("NarrationRewriter failed: %s", exc)
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            logger.warning("NarrationRewriter failed: %s", exc, exc_info=True)
             return None
 
         orig_words = len(original_text.split())

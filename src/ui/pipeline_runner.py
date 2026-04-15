@@ -440,7 +440,7 @@ class PipelineRunner:
                 low_segments = []
                 for sa in selection.segment_assets:
                     scores = getattr(sa, "per_asset_judge_scores", None) or []
-                    if scores and min(scores) < soft_threshold:
+                    if scores and max(scores) < soft_threshold:
                         low_segments.append(sa)
                 if low_segments:
                     target_sa = low_segments[0]

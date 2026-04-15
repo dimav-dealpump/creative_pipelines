@@ -20,7 +20,26 @@ def _make_rewriter(llm_response: str) -> NarrationRewriter:
     return rw
 
 
+def _make_rewriter_tuple(data: dict, cost: float = 0.0042) -> NarrationRewriter:
+    """Production-shape mock: LLMProvider.call returns (dict, cost_usd)."""
+    provider = MagicMock()
+    provider.call.return_value = (data, cost)
+    with patch("src.pipeline.narration_rewriter.Path") as mock_path:
+        mock_path.return_value.read_text.return_value = "SYSTEM_PROMPT"
+        rw = NarrationRewriter(llm_provider=provider)
+    return rw
+
+
 class TestNarrationRewriter:
+    def test_tuple_return_path_production_shape(self):
+        """Regression: real LLMProvider.call returns (dict, cost); rewrite parses it."""
+        payload = {"rewritten_text": "Watch it sink in fast", "rationale": "shorter"}
+        rw = _make_rewriter_tuple(payload, cost=0.0042)
+        result = rw.rewrite(ORIGINAL, ["abstract glow"], AVAILABLE, BRIEF_GOAL, 3.0)
+        assert isinstance(result, RewriteResult)
+        assert result.rewritten_text == "Watch it sink in fast"
+        assert rw.total_cost_usd == pytest.approx(0.0042)
+
     def test_well_formed_response_parsed(self):
         payload = {"rewritten_text": "Watch the serum sink into skin", "rationale": "x"}
         rw = _make_rewriter(json.dumps(payload))
