@@ -1,0 +1,3 @@
+# Empty labeled set for findies_tryon brief — Layer 1 (retrieval smoke test)
+# will report n_lines=0. L2 (vision grader) + L4 (reference comparison) still run.
+labeled_lines: []

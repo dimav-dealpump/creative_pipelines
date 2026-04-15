@@ -1,0 +1,10 @@
+# Second-brief validation run for aligned_v1 pipeline (task #32).
+# Reference: assets/1115_TryOn_UGC__A1_Video_MS_RB_Meta_9x16.mp4
+# No existing tags for this brief — retrieval uses the full asset pool.
+brief_text: "I used to order clothes just to see and return half of them. I took this quiz on Findies, and it actually got me. Not just my size — but what makes me feel confident, what I gravitate toward, and how I actually want to show up in my life. Then it gave me fully curated, head-to-toe looks tailored to my DNA. Not random trendy pieces. Not influencer copies. Just outfits that felt like me on my best day. Before buying anything, I used the virtual try-on to see the fit on my body. And when I saw it all put together, it just clicked. I even sent the photos to my best friend for the final be honest approval before checkout. It genuinely feels like having a personal stylist in my pocket. And the best part? I got instant cashback on the entire look — so the confidence boost basically paid for itself. If you think you don't need a style upgrade, you're probably the one who needs it most. Take the short quiz and meet the version of yourself you've been missing."
+platform: "meta"
+duration_target: 45
+style_consistency: 0.4
+voice_id: "default"
+tts_model: "eleven_v3"
+tags: []
