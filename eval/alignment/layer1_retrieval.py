@@ -41,7 +41,15 @@ def compute_retrieval_metrics(
     so shot-plan-aware retrieval functions can look up per-line shots.
     """
     if not labeled:
-        raise ValueError("labeled set is empty")
+        # Layer 1 is an informational smoke test; an empty labeled set
+        # means "this brief isn't labeled" and should not fail the run.
+        return RetrievalMetrics(
+            recall_at_1=0.0,
+            recall_at_5=0.0,
+            recall_at_12=0.0,
+            per_line_hits={},
+            n_lines=0,
+        )
 
     accepts_line_index = _fn_accepts_line_index(retrieval_fn)
 
