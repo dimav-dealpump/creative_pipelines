@@ -87,17 +87,28 @@ def make_shot_plan_retrieval_fn(
     """
     filters = {"tags": tags} if tags else None
 
+    # Per-run embed cache: keyed on query string, scoped to this closure so it
+    # resets when a new retrieval fn is created (i.e., once per harness run).
+    # embed_text is deterministic at inference, so caching by string is safe.
+    # The cached ndarray is treated as read-only by all consumers.
+    _embed_cache: dict[str, object] = {}
+
+    def _embed_cached(text: str) -> object:
+        if text not in _embed_cache:
+            _embed_cache[text] = embedding_service.embed_text(text)
+        return _embed_cache[text]
+
     def _call(query: str, line_index: int = -1) -> list[str]:
         shots = shots_for_line.get(line_index, [])
         if not shots:
-            qe = embedding_service.embed_text(query)
+            qe = _embed_cached(query)
             rs = database.search_two_stage(qe, limit=limit, filters=filters)
             return [str(r.id) for r in rs]
 
         per_q: list[list[str]] = []
         for shot in shots:
             for q in shot.visual_queries:
-                qe = embedding_service.embed_text(q)
+                qe = _embed_cached(q)
                 rs = database.search_two_stage(qe, limit=limit, filters=filters)
                 per_q.append([str(r.id) for r in rs])
 
