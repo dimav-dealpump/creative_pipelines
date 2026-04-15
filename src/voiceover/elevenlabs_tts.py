@@ -192,3 +192,23 @@ class VoiceoverGenerator:
             duration_seconds=duration,
             word_timestamps=word_timestamps,
         )
+
+    def regenerate_full_script(
+        self,
+        full_script_text: str,
+        voice_id: str = "default",
+        output_path: Path = Path("output/voiceover.mp3"),
+        voice_settings: VoiceSettings | None = None,
+        model_id: str | None = None,
+    ) -> VoiceoverResult:
+        """Regenerate TTS for the full updated script. Phase 2d entry point.
+
+        # TODO Phase 2e: replace with per-segment splice to avoid full regeneration.
+        """
+        return self.generate(
+            text=full_script_text,
+            voice_id=voice_id,
+            output_path=output_path,
+            voice_settings=voice_settings,
+            model_id=model_id,
+        )
