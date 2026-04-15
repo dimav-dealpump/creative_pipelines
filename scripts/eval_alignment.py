@@ -78,6 +78,12 @@ def _build_pipeline_runner():
             # Stage 1c-d: selection
             selection = runner.select_assets(processed.segments, processed.style_config)
 
+            # Collect costs before close
+            vj = getattr(runner, "_vision_judge", None)
+            vj_cost = getattr(vj, "total_cost_usd", 0.0) if vj is not None else 0.0
+            shot_planner_cost = getattr(runner, "total_shot_planner_cost_usd", 0.0)
+            rewrite_cost = getattr(runner, "total_rewrite_cost_usd", 0.0)
+
             # Stage 2: render
             render_result = runner.prepare_and_render(
                 processed=processed,
@@ -87,6 +93,13 @@ def _build_pipeline_runner():
             )
         finally:
             runner.close()
+
+        cost_breakdown = {
+            "shot_planner_usd": shot_planner_cost,
+            "vision_judge_usd": vj_cost,
+            "narration_rewriter_usd": rewrite_cost,
+            "total_usd": shot_planner_cost + vj_cost + rewrite_cost,
+        }
 
         # Build segment timelines for Layer 2 grader.
         # Segment start_sec = cumulative sum of prior seg durations.
@@ -118,6 +131,7 @@ def _build_pipeline_runner():
         return {
             "output_path": render_result.output_path,
             "segment_timelines": segment_timelines,
+            "cost_breakdown": cost_breakdown,
         }
     return _run
 
@@ -165,9 +179,18 @@ def _build_aligned_v1_runner():
             )
 
             # Log VisionJudge cost while runner is still open
-            vj = getattr(runner.asset_selector, "_vision_judge", None)
+            vj = getattr(runner, "_vision_judge", None)
+            vj_cost = getattr(vj, "total_cost_usd", 0.0) if vj is not None else 0.0
             if vj is not None:
-                logger.info("VisionJudge total cost: $%.4f", vj.total_cost_usd)
+                logger.info("VisionJudge total cost: $%.4f", vj_cost)
+
+            shot_planner_cost = getattr(runner, "total_shot_planner_cost_usd", 0.0)
+            rewrite_cost = getattr(runner, "total_rewrite_cost_usd", 0.0)
+            logger.info(
+                "ShotPlanner total cost: $%.4f, NarrationRewriter total cost: $%.4f",
+                shot_planner_cost,
+                rewrite_cost,
+            )
 
             # Stage 2: render
             render_result = runner.prepare_and_render(
@@ -178,6 +201,13 @@ def _build_aligned_v1_runner():
             )
         finally:
             runner.close()
+
+        cost_breakdown = {
+            "shot_planner_usd": shot_planner_cost,
+            "vision_judge_usd": vj_cost,
+            "narration_rewriter_usd": rewrite_cost,
+            "total_usd": shot_planner_cost + vj_cost + rewrite_cost,
+        }
 
         # Build segment timelines for Layer 2 grader.
         segment_timelines = []
@@ -208,6 +238,7 @@ def _build_aligned_v1_runner():
             "output_path": render_result.output_path,
             "segment_timelines": segment_timelines,
             "shot_plan": shot_plan,
+            "cost_breakdown": cost_breakdown,
         }
     return _run
 

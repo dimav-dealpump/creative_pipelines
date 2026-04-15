@@ -172,6 +172,15 @@ def run_baseline(
         variant_name=variant_label,
     )
 
+    # Collect cost breakdown from pipeline result (backward-compat: fall back to $0.00)
+    _zero_cost = {
+        "shot_planner_usd": 0.0,
+        "vision_judge_usd": 0.0,
+        "narration_rewriter_usd": 0.0,
+        "total_usd": 0.0,
+    }
+    cost_breakdown: dict = pipeline_result.get("cost_breakdown") or _zero_cost
+
     report_json: dict = {
         "timestamp": timestamp,
         "variant": variant_label,
@@ -180,6 +189,7 @@ def run_baseline(
             "side_by_side": str(comparison["side_by_side"]),
             "markdown": str(comparison["markdown"]),
         },
+        "cost_breakdown": cost_breakdown,
     }
     if alignment_report is not None:
         report_json["alignment_report"] = {
@@ -213,6 +223,12 @@ def run_baseline(
         "## Layer 4 — reference comparison\n",
         f"- side-by-side: `{comparison['side_by_side']}`",
         f"- human markdown: `{comparison['markdown']}`",
+        "",
+        "## Cost breakdown\n",
+        f"- ShotPlanner: ${cost_breakdown['shot_planner_usd']:.4f}",
+        f"- VisionJudge: ${cost_breakdown['vision_judge_usd']:.4f}",
+        f"- NarrationRewriter: ${cost_breakdown['narration_rewriter_usd']:.4f}",
+        f"- **Total**: ${cost_breakdown['total_usd']:.4f}",
     ]
     (out_dir / "report.md").write_text("\n".join(md_parts) + "\n")
     return report_json

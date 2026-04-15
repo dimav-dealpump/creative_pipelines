@@ -212,6 +212,8 @@ class PipelineRunner:
         )
         # Phase 2d: cumulative cost from narration-rewrite LLM calls across a run
         self.total_rewrite_cost_usd: float = 0.0
+        # Cumulative cost from ShotPlanner LLM calls across a run
+        self.total_shot_planner_cost_usd: float = 0.0
 
     def close(self) -> None:
         """Release resources (database connections, etc.)."""
@@ -252,7 +254,9 @@ class PipelineRunner:
             (seg, sv.word_timestamps, sv.duration_seconds)
             for seg, sv in zip(processed.segments, seg_vos)
         ]
-        return planner.plan_brief(pairs, target_cut_seconds=settings.shot_planner_target_seconds)
+        result = planner.plan_brief(pairs, target_cut_seconds=settings.shot_planner_target_seconds)
+        self.total_shot_planner_cost_usd += planner.total_cost_usd
+        return result
 
     def select_assets(
         self,
