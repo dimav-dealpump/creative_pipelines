@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.config import settings
 from src.pipeline.gemini_retry import call_with_retry
 
 logger = logging.getLogger(__name__)
@@ -46,9 +47,9 @@ class JudgeVerdict:
 class VisionJudge:
     """Gemini-based vision reranker for per-shot top-K candidate clips."""
 
-    def __init__(self, genai_client, model: str = "gemini-3-flash-preview") -> None:
+    def __init__(self, genai_client, model: str | None = None) -> None:
         self._client = genai_client
-        self._model = model
+        self._model = model if model is not None else settings.vision_judge_model
         self.total_cost_usd = 0.0
 
     def rank(

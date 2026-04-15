@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from google.genai.errors import ServerError
 
+import src.pipeline.vision_judge as _vj_module
 from src.pipeline.vision_judge import VisionJudge, JudgeCandidate, JudgeVerdict
 
 
@@ -179,3 +180,34 @@ def test_vision_judge_does_not_retry_auth_errors(tmp_path):
 
     # Should NOT retry — raises immediately after the first call.
     assert fake.models.generate_content.call_count == 1
+
+
+# ---------------------------------------------------------------------------
+# Settings-driven model selection (tech-debt N6)
+# ---------------------------------------------------------------------------
+
+def test_vision_judge_default_model_reads_from_settings():
+    """Default construction picks up the model name from settings."""
+    fake = MagicMock()
+    with patch.object(_vj_module.settings, "vision_judge_model", "gemini-test-model"):
+        judge = VisionJudge(genai_client=fake)
+    assert judge._model == "gemini-test-model"
+
+
+def test_vision_judge_explicit_model_overrides_settings():
+    """An explicit model kwarg wins over the settings value."""
+    fake = MagicMock()
+    with patch.object(_vj_module.settings, "vision_judge_model", "gemini-test-model"):
+        judge = VisionJudge(genai_client=fake, model="gemini-explicit-override")
+    assert judge._model == "gemini-explicit-override"
+
+
+def test_vision_judge_model_changes_with_settings():
+    """Constructing a new VisionJudge after changing settings picks up the new value."""
+    fake = MagicMock()
+    with patch.object(_vj_module.settings, "vision_judge_model", "gemini-model-v1"):
+        judge_v1 = VisionJudge(genai_client=fake)
+    with patch.object(_vj_module.settings, "vision_judge_model", "gemini-model-v2"):
+        judge_v2 = VisionJudge(genai_client=fake)
+    assert judge_v1._model == "gemini-model-v1"
+    assert judge_v2._model == "gemini-model-v2"
