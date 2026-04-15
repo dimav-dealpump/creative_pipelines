@@ -269,7 +269,7 @@ graph TD
 - **Purpose:** LLM provider abstraction — protocol + implementations for Gemini (default) and OpenAI, with a factory function for config-driven creation.
 - **Key classes:**
   - `LLMProvider` — Protocol: `call(system_prompt, user_prompt) -> tuple[dict, float]`. Returns parsed JSON dict and cost in USD.
-  - `GeminiProvider` — Google Gemini via `google-genai` SDK. Default model: `gemini-2.5-flash`. Uses `response_mime_type: "application/json"` for structured output, `system_instruction` for system prompts. Pricing: $0.30/$2.50 per 1M tokens (input/output). Validates empty candidates (content filtering) and empty API key. Token count fields accessed defensively via `getattr` with fallback.
+  - `GeminiProvider` — Google Gemini via `google-genai` SDK. Default model: `gemini-2.5-flash`. Uses `response_mime_type: "application/json"` for structured output, `system_instruction` for system prompts, and `temperature=0.0` for deterministic output across ShotPlanner / NarrationRewriter / BriefProcessor. Wraps calls in the shared `gemini_retry.call_with_retry` helper (5 attempts, 2/4/8/16/32 s, retries `ServerError`, 429, and `httpx.ReadTimeout`). Pricing: $0.30/$2.50 per 1M tokens (input/output). Validates empty candidates (content filtering) and empty API key. Token count fields accessed defensively via `getattr` with fallback.
   - `OpenAIProvider` — OpenAI via `openai` SDK. Default model: `gpt-4o-mini`. Uses `response_format: {"type": "json_object"}`. Pricing: $0.15/$0.60 per 1M tokens. Validates empty choices, None content (refusal), and empty API key.
   - `create_llm_provider(provider, model)` — Factory. Reads `settings.llm_provider` (default `"gemini"`) and `settings.llm_model` (empty → provider default). Returns the appropriate provider instance.
 - **Lazy imports:** Both providers defer SDK imports (`openai`, `google.genai`) to first use. Gemini uses a module-level `genai = None` + `_ensure_genai()` pattern for testability.
@@ -319,37 +319,40 @@ graph TD
 - **`preview(result)`:** Human-readable summary with per-asset scores, coherence label (excellent/good/mixed/inconsistent), reuse warnings, mode-specific anchor display.
 - **Dependencies:** numpy (vector math). Uses existing `AssetDatabase`, `EmbeddingService`, `ScriptSegment`, `StyleConfig`.
 
-### pipeline/shot_planner (Phase 2a — feature-flagged)
+### pipeline/shot_planner (ALIGNED tier)
 
 - **Path:** `src/pipeline/shot_planner.py`
-- **Status:** Implemented; disabled by default (`pipeline_tier=PipelineTier.FAST`). Enable via sidebar 'Quality Tier → Aligned'.
+- **Status:** Implemented; active only when `pipeline_tier=PipelineTier.ALIGNED`. Enable via Streamlit sidebar "Quality Tier → Aligned" or `PIPELINE_TIER=aligned`.
 - **Purpose:** LLM-driven decomposition of each `ScriptSegment` into fine-grained "shots" (~1.5 s units) aligned to voiceover word timestamps. Runs between TTS and asset selection when enabled. See [ADR-010](adr/010-shot-list-vision-judge-alignment.md).
 - **Key classes:**
-  - `ShotPlanner` — Main class. `plan(segments, voiceover_result)` sends each segment's word timestamps to Gemini 2.5 Flash Preview and returns a `ShotPlan`. Retry on transient API errors.
+  - `ShotPlanner` — Main class. `plan_brief(processed, voiceover_result)` sends each segment's word timestamps to Gemini (default `gemini-2.5-flash`, `temperature=0.0`) and returns a `ShotPlan`. Uses shared `gemini_retry.call_with_retry` (5 attempts, 2/4/8/16/32s). Per-segment entry point is `plan_segment`.
   - `Shot` — Dataclass: `shot_id` (UUID4), `segment_id` (str, FK to `ScriptSegment.segment_id`), `motion_aware_query` (visual description tuned to the action beat), `anchor_ts` (float seconds — scoring timestamp within the selected clip), `start_ms` / `end_ms` (approximate narration window for this shot).
   - `ShotPlan` — Dataclass: `shots_by_segment` (dict[segment_id → list[Shot]]). Keyed by stable `segment_id`, not list position.
 - **Pipeline position (when enabled):** BriefProcessor → TTS → **ShotPlanner** → AssetSelector (per-shot path) → Rendering.
+- **Cost telemetry:** accumulated into `PipelineRunner.total_shot_planner_cost_usd`; reported in eval harness `report.json` under `cost_breakdown.shot_planner_usd`.
 - **Config:** `settings.pipeline_tier` (`PipelineTier.FAST` | `PipelineTier.ALIGNED`, default `FAST`).
 
-### pipeline/vision_judge (Phase 2a — feature-flagged)
+### pipeline/vision_judge (ALIGNED tier)
 
 - **Path:** `src/pipeline/vision_judge.py`
-- **Status:** Implemented; disabled by default (`pipeline_tier=PipelineTier.FAST`). Enable via sidebar 'Quality Tier → Aligned'.
+- **Status:** Implemented; active only when `pipeline_tier=PipelineTier.ALIGNED`.
 - **Purpose:** Gemini vision-LLM reranker that inspects actual keyframe JPEGs to rerank top-K SigLIP candidates per shot. Replaces raw SigLIP top-1 with the candidate whose keyframe best matches the shot's `motion_aware_query`. See [ADR-010](adr/010-shot-list-vision-judge-alignment.md).
 - **Key classes:**
-  - `VisionJudge` — Main class. `rerank(candidates, shot, keyframe_cache)` extracts keyframes for each candidate via `KeyframeCache`, sends them to Gemini vision with the `motion_aware_query`, and returns the reranked candidate list.
-- **Error handling:** Exponential backoff (2/4/8/16/32 s). `settings.vision_judge_on_error` controls whether a persistent failure falls back to SigLIP top-1 (default) or raises.
-- **Config:** `settings.pipeline_tier` (`PipelineTier.FAST` | `PipelineTier.ALIGNED`, default `FAST`), `settings.vision_judge_top_k` (int, default 5 — candidates sent to judge), `settings.vision_judge_on_error` (str: `"fallback"` | `"raise"`, default `"fallback"`).
+  - `VisionJudge` — Main class. `rank(narration_excerpt, visual_queries, candidates)` extracts keyframes via `KeyframeCache`, sends them to Gemini vision with the narration excerpt + visual queries, and returns `JudgeVerdict` scores. `score_single(asset, visual_queries, narration_excerpt, database)` re-scores one asset after UI clip replacement (Phase 2c). Model comes from `settings.vision_judge_model` (default `gemini-3-flash-preview`); `temperature=0.0` for determinism. Accepts both `{"verdicts": [...]}` and bare-list Gemini responses.
+- **Error handling:** Shared retry via `gemini_retry.call_with_retry` (5 attempts, 2/4/8/16/32 s). `settings.vision_judge_on_error` controls whether a persistent failure falls back to SigLIP top-1 (default) or raises.
+- **Cost telemetry:** `total_cost_usd` attribute accumulates per-call cost; reported in eval harness `report.json` under `cost_breakdown.vision_judge_usd`.
+- **Config:** `settings.pipeline_tier` (`PipelineTier.FAST` | `PipelineTier.ALIGNED`, default `FAST`), `settings.vision_judge_model` (str, default `"gemini-3-flash-preview"`), `settings.vision_judge_top_k` (int, default 5 — candidates sent to judge), `settings.vision_judge_on_error` (str: `"fallback"` | `"raise"`, default `"fallback"`), `settings.judge_review_threshold` (float, default 0.65 — badge color threshold in UI).
 
-### pipeline/keyframe_cache (Phase 2a)
+### pipeline/keyframe_cache
 
 - **Path:** `src/pipeline/keyframe_cache.py`
 - **Status:** Implemented
-- **Purpose:** On-demand ffmpeg extraction of JPEG keyframes at `Shot.anchor_ts` timestamps, with persistent caching under `/tmp/creative_pipeline_keyframe_cache/`. Shared across VisionJudge calls to avoid redundant ffmpeg invocations when multiple shots reference the same asset.
+- **Purpose:** On-demand ffmpeg extraction of JPEG keyframes at `Shot.anchor_ts` timestamps, with persistent caching. Shared across VisionJudge calls to avoid redundant ffmpeg invocations when multiple shots reference the same asset.
+- **Cache key:** includes `st_mtime_ns` of the source video — re-ingesting a file with the same asset id invalidates stale cached frames (I5).
 - **Key classes:**
   - `KeyframeCache` — Main class. `get(asset_path, timestamp_s)` returns a local JPEG path, extracting via ffmpeg on cache miss.
 
-### pipeline/asset_selector — aligned path (Phase 2a)
+### pipeline/asset_selector — aligned path
 
 When `settings.pipeline_tier == PipelineTier.ALIGNED`, `AssetSelector.select()` routes to `_select_all_shot_plan` instead of the baseline segment loop:
 
@@ -463,7 +466,6 @@ flowchart LR
 
 ### Phase 2d — narration rewrite loop (PipelineTier.ALIGNED only)
 
-**Phase 2d — narration rewrite loop (PipelineTier.ALIGNED only):**
 - `ZeroClipsError` (src/pipeline/asset_selector.py): typed ValueError subclass raised from
   `_select_for_shot_plan` when the shot-planner path cannot pick any clip for a segment.
   Carries `.segment_id` and `.segment_text`.
@@ -480,7 +482,12 @@ flowchart LR
   path and sets `SegmentAssets.needs_review = True` on the affected segment.
 - New `SegmentAssets` fields: `original_narration: str | None` (set on any rewritten segment),
   `needs_review: bool` (set on exhaustion).
-- Cost telemetry: `self.total_rewrite_cost_usd` logged at INFO on run completion.
+- Cost telemetry: `self.total_rewrite_cost_usd` logged at INFO on run completion and reported in eval harness `report.json` under `cost_breakdown.narration_rewriter_usd`. `LLMOverloadedError` propagates so the caller can retry; other errors log with `exc_info` and return `None` (graceful degradation to the needs-review fallback).
+- `settings.rewrite_soft_threshold` (float | None, default `None`): when set, successful selections whose best judge score is below this value ALSO trigger a rewrite attempt (soft-failure gate). Disabled by default; enable per-deployment if library quality varies.
+
+#### Library dependency (important)
+
+ALIGNED-tier output quality is dominated by whether the asset library contains clips for the narration concepts. A brief whose library was curated for it scores ~20 pts higher on Layer 2 than a brief run against a generic library (measured 2026-04-15: Amazon UGC L2=82.0 vs Findies TryOn L2=63.7 on the same pipeline). Library expansion is the first lever for new briefs — not shot-planner prompt tuning. See `reports/findies-tryon-2026-04-15/report.md`.
 
 ### Streamlit UI (multi-step wizard)
 ```mermaid

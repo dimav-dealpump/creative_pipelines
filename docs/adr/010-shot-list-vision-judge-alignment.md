@@ -72,5 +72,4 @@ for simplicity; splice deferred to Phase 2e.
 - `src/pipeline/narration_rewriter.py` and `prompts/narration_rewriter.md` are new artifacts.
 - `settings.rewrite_soft_threshold` (default `None`) enables a second soft-failure trigger.
 - `PipelineRunner.run_aligned_selection` is the unified entry point harnesses and UI should use.
-- L2 regression guard: overall >= 89 on the alignment harness after landing (currently tracked
-  separately — see regression investigation task).
+- Honest L2 baseline on the Amazon UGC brief post-merge (2026-04-15): **82.0** with `temperature=0.0` determinism fix applied. The earlier "89" target was a measurement artifact from a silently-degraded fallback path (commit `75e70d8`); do not compare against it. ALIGNED-tier L2 is library-dependent — Findies TryOn brief scored L2=63.7 on the same pipeline because the library had no clips for half the narration concepts (see `reports/findies-tryon-2026-04-15/report.md`). Library expansion is the first lever for new briefs, not prompt tuning.
