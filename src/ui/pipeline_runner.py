@@ -72,6 +72,10 @@ def recompute_segment_budgets(
     for seg, vo_dur in zip(segments, vo_durations):
         old = seg.target_duration
         seg.target_duration = vo_dur
+        logger.debug(
+            "Segment '%s': target %.1fs -> VO %.1fs",
+            seg.segment_type, old, vo_dur,
+        )
         if vo_dur > old * 1.1:
             warnings.append({
                 "segment_type": seg.segment_type,

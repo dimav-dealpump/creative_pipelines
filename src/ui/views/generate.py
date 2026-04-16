@@ -17,6 +17,7 @@ from src.ffmpeg.transitions import CURATED_TRANSITIONS, TRANSITION_CATEGORIES
 from src.ui.pipeline_runner import (
     CreativeBrief, PipelineRunner, ScriptSegment, StyleConfig,
     VOICE_OPTIONS, TTS_MODEL_OPTIONS, VOICE_STYLE_OPTIONS,
+    recompute_segment_budgets,
 )
 from src.ui.state import reset_to_step
 from src.voiceover.segment_mapper import map_words_to_segments
@@ -840,7 +841,6 @@ def _render_step2() -> None:
                     segment_texts,
                     vo_result.duration_seconds,
                 )
-                from src.ui.pipeline_runner import recompute_segment_budgets
                 vo_durations = [sv.duration_seconds for sv in segment_voiceovers]
                 _budget_warnings = recompute_segment_budgets(updated_segments, vo_durations)
                 if _budget_warnings:
