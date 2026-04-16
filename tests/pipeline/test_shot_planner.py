@@ -205,3 +205,35 @@ def test_rejects_missing_json_keys():
             segment_text="x", word_timestamps=[_ts("x", 0, 2)],
             target_cut_seconds=1.0, segment_duration=2.0,
         )
+
+
+def test_plan_brief_parallel_same_result_as_sequential(monkeypatch):
+    from src.pipeline.brief_processor import ScriptSegment
+
+    fake_llm = MagicMock()
+    planner = ShotPlanner(llm_provider=fake_llm, prompt_path="prompts/shot_planner.md")
+
+    seg1 = ScriptSegment(
+        segment_text="hook text", segment_type="hook", target_duration=2.0,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+    seg2 = ScriptSegment(
+        segment_text="body text", segment_type="body", target_duration=3.0,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+
+    fake_shot_1 = Shot(index=0, start_sec=0.0, end_sec=2.0, narration_excerpt="hook", visual_queries=["q1"])
+    fake_shot_2 = Shot(index=0, start_sec=0.0, end_sec=3.0, narration_excerpt="body", visual_queries=["q2"])
+
+    monkeypatch.setattr(planner, "plan_segment", lambda **kw: (
+        [fake_shot_1] if kw["segment_duration"] == 2.0 else [fake_shot_2]
+    ))
+
+    pairs = [(seg1, [], 2.0), (seg2, [], 3.0)]
+    result = planner.plan_brief_parallel(pairs, target_cut_seconds=1.5)
+
+    assert isinstance(result, ShotPlan)
+    assert seg1.segment_id in result.shots_by_segment
+    assert seg2.segment_id in result.shots_by_segment
+    assert result.shots_by_segment[seg1.segment_id] == [fake_shot_1]
+    assert result.shots_by_segment[seg2.segment_id] == [fake_shot_2]

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,6 +54,7 @@ class ShotPlanner:
         self._llm = llm_provider
         self._system_prompt = Path(prompt_path).read_text(encoding="utf-8")
         self.total_cost_usd = 0.0
+        self._cost_lock = threading.Lock()
 
     def plan_segment(
         self,
@@ -84,7 +86,8 @@ class ShotPlanner:
         })
 
         data, cost = self._llm.call(self._system_prompt, user_prompt)
-        self.total_cost_usd += cost
+        with self._cost_lock:
+            self.total_cost_usd += cost
 
         raw_shots = data.get("shots") or []
         if not raw_shots:
@@ -151,4 +154,35 @@ class ShotPlanner:
                 target_cut_seconds=target_cut_seconds,
                 segment_duration=dur,
             )
+        return plan
+
+    def plan_brief_parallel(
+        self,
+        segments_with_timing,
+        target_cut_seconds: float,
+    ) -> ShotPlan:
+        """Plan all segments in parallel. Same result as plan_brief() but concurrent."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        plan = ShotPlan()
+        entries = list(segments_with_timing)
+        if not entries:
+            return plan
+
+        def _plan_one(item):
+            seg, words, dur = item
+            shots = self.plan_segment(
+                segment_text=seg.segment_text,
+                word_timestamps=words,
+                target_cut_seconds=target_cut_seconds,
+                segment_duration=dur,
+            )
+            return seg.segment_id, shots
+
+        with ThreadPoolExecutor(max_workers=len(entries)) as pool:
+            futures = [pool.submit(_plan_one, entry) for entry in entries]
+            for future in futures:
+                seg_id, shots = future.result()
+                plan.shots_by_segment[seg_id] = shots
+
         return plan
