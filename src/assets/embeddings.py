@@ -221,6 +221,24 @@ class EmbeddingService:
         vec = vec / np.linalg.norm(vec)
         return vec
 
+    def embed_texts(self, texts: list[str]) -> list[np.ndarray]:
+        """Batch-embed multiple texts in a single forward pass."""
+        if not texts:
+            return []
+        import torch
+        model, processor = _get_model_and_processor()
+        inputs = processor(text=texts, return_tensors="pt", padding="max_length").to(
+            model.device
+        )
+        with torch.no_grad():
+            output = model.get_text_features(**inputs)
+        features = self._extract_tensor(output)
+        vecs = features.cpu().numpy().astype(np.float32)
+        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+        norms = np.where(norms == 0, 1.0, norms)
+        vecs = vecs / norms
+        return [vecs[i] for i in range(len(texts))]
+
     def embed_video_keyframes(
         self, video_path: Path, num_frames: int = 3,
     ) -> list[np.ndarray]:

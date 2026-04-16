@@ -439,3 +439,37 @@ class TestAutoTagPrecomputed:
         with patch("src.assets.embeddings.extract_frames") as mock_extract:
             ingestor.auto_tag(frame_embeddings=fake_embeddings)
             mock_extract.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# embed_texts batch method
+# ---------------------------------------------------------------------------
+
+
+@requires_ml
+def test_embed_texts_batch_matches_sequential():
+    from src.assets.embeddings import EmbeddingService
+    svc = EmbeddingService()
+    texts = ["a red car", "sunset over ocean", "product close-up"]
+    batch_results = svc.embed_texts(texts)
+    sequential_results = [svc.embed_text(t) for t in texts]
+    assert len(batch_results) == 3
+    for b, s in zip(batch_results, sequential_results):
+        assert b.shape == (1152,)
+        assert np.allclose(b, s, atol=1e-5)
+
+
+@requires_ml
+def test_embed_texts_empty_list():
+    from src.assets.embeddings import EmbeddingService
+    svc = EmbeddingService()
+    assert svc.embed_texts([]) == []
+
+
+@requires_ml
+def test_embed_texts_single_matches_embed_text():
+    from src.assets.embeddings import EmbeddingService
+    svc = EmbeddingService()
+    batch = svc.embed_texts(["hello world"])
+    single = svc.embed_text("hello world")
+    assert np.allclose(batch[0], single, atol=1e-5)
