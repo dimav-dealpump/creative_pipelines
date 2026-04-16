@@ -36,6 +36,7 @@ from src.pipeline.shot_planner import ShotPlan, ShotPlanner
 from src.pipeline.transition_utils import (
     build_transitions_list,
     calculate_transition_overlap,
+    suppress_intra_shot_transitions,
 )
 from src.pipeline.brief_processor import (
     BriefProcessor,
@@ -737,6 +738,9 @@ class PipelineRunner:
                 total_clips,
                 segment_clip_counts,
                 clip_transition_overrides=brief.clip_transition_overrides,
+            )
+            transitions_list = suppress_intra_shot_transitions(
+                transitions_list, selection.segment_assets,
             )
             transition_overlap = calculate_transition_overlap(transitions_list)
             clip_paths = self._prepare_clips(

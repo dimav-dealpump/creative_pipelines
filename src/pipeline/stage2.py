@@ -21,6 +21,7 @@ from src.ffmpeg.transitions import TransitionEffect, TransitionType
 from src.pipeline.transition_utils import (
     build_transitions_list,
     calculate_transition_overlap,
+    suppress_intra_shot_transitions,
 )
 from src.pipeline.asset_selector import AssetSelector, SegmentAssets, SelectionResult
 from src.pipeline.brief_processor import (
@@ -165,6 +166,9 @@ class Stage2Pipeline:
                 brief.transition_overrides,
                 total_clips,
                 segment_clip_counts,
+            )
+            transitions_list = suppress_intra_shot_transitions(
+                transitions_list, selection.segment_assets,
             )
             transition_overlap = calculate_transition_overlap(transitions_list)
             clip_paths = self._prepare_clips(

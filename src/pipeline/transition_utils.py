@@ -91,6 +91,43 @@ def segment_boundary_to_clip_index(
     return clip_idx - 1
 
 
+def suppress_intra_shot_transitions(
+    transitions: list[TransitionEffect] | None,
+    segment_assets_list: list,
+) -> list[TransitionEffect] | None:
+    """Set transitions between fill clips of the same shot to NONE (hard cut).
+
+    Multi-clip shots produce extra clip boundaries that should not have
+    visual transitions — they're continuation clips covering the same
+    narration window.  Only boundaries between distinct shots get a real
+    transition.
+    """
+    if not transitions:
+        return transitions
+
+    # Build a flat list of shot identities per clip (using id() of Shot object).
+    # Clips sharing the same Shot object are intra-shot fill clips.
+    shot_ids: list[int] = []
+    unique_counter = 0
+    for sa in segment_assets_list:
+        if sa.shots:
+            for shot in sa.shots:
+                shot_ids.append(id(shot))
+        else:
+            for _ in sa.assets:
+                unique_counter -= 1
+                shot_ids.append(unique_counter)  # unique per clip, no shots
+
+    # Transition i sits between clip i and clip i+1.
+    for i in range(min(len(transitions), len(shot_ids) - 1)):
+        if shot_ids[i] == shot_ids[i + 1]:
+            transitions[i] = TransitionEffect(
+                name=TransitionType.NONE, duration=0.1,
+            )
+
+    return transitions
+
+
 def calculate_transition_overlap(
     transitions: list[TransitionEffect] | None,
 ) -> float:
