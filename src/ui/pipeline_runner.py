@@ -287,7 +287,7 @@ class PipelineRunner:
             (seg, sv.word_timestamps, sv.duration_seconds)
             for seg, sv in zip(processed.segments, seg_vos)
         ]
-        result = planner.plan_brief(pairs, target_cut_seconds=settings.shot_planner_target_seconds)
+        result = planner.plan_brief_parallel(pairs, target_cut_seconds=settings.shot_planner_target_seconds)
         self.total_shot_planner_cost_usd += planner.total_cost_usd
         return result
 
