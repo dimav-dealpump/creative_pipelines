@@ -542,3 +542,82 @@ def test_multi_shot_segment_mixed_fill():
     assert len(sa.per_asset_content_scores) == 3
     assert len(sa.per_asset_style_scores) == 3
     assert len(sa.alternatives) == 3
+
+
+def test_requery_fills_gap_with_narration_targeted_clip():
+    """When initial pool is exhausted, re-query using gap narration finds fresh clips."""
+    import uuid
+
+    a1_id = uuid.uuid4()
+    a2_id = uuid.uuid4()
+
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+
+    a1_emb = np.zeros(1152, dtype=np.float32)
+    a1_emb[0] = 1.0
+    a2_emb = np.zeros(1152, dtype=np.float32)
+    a2_emb[0] = 0.9
+    a2_emb[1] = 0.4
+
+    # a1 is 2s (initial pool only), a2 is 2s (only found via re-query)
+    asset_a1 = _fake_asset_with_embedding(a1_id, a1_emb, dur=2.0)
+    asset_a2 = _fake_asset_with_embedding(a2_id, a2_emb, dur=2.0)
+
+    fake_db = MagicMock()
+    # Phase A fetch returns only a1 (pool of 1). Re-query returns a2 (fresh).
+    # We use embed_text call tracking: Phase A embeds shot.visual_queries,
+    # re-query embeds gap narration text. Different embed_text calls
+    # → different _fetch_candidates → different search_by_content returns.
+    search_call_embeddings = []
+
+    def mock_search(**kw):
+        emb = kw.get("embedding")
+        search_call_embeddings.append(emb)
+        # If embedding has non-zero element at index 1, it's a gap-text query
+        if emb is not None and len(emb) > 1 and abs(float(emb[1])) > 0.01:
+            return [asset_a2]
+        return [asset_a1]
+
+    fake_db.search_by_content.side_effect = mock_search
+    fake_db.get_keyframes_for_assets.return_value = {}
+
+    # Return different embeddings for gap text vs original queries
+    gap_emb = np.zeros(1152, dtype=np.float32)
+    gap_emb[0] = 0.7
+    gap_emb[1] = 0.7  # distinguishable from query_emb
+
+    def mock_embed(text):
+        if "sip" in text.lower() or "slowly" in text.lower():
+            return gap_emb
+        return query_emb
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.side_effect = mock_embed
+    fake_emb.embed_texts.side_effect = lambda texts: [mock_embed(t) for t in texts]
+
+    seg = ScriptSegment(
+        segment_text="pour the coffee and then sip it slowly", segment_type="body",
+        target_duration=4.0,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
+        Shot(index=0, start_sec=0.0, end_sec=4.0,
+             narration_excerpt="pour the coffee and then sip it slowly",
+             visual_queries=["coffee pouring"]),
+    ]})
+
+    selector = AssetSelector(top_k_per_query=24)
+    result = selector.select(
+        segments=[seg], database=fake_db, embedding_service=fake_emb,
+        style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+        shot_plan=plan,
+    )
+
+    sa = result.segment_assets[0]
+    # a1 from initial pool (2s) + a2 from re-query (2s) = 4s total
+    assert len(sa.assets) == 2, f"Expected 2 clips, got {len(sa.assets)}"
+    assert sa.assets[0].id == a1_id
+    assert sa.assets[1].id == a2_id
+    total = sum(t.duration_sec for t in sa.clip_trim_specs)
+    assert abs(total - 4.0) < 0.01

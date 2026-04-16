@@ -722,9 +722,82 @@ class AssetSelector:
 
                 remaining -= usable
 
-            if remaining >= MIN_FILL_DURATION:
+            # Re-query: when the candidate pool is exhausted but a gap remains,
+            # extract the narration text for the unfilled portion and search
+            # for fresh clips matching that text.
+            if remaining >= MIN_FILL_DURATION and len(shot_results) < MAX_FILL_CLIPS:
+                covered = shot.duration - remaining
+                words = shot.narration_excerpt.split()
+                if words:
+                    # Proportional slice: which words play during the unfilled tail
+                    word_start = max(0, int(len(words) * covered / shot.duration))
+                    gap_text = " ".join(words[word_start:]) or shot.narration_excerpt
+                else:
+                    gap_text = shot.narration_excerpt
+
+                gap_embedding = embedding_service.embed_text(gap_text)
+                gap_candidates = self._fetch_candidates(
+                    query_embeddings=[gap_embedding],
+                    database=database,
+                    limit=self.top_k_per_query,
+                    tags=tags,
+                    segment_target_duration=remaining,
+                )
+                gap_valid = [
+                    a for a in gap_candidates.values()
+                    if a.content_embedding is not None
+                    and a.id not in used
+                    and a.id not in picked_ids
+                ]
+                # Fetch keyframes for new candidates
+                gap_ids = [a.id for a in gap_valid if a.id is not None]
+                gap_kf_map = database.get_keyframes_for_assets(gap_ids) if gap_ids else {}
+
+                gap_scored = []
+                for a in gap_valid:
+                    score, anchor_ts = self._score_candidate(
+                        asset=a,
+                        query_embeddings=[gap_embedding],
+                        style_anchor=style_anchor,
+                        style_consistency=style_consistency,
+                        segment_target_duration=remaining,
+                        selected_asset_ids=used | picked_ids,
+                        keyframes=gap_kf_map.get(a.id, []),
+                    )
+                    gap_scored.append(((score, anchor_ts), a))
+                gap_scored.sort(key=lambda x: x[0][0], reverse=True)
+
+                for (score_val, anchor_ts), asset in gap_scored:
+                    if remaining < MIN_FILL_DURATION or len(shot_results) >= MAX_FILL_CLIPS:
+                        break
+                    clip_dur = asset.duration_seconds or 0.0
+                    usable = min(clip_dur, remaining)
+                    if usable < MIN_FILL_DURATION:
+                        continue
+                    picked_ids.add(asset.id)
+                    content_score = keyframe_content_score(
+                        [gap_embedding], gap_kf_map.get(asset.id, []), asset.content_embedding
+                    )
+                    style_score = keyframe_style_score(
+                        style_anchor, gap_kf_map.get(asset.id, []), asset.style_embedding
+                    )
+                    shot_results.append(_ShotClipResult(
+                        asset=asset, content_score=content_score,
+                        style_score=style_score, anchor_ts=anchor_ts,
+                        trim_spec=_make_trim_spec(asset, anchor_ts, usable),
+                        judge_score=None,
+                        alternatives=[], alt_content_scores=[], alt_style_scores=[],
+                    ))
+                    remaining -= usable
+
+                if remaining >= MIN_FILL_DURATION:
+                    logger.warning(
+                        "Shot %d has %.2fs unfilled gap after re-query (gap text: '%s')",
+                        shot.index, remaining, gap_text[:60],
+                    )
+            elif remaining >= MIN_FILL_DURATION:
                 logger.warning(
-                    "Shot %d has %.2fs unfilled gap (candidates exhausted)",
+                    "Shot %d has %.2fs unfilled gap (candidates exhausted, fill limit reached)",
                     shot.index, remaining,
                 )
 
