@@ -316,3 +316,75 @@ class Stage1Pipeline:
 
         logger.info("Re-burned captions with new style -> %s", output_path)
         return output_path
+
+    def remux_music(
+        self,
+        intermediate_id: str,
+        music_path: Path | None,
+        music_volume: float,
+        music_duck: bool,
+        music_loop: bool,
+        music_fade_in: float,
+        music_fade_out: float,
+        music_trim_start: float,
+        music_trim_end: float | None,
+        caption_style: CaptionStyle,
+        output_path: Path,
+        intermediates_dir: Path = Path("output/.intermediates"),
+    ) -> Path:
+        """Re-mux music on a previously rendered video.
+
+        Loads pre-audio video and voiceover from intermediate, mixes new music,
+        re-burns captions, and writes to output_path.
+        """
+        inter = load_intermediate(intermediate_id, intermediates_dir)
+        pre_audio_video = inter["pre_audio_video"]
+        voiceover_audio = inter["voiceover_audio"]
+        word_timestamps = inter["word_timestamps"]
+
+        if pre_audio_video is None or not pre_audio_video.exists():
+            raise FileNotFoundError(
+                f"Pre-audio video not found in intermediate {intermediate_id}. "
+                "This video was rendered before music re-edit was supported."
+            )
+        if voiceover_audio is None or not voiceover_audio.exists():
+            raise FileNotFoundError(
+                f"Voiceover audio not found in intermediate {intermediate_id}."
+            )
+
+        out_dir = output_path.parent
+        tmp_music_mixed = out_dir / "_tmp_remux_music.mp3"
+        tmp_mixed = out_dir / "_tmp_remux_mixed.mp4"
+        tmp_ass = out_dir / "_tmp_remux_captions.ass"
+
+        try:
+            if music_path is not None and music_volume > 0:
+                self.music_mixer.mix_music_with_voiceover(
+                    voiceover=voiceover_audio,
+                    music=music_path,
+                    output=tmp_music_mixed,
+                    volume=music_volume,
+                    duck=music_duck,
+                    loop=music_loop,
+                    fade_in=music_fade_in,
+                    fade_out=music_fade_out,
+                    trim_start=music_trim_start,
+                    trim_end=music_trim_end,
+                )
+                audio_for_mix = tmp_music_mixed
+            else:
+                audio_for_mix = voiceover_audio
+
+            self.composer.mix_audio(pre_audio_video, audio_for_mix, tmp_mixed)
+
+            self.captions.save(
+                self.captions.generate(word_timestamps, style=caption_style),
+                tmp_ass,
+            )
+            self.composer.burn_subtitles(tmp_mixed, tmp_ass, output_path)
+
+            return output_path
+        finally:
+            for f in [tmp_music_mixed, tmp_mixed, tmp_ass]:
+                if f.exists():
+                    f.unlink()

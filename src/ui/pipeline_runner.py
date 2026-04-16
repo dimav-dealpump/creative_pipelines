@@ -790,6 +790,37 @@ class PipelineRunner:
             intermediates_dir=intermediates_dir,
         )
 
+    def remux_music(
+        self,
+        intermediate_id: str,
+        music_path: Path | None,
+        music_volume: float,
+        music_duck: bool,
+        music_loop: bool,
+        music_fade_in: float,
+        music_fade_out: float,
+        music_trim_start: float,
+        music_trim_end: float | None,
+        caption_style: CaptionStyle,
+        output_path: Path,
+    ) -> Path:
+        """Re-mux music on a previously rendered video."""
+        intermediates_dir = output_path.parent / ".intermediates"
+        return self.stage1.remux_music(
+            intermediate_id=intermediate_id,
+            music_path=music_path,
+            music_volume=music_volume,
+            music_duck=music_duck,
+            music_loop=music_loop,
+            music_fade_in=music_fade_in,
+            music_fade_out=music_fade_out,
+            music_trim_start=music_trim_start,
+            music_trim_end=music_trim_end,
+            caption_style=caption_style,
+            output_path=output_path,
+            intermediates_dir=intermediates_dir,
+        )
+
     def delete_intermediate(self, intermediate_id: str, output_dir: Path = Path("output")) -> None:
         """Delete an intermediate directory."""
         delete_intermediate(intermediate_id, output_dir / ".intermediates")
