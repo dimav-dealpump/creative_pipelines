@@ -358,7 +358,7 @@ graph TD
 When `settings.pipeline_tier == PipelineTier.ALIGNED`, `AssetSelector.select()` routes to `_select_all_shot_plan` instead of the baseline segment loop:
 
 - **`_select_all_shot_plan(shot_plan, segments, ...)`** — iterates shots rather than segments.
-- **`_select_for_shot(shot, ...)`** — runs a top-K SigLIP query using `shot.motion_aware_query`. If `pipeline_tier == PipelineTier.ALIGNED`, passes candidates to `VisionJudge.rerank()` before picking the top result. Returns one clip per shot.
+- **`_select_for_shot(shot, ...)`** — runs a top-K SigLIP query using `shot.motion_aware_query`. If `pipeline_tier == PipelineTier.ALIGNED`, passes candidates to `VisionJudge.rerank()` before picking the primary clip. Returns **one or more clips per shot** (multi-clip fill): when the primary clip is shorter than the shot duration, additional clips are drawn from the same scored pool until the gap is filled. Each clip gets its own `TrimSpec` clamped to actual clip duration. Fill threshold is `MIN_FILL_DURATION` (0.3s) — below that, the residual is left for tpad. Vision judge only runs on the primary clip; fill clips get empty alternatives.
 - `SegmentAssets.shots` and `alternatives[]` are populated in this path; `replace_clip_in_selection` branches on provenance and recomputes trim specs from the originating `Shot`.
 - Style anchor modes (`first_clip`, `reference_clip`) are honored identically to the baseline path.
 - **Tuning flags:** `settings.retrieval_top_k` (int, default 10 — candidates per shot query).
