@@ -247,6 +247,12 @@ class Stage2Pipeline:
                     # clamp so [start, start+dur] stays within [0, full_dur].
                     target_dur = spec.duration_sec + extra_per_cut
                     if target_dur > full_dur:
+                        lost = target_dur - full_dur
+                        logger.warning(
+                            "Clip s%dc%d: requested %.2fs but asset only has %.2fs "
+                            "(%.2fs duration lost — video may be shorter than voiceover)",
+                            seg_idx, clip_idx, target_dur, full_dur, lost,
+                        )
                         target_dur = full_dur
                     anchor = spec.start_sec + spec.duration_sec / 2.0
                     raw_start = anchor - target_dur / 2.0

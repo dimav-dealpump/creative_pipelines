@@ -136,9 +136,19 @@ class VideoComposer:
         cmd.append(str(out_path))
 
         logger.info("Normalizing clip %d/%d: %s", index + 1, total, clip)
+        src_dur = self._probe_duration(clip)
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError(f"ffmpeg normalization failed for {clip}: {result.stderr}")
+
+        # Warn if normalization lost significant duration (re-encode can shave frames)
+        out_dur = self._probe_duration(out_path)
+        dur_loss = src_dur - out_dur
+        if dur_loss > 0.1:
+            logger.warning(
+                "Clip %d/%d lost %.2fs during normalization (%.2fs -> %.2fs): %s",
+                index + 1, total, dur_loss, src_dur, out_dur, clip,
+            )
 
         elapsed = time.monotonic() - start
         logger.info("Normalized clip %d/%d in %.1fs", index + 1, total, elapsed)
@@ -281,6 +291,16 @@ class VideoComposer:
                 str(output),
             ]
         else:
+            # Audio is shorter than or roughly equal to video — just map both
+            # streams without -shortest.  -shortest would truncate the OUTPUT
+            # to whichever stream is shorter, which can cut video frames due
+            # to ffprobe duration imprecision (VBR, container overhead).
+            # A slightly longer video with silence at the end is harmless;
+            # truncating video causes a frozen-frame bug downstream.
+            logger.info(
+                "Audio (%.2fs) <= video (%.2fs) — mapping both streams without truncation",
+                audio_dur, video_dur,
+            )
             cmd = [
                 "ffmpeg", "-y",
                 "-i", str(video),
@@ -289,7 +309,6 @@ class VideoComposer:
                 "-map", "1:a",
                 "-c:v", "copy",
                 "-c:a", "aac", "-ar", "44100",
-                "-shortest",
                 str(output),
             ]
 

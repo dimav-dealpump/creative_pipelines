@@ -176,6 +176,8 @@ class Stage1Pipeline:
                 resolution=brief.resolution,
                 transitions=brief.transitions,
             ))
+            composed_dur = _probe_duration(tmp_composed)
+            logger.info("Composed video duration: %.2fs", composed_dur)
 
             # Transition audio (SFX + optional clip audio crossfade)
             has_transition_audio = (
@@ -196,6 +198,12 @@ class Stage1Pipeline:
                     keep_clip_audio=brief.keep_clip_audio,
                 ))
                 video_for_mix = tmp_transition_audio
+                trans_dur = _probe_duration(tmp_transition_audio)
+                if composed_dur - trans_dur > 0.1:
+                    logger.warning(
+                        "Transition audio mix lost %.2fs of video (%.2fs -> %.2fs)",
+                        composed_dur - trans_dur, composed_dur, trans_dur,
+                    )
             else:
                 video_for_mix = tmp_composed
 
@@ -247,6 +255,21 @@ class Stage1Pipeline:
                 self._run_step("mix_audio", lambda: self.composer.mix_audio(
                     video_for_mix, audio_for_mix, tmp_mixed,
                 ))
+
+            # Log final mixed duration for diagnostics
+            if tmp_mixed.exists():
+                mixed_dur = _probe_duration(tmp_mixed)
+                vo_dur = _probe_duration(audio_for_mix)
+                logger.info(
+                    "After audio mix: video=%.2fs, voiceover=%.2fs",
+                    mixed_dur, vo_dur,
+                )
+                if mixed_dur < vo_dur - 0.1:
+                    logger.warning(
+                        "Mixed video (%.2fs) is shorter than voiceover (%.2fs) — "
+                        "last frame will freeze for %.2fs!",
+                        mixed_dur, vo_dur, vo_dur - mixed_dur,
+                    )
 
             # Save intermediate for caption re-editing (before burn so
             # a failed burn can still be retried via re-edit)

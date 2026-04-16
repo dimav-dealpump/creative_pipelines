@@ -421,15 +421,24 @@ class AudioMixer:
             else:
                 audio_to_overlay = clip_audio_track
 
-            # Overlay audio onto video (video copy, no re-encode)
+            # Overlay audio onto video (video copy, no re-encode).
+            # NOTE: Do NOT use -shortest here. The transition audio track
+            # may be slightly shorter than the video due to floating-point
+            # rounding in amix/adelay filters.  -shortest would silently
+            # truncate the video, causing the downstream voiceover mix to
+            # see a shorter video and trigger tpad (frozen last frame).
+            # Instead, map both streams explicitly — any small audio/video
+            # length mismatch is harmless (audio pads with silence, video
+            # plays to its natural end).
             result = subprocess.run(
                 [
                     "ffmpeg", "-y",
                     "-i", str(video),
                     "-i", str(audio_to_overlay),
+                    "-map", "0:v",
+                    "-map", "1:a",
                     "-c:v", "copy",
                     "-c:a", "aac", "-ar", "44100",
-                    "-shortest",
                     str(output),
                 ],
                 capture_output=True, text=True,
