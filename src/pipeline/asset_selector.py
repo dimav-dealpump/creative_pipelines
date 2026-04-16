@@ -422,6 +422,170 @@ class AssetSelector:
             style_anchor_embedding=style_anchor,
         )
 
+    def _prepare_shot_data(
+        self,
+        shots: list,  # list[Shot]
+        database: AssetDatabase,
+        embedding_service: EmbeddingService,
+        style_anchor: np.ndarray | None,
+        style_consistency: float,
+        already_used: set[UUID],
+        tags: list[str] | None = None,
+    ) -> dict:
+        """Phase A: bulk I/O for all shots upfront.
+
+        Returns a dict with:
+          embeddings_by_shot: list[list[np.ndarray]] — query embeddings per shot
+          candidates_by_shot: list[list[AssetRecord]] — valid candidates per shot
+          keyframes_map: dict[UUID, list[KeyframeRecord]] — single batch fetch
+          scored_by_shot: list[list[tuple[tuple[float, float|None], AssetRecord]]]
+          judge_results: dict[int, list[tuple[int, float]]] — shot_idx → [(scored_idx, score), ...]
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
+        # --- Batch embed all shot visual queries ---
+        all_queries: list[str] = []
+        query_offsets: list[tuple[int, int]] = []  # (start, end) per shot
+        for shot in shots:
+            start = len(all_queries)
+            all_queries.extend(shot.visual_queries)
+            query_offsets.append((start, len(all_queries)))
+
+        # Use embed_text per query (embed_texts requires torch; tests mock embed_text)
+        all_embeddings = [embedding_service.embed_text(q) for q in all_queries]
+        embeddings_by_shot = [all_embeddings[s:e] for s, e in query_offsets]
+
+        # --- Fetch DB candidates per shot using pre-computed embeddings ---
+        candidates_by_shot: list[list[AssetRecord]] = []
+        all_candidate_ids: set[UUID] = set()
+        for shot_idx, shot in enumerate(shots):
+            candidates = self._fetch_candidates(
+                query_embeddings=embeddings_by_shot[shot_idx],
+                database=database,
+                limit=self.top_k_per_query,
+                tags=tags,
+                segment_target_duration=shot.duration,
+            )
+            valid = [a for a in candidates.values() if a.content_embedding is not None]
+            candidates_by_shot.append(valid)
+            for a in valid:
+                if a.id is not None:
+                    all_candidate_ids.add(a.id)
+
+        # --- Single batch keyframe fetch for ALL candidate IDs ---
+        keyframes_map = database.get_keyframes_for_assets(list(all_candidate_ids))
+
+        # --- Score all candidates per shot (CPU-only, uses pre-fetched data) ---
+        scored_by_shot: list[list[tuple[tuple[float, float | None], AssetRecord]]] = []
+        for shot_idx, shot in enumerate(shots):
+            scored = []
+            for a in candidates_by_shot[shot_idx]:
+                if a.id in already_used:
+                    continue
+                score, anchor_ts = self._score_candidate(
+                    asset=a, query_embeddings=embeddings_by_shot[shot_idx],
+                    style_anchor=style_anchor, style_consistency=style_consistency,
+                    segment_target_duration=shot.duration,
+                    selected_asset_ids=already_used,
+                    keyframes=keyframes_map.get(a.id, []),
+                )
+                scored.append(((score, anchor_ts), a))
+            scored.sort(key=lambda x: x[0][0], reverse=True)
+            scored_by_shot.append(scored)
+
+        # --- Vision judge: parallel keyframe extraction + parallel judge calls ---
+        judge_results: dict[int, list[tuple[int, float]]] = {}  # shot_idx → [(scored_idx, score), ...]
+
+        if self._vision_judge is not None:
+            from src.pipeline.keyframe_cache import extract_keyframe
+            from src.pipeline.vision_judge import JudgeCandidate
+
+            # Collect keyframe extraction tasks across all shots
+            kf_tasks: list[tuple[int, int, UUID, Path, float]] = []  # (shot_idx, cand_idx, asset_id, path, ts)
+            shot_judge_data: dict[int, list[tuple[tuple[float, float | None], AssetRecord]]] = {}
+
+            for shot_idx, scored in enumerate(scored_by_shot):
+                if len(scored) < 2:
+                    continue
+                top_k = scored[: self.vision_judge_top_k]
+                shot_judge_data[shot_idx] = top_k
+                for cand_idx, (score_tuple, asset) in enumerate(top_k):
+                    _score, anchor_ts_top = score_tuple
+                    kfs = keyframes_map.get(asset.id, [])
+                    if kfs and anchor_ts_top is not None:
+                        ts = min(kfs, key=lambda k: abs(k.timestamp_sec - anchor_ts_top)).timestamp_sec
+                    elif kfs:
+                        ts = kfs[0].timestamp_sec
+                    else:
+                        ts = (asset.duration_seconds or 0.0) / 2.0
+                    if asset.file_path:
+                        kf_tasks.append((shot_idx, cand_idx, asset.id, Path(asset.file_path), ts))
+
+            # Parallel keyframe JPEG extraction
+            kf_paths: dict[tuple[int, int], Path | None] = {}
+            if kf_tasks:
+                def _extract(task):
+                    shot_idx, cand_idx, asset_id, video_path, ts = task
+                    return (shot_idx, cand_idx), extract_keyframe(
+                        asset_id=asset_id, video_path=video_path, timestamp_sec=ts,
+                    )
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    for key, path in pool.map(_extract, kf_tasks):
+                        kf_paths[key] = path
+
+            # Build judge candidates per shot and run judge in parallel
+            def _run_judge_for_shot(shot_idx: int):
+                shot = shots[shot_idx]
+                top_k = shot_judge_data[shot_idx]
+                candidates_for_judge = []
+                for cand_idx, (_score_tuple, asset) in enumerate(top_k):
+                    kf_path = kf_paths.get((shot_idx, cand_idx))
+                    candidates_for_judge.append(JudgeCandidate(
+                        asset_id=str(asset.id),
+                        keyframe_paths=[kf_path] if kf_path else [],
+                    ))
+                try:
+                    verdicts = self._vision_judge.rank(
+                        narration_excerpt=shot.narration_excerpt,
+                        visual_queries=shot.visual_queries,
+                        candidates=candidates_for_judge,
+                    )
+                except Exception as _judge_exc:
+                    from google.genai.errors import ClientError as _ClientError, ServerError as _ServerError
+                    if not isinstance(_judge_exc, (_ServerError, _ClientError)):
+                        raise
+                    from src.config import settings as _settings
+                    if _settings.vision_judge_on_error == "fail":
+                        raise
+                    logger.warning(
+                        "VisionJudge.rank failed (code=%s); falling back to scorer top-1",
+                        getattr(_judge_exc, "code", "?"),
+                    )
+                    self._judge_fallback_count += 1
+                    verdicts = []
+
+                scored = scored_by_shot[shot_idx]
+                matched: list[tuple[int, float]] = []
+                for verdict in verdicts:
+                    for idx, (sc, a) in enumerate(scored):
+                        if str(a.id) == verdict.asset_id:
+                            matched.append((idx, verdict.score / 100.0))
+                            break
+                return shot_idx, matched
+
+            if shot_judge_data:
+                with ThreadPoolExecutor(max_workers=5) as pool:
+                    for shot_idx, result in pool.map(_run_judge_for_shot, shot_judge_data.keys()):
+                        if result:
+                            judge_results[shot_idx] = result
+
+        return {
+            "embeddings_by_shot": embeddings_by_shot,
+            "keyframes_map": keyframes_map,
+            "scored_by_shot": scored_by_shot,
+            "judge_results": judge_results,
+        }
+
     def _select_for_shot_plan(
         self,
         segment: ScriptSegment,
@@ -433,7 +597,20 @@ class AssetSelector:
         selected_asset_ids: set[UUID],
         tags: list[str] | None = None,
     ) -> SegmentAssets:
-        """Per-shot retrieval: one clip per shot, trimmed to shot duration."""
+        """Two-phase per-shot retrieval: bulk I/O then sequential fill."""
+
+        # --- Phase A: bulk I/O ---
+        data = self._prepare_shot_data(
+            shots=shots, database=database, embedding_service=embedding_service,
+            style_anchor=style_anchor, style_consistency=style_consistency,
+            already_used=selected_asset_ids, tags=tags,
+        )
+        embeddings_by_shot = data["embeddings_by_shot"]
+        keyframes_map = data["keyframes_map"]
+        scored_by_shot = data["scored_by_shot"]
+        judge_results = data["judge_results"]
+
+        # --- Phase B: sequential fill loop (maintains already_used dedup) ---
         picked: list[AssetRecord] = []
         trim_specs: list[TrimSpec] = []
         used: set[UUID] = set(selected_asset_ids)
@@ -445,13 +622,115 @@ class AssetSelector:
         alt_content_per_slot: list[list[float]] = []
         alt_style_per_slot: list[list[float]] = []
 
-        for shot in shots:
-            clip_results = self._select_for_shot(
-                shot=shot, database=database, embedding_service=embedding_service,
-                style_anchor=style_anchor, style_consistency=style_consistency,
-                already_used=used, tags=tags,
+        def _make_trim_spec(asset: AssetRecord, anchor_ts: float | None, usable: float) -> TrimSpec:
+            clip_dur = asset.duration_seconds or 0.0
+            anchor = anchor_ts if anchor_ts is not None else clip_dur / 2.0
+            raw_start = anchor - usable / 2.0
+            start = max(0.0, min(max(0.0, clip_dur - usable), raw_start))
+            return TrimSpec(start_sec=start, duration_sec=usable, anchor_keyframe_ts=anchor_ts)
+
+        for shot_idx, shot in enumerate(shots):
+            scored = scored_by_shot[shot_idx]
+            query_embeddings = embeddings_by_shot[shot_idx]
+
+            # Re-filter scored against used (may have grown from prior shots' fills)
+            scored = [(sc, a) for (sc, a) in scored if a.id not in used]
+            if not scored:
+                continue
+
+            # Determine primary candidate index
+            primary_idx = 0
+            primary_judge_score: float | None = None
+
+            if shot_idx in judge_results:
+                original_scored = scored_by_shot[shot_idx]
+                for judge_orig_idx, judge_score in judge_results[shot_idx]:
+                    if judge_orig_idx < len(original_scored):
+                        judge_asset_id = original_scored[judge_orig_idx][1].id
+                        for i, (_, a) in enumerate(scored):
+                            if a.id == judge_asset_id:
+                                primary_idx = i
+                                primary_judge_score = judge_score
+                                break
+                    if primary_judge_score is not None:
+                        break
+
+            # Remember primary asset before any further filtering
+            primary_asset_id = scored[primary_idx][1].id
+
+            def _build_alts(picked_ids: set[UUID], _scored=scored, _qe=query_embeddings):
+                alts = [a for (_s, a) in _scored if a.id not in picked_ids][:5]
+                alt_cs, alt_ss = [], []
+                for alt in alts:
+                    kfs = keyframes_map.get(alt.id, [])
+                    alt_cs.append(keyframe_content_score(_qe, kfs, alt.content_embedding))
+                    alt_ss.append(keyframe_style_score(style_anchor, kfs, alt.style_embedding))
+                return alts, alt_cs, alt_ss
+
+            # Fill loop: pick clips starting with the primary until shot is filled
+            remaining = shot.duration
+            shot_results: list[_ShotClipResult] = []
+            picked_ids: set[UUID] = set()
+
+            # Relocate primary_idx (may have shifted from re-filter)
+            primary_idx = next(
+                (i for i, (_, a) in enumerate(scored) if a.id == primary_asset_id),
+                0,
             )
-            for cr in clip_results:
+
+            ordered_indices = [primary_idx] + [i for i in range(len(scored)) if i != primary_idx]
+
+            for idx in ordered_indices:
+                if remaining < MIN_FILL_DURATION or len(shot_results) >= MAX_FILL_CLIPS:
+                    break
+                (score_val, anchor_ts), asset = scored[idx]
+                clip_dur = asset.duration_seconds or 0.0
+                usable = min(clip_dur, remaining)
+                if usable < MIN_FILL_DURATION:
+                    if idx != primary_idx:
+                        continue
+                    if not shot_results:
+                        break  # primary too short, no clips yet — skip shot
+                    break
+
+                picked_ids.add(asset.id)
+                is_primary = (idx == primary_idx)
+
+                content_score = keyframe_content_score(
+                    query_embeddings, keyframes_map.get(asset.id, []), asset.content_embedding
+                )
+                style_score = keyframe_style_score(
+                    style_anchor, keyframes_map.get(asset.id, []), asset.style_embedding
+                )
+
+                trim_spec = _make_trim_spec(asset, anchor_ts, usable)
+
+                if is_primary:
+                    alts, alt_cs, alt_ss = _build_alts(picked_ids)
+                    shot_results.append(_ShotClipResult(
+                        asset=asset, content_score=content_score,
+                        style_score=style_score, anchor_ts=anchor_ts,
+                        trim_spec=trim_spec, judge_score=primary_judge_score,
+                        alternatives=alts, alt_content_scores=alt_cs, alt_style_scores=alt_ss,
+                    ))
+                else:
+                    shot_results.append(_ShotClipResult(
+                        asset=asset, content_score=content_score,
+                        style_score=style_score, anchor_ts=anchor_ts,
+                        trim_spec=trim_spec, judge_score=None,
+                        alternatives=[], alt_content_scores=[], alt_style_scores=[],
+                    ))
+
+                remaining -= usable
+
+            if remaining >= MIN_FILL_DURATION:
+                logger.warning(
+                    "Shot %d has %.2fs unfilled gap (candidates exhausted)",
+                    shot.index, remaining,
+                )
+
+            # Collect results for this shot
+            for cr in shot_results:
                 used.add(cr.asset.id)
                 picked.append(cr.asset)
                 per_content.append(cr.content_score)
@@ -486,204 +765,6 @@ class AssetSelector:
             per_asset_judge_scores=per_judge,
             shots=shots_for_picked,
         )
-
-    def _select_for_shot(
-        self,
-        shot: Shot,
-        database: AssetDatabase,
-        embedding_service: EmbeddingService,
-        style_anchor: np.ndarray | None,
-        style_consistency: float,
-        already_used: set[UUID],
-        tags: list[str] | None = None,
-    ) -> list[_ShotClipResult]:
-        """Retrieve top-K for one shot, score, return clips to fill the shot duration.
-
-        Returns a list of _ShotClipResult. The first entry is the primary (judge-selected
-        or scorer top-1) with alternatives; subsequent entries are fill clips with empty
-        alternatives. Returns [] on miss (no candidates).
-        """
-        query_embeddings = [embedding_service.embed_text(q) for q in shot.visual_queries]
-        candidates = self._fetch_candidates(
-            query_embeddings=query_embeddings, database=database,
-            limit=self.top_k_per_query, tags=tags,
-            segment_target_duration=shot.duration,
-        )
-        valid = [a for a in candidates.values() if a.content_embedding is not None]
-        if not valid:
-            return []
-
-        candidate_ids = [a.id for a in valid if a.id is not None]
-        keyframes_map = database.get_keyframes_for_assets(candidate_ids)
-
-        scored = []
-        for a in valid:
-            if a.id in already_used:
-                continue
-            score, anchor_ts = self._score_candidate(
-                asset=a, query_embeddings=query_embeddings, style_anchor=style_anchor,
-                style_consistency=style_consistency,
-                segment_target_duration=shot.duration,
-                selected_asset_ids=already_used,
-                keyframes=keyframes_map.get(a.id, []),
-            )
-            scored.append(((score, anchor_ts), a))
-
-        if not scored:
-            return []
-
-        scored.sort(key=lambda x: x[0][0], reverse=True)
-
-        def _build_alts(picked_ids: set[UUID]):
-            alts = [a for (_s, a) in scored if a.id not in picked_ids][:5]
-            alt_cs, alt_ss = [], []
-            for alt in alts:
-                kfs = keyframes_map.get(alt.id, [])
-                alt_cs.append(keyframe_content_score(query_embeddings, kfs, alt.content_embedding))
-                alt_ss.append(keyframe_style_score(style_anchor, kfs, alt.style_embedding))
-            return alts, alt_cs, alt_ss
-
-        def _make_trim_spec(asset: AssetRecord, anchor_ts: float | None, usable: float) -> TrimSpec:
-            clip_dur = asset.duration_seconds or 0.0
-            anchor = anchor_ts if anchor_ts is not None else clip_dur / 2.0
-            raw_start = anchor - usable / 2.0
-            start = max(0.0, min(max(0.0, clip_dur - usable), raw_start))
-            return TrimSpec(start_sec=start, duration_sec=usable, anchor_keyframe_ts=anchor_ts)
-
-        # Determine the primary candidate index (vision judge or scorer top-1).
-        primary_idx = 0
-        primary_judge_score: float | None = None
-
-        if self._vision_judge is not None and len(scored) >= 2:
-            from src.pipeline.keyframe_cache import extract_keyframe
-            from src.pipeline.vision_judge import JudgeCandidate
-            top_k = scored[: self.vision_judge_top_k]
-            candidates_for_judge = []
-            for (score_tuple, asset) in top_k:
-                _score, anchor_ts_top = score_tuple
-                kfs = keyframes_map.get(asset.id, [])
-                if kfs and anchor_ts_top is not None:
-                    ts = min(kfs, key=lambda k: abs(k.timestamp_sec - anchor_ts_top)).timestamp_sec
-                elif kfs:
-                    ts = kfs[0].timestamp_sec
-                else:
-                    ts = (asset.duration_seconds or 0.0) / 2.0
-                kf_path = extract_keyframe(
-                    asset_id=asset.id, video_path=Path(asset.file_path), timestamp_sec=ts,
-                ) if asset.file_path else None
-                candidates_for_judge.append(JudgeCandidate(
-                    asset_id=str(asset.id),
-                    keyframe_paths=[kf_path] if kf_path else [],
-                ))
-            try:
-                verdicts = self._vision_judge.rank(
-                    narration_excerpt=shot.narration_excerpt,
-                    visual_queries=shot.visual_queries,
-                    candidates=candidates_for_judge,
-                )
-            except Exception as _judge_exc:
-                from google.genai.errors import ClientError as _ClientError, ServerError as _ServerError
-                if not isinstance(_judge_exc, (_ServerError, _ClientError)):
-                    raise
-                from src.config import settings as _settings
-                if _settings.vision_judge_on_error == "fail":
-                    raise
-                logger.warning(
-                    "VisionJudge.rank failed (code=%s); falling back to scorer top-1",
-                    getattr(_judge_exc, "code", "?"),
-                )
-                self._judge_fallback_count += 1
-                verdicts = []
-            for verdict in verdicts:
-                for idx, (sc, a) in enumerate(scored):
-                    if str(a.id) == verdict.asset_id:
-                        primary_idx = idx
-                        primary_judge_score = verdict.score / 100.0
-                        break
-                if primary_judge_score is not None:
-                    break
-
-        # --- Fill loop: pick clips starting with the primary until shot is filled ---
-        # Remember primary asset before re-filtering (index may shift)
-        primary_asset_id = scored[primary_idx][1].id
-        # Re-filter scored against already_used (may have grown from prior shots' fills)
-        scored = [(sc, a) for (sc, a) in scored if a.id not in already_used]
-        if not scored:
-            return []
-        # Relocate primary_idx after filtering
-        primary_idx = next(
-            (i for i, (_, a) in enumerate(scored) if a.id == primary_asset_id),
-            0,
-        )
-
-        remaining = shot.duration
-        results: list[_ShotClipResult] = []
-        picked_ids: set[UUID] = set()
-
-        # Build ordered list: primary first, then remaining by score
-        ordered_indices = [primary_idx] + [i for i in range(len(scored)) if i != primary_idx]
-
-        for idx in ordered_indices:
-            if remaining < MIN_FILL_DURATION or len(results) >= MAX_FILL_CLIPS:
-                break
-            (score_val, anchor_ts), asset = scored[idx]
-            clip_dur = asset.duration_seconds or 0.0
-            usable = min(clip_dur, remaining)
-            if usable < MIN_FILL_DURATION:
-                if idx != primary_idx:
-                    continue
-                # Primary itself is too short — treat as miss if nothing picked yet
-                if not results:
-                    return []
-                break
-
-            picked_ids.add(asset.id)
-            is_primary = (idx == primary_idx)
-
-            content_score = keyframe_content_score(
-                query_embeddings, keyframes_map.get(asset.id, []), asset.content_embedding
-            )
-            style_score = keyframe_style_score(
-                style_anchor, keyframes_map.get(asset.id, []), asset.style_embedding
-            )
-
-            trim_spec = _make_trim_spec(asset, anchor_ts, usable)
-
-            if is_primary:
-                alts, alt_cs, alt_ss = _build_alts(picked_ids)
-                results.append(_ShotClipResult(
-                    asset=asset,
-                    content_score=content_score,
-                    style_score=style_score,
-                    anchor_ts=anchor_ts,
-                    trim_spec=trim_spec,
-                    judge_score=primary_judge_score,
-                    alternatives=alts,
-                    alt_content_scores=alt_cs,
-                    alt_style_scores=alt_ss,
-                ))
-            else:
-                results.append(_ShotClipResult(
-                    asset=asset,
-                    content_score=content_score,
-                    style_score=style_score,
-                    anchor_ts=anchor_ts,
-                    trim_spec=trim_spec,
-                    judge_score=None,
-                    alternatives=[],
-                    alt_content_scores=[],
-                    alt_style_scores=[],
-                ))
-
-            remaining -= usable
-
-        if remaining >= MIN_FILL_DURATION:
-            logger.warning(
-                "Shot %d has %.2fs unfilled gap (candidates exhausted)",
-                shot.index, remaining,
-            )
-
-        return results
 
     def _fill_duration(
         self,
