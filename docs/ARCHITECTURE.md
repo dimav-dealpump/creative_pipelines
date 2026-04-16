@@ -231,9 +231,10 @@ graph TD
   - `RenderBrief` — Dataclass: `script_text`, `clip_paths`, `voice_id`, `caption_style`, `resolution`, `transitions` (`list[TransitionEffect] | None` — one per clip boundary, supports per-transition types), `output_path`, `sfx_paths`, `keep_clip_audio`, `background_music_path` (Path|None), `music_volume` (0.0–1.0, default 0.2), `music_fade_in`/`music_fade_out` (seconds, default 2.0), `music_loop` (bool, default True), `music_duck` (bool, default True). See [ADR-006](adr/006-background-music.md).
   - `RenderResult` — Dataclass: `output_path`, `duration`, `voiceover_cost`, `render_time_seconds`, `intermediate_id` (str|None — identifies the saved intermediate for caption re-editing).
 - **Caption re-editing:** After `mix_audio` and before `burn_subtitles`, the pipeline saves the pre-caption video and word timestamps to `output/.intermediates/<render_id>/` via `save_intermediate()`. This enables `reburn_captions(intermediate_id, caption_style, output_path)` — regenerates only the ASS file and burns it, skipping composition, TTS, and audio mixing (~85-90% faster than a full re-render). The intermediate is a copy of `_tmp_mixed.mp4` plus a `metadata.json` with serialized word timestamps and caption style.
+- **Music re-editing:** The intermediate system also stores the pre-audio video (`pre_audio.mp4` — composed video before voiceover/music mixing) and the raw voiceover audio (`voiceover.mp3`). `remux_music(intermediate_id, music_path, ..., caption_style, output_path)` loads these, re-mixes voiceover with new music settings via `BackgroundMusicMixer`, mixes audio onto the pre-audio video, and re-burns captions — skipping composition and TTS entirely. See [ADR-011](adr/011-music-re-editing.md).
 - **Error handling:** Each pipeline step is wrapped with `_run_step()` which logs timing and raises `RuntimeError(f"Stage1 failed at step '{name}'")` with chained exception on failure.
 - **Temp files:** Intermediate files (`_tmp_*`) in the output directory are cleaned up on success, retained on failure for debugging.
-- **Intermediate files:** Pre-caption videos saved to `output/.intermediates/` for caption re-editing. Cleaned up eagerly on Approve/Reject/Start New, with a 6-hour TTL safety-net sweep at app startup and before each render. See `src/pipeline/intermediates.py`.
+- **Intermediate files:** Pre-caption videos, pre-audio videos, and voiceover audio saved to `output/.intermediates/` for caption and music re-editing. Cleaned up eagerly on Approve/Reject/Start New, with a 6-hour TTL safety-net sweep at app startup and before each render. See `src/pipeline/intermediates.py`.
 
 ### pipeline/stage2
 
@@ -322,7 +323,7 @@ graph TD
 ### pipeline/shot_planner (ALIGNED tier)
 
 - **Path:** `src/pipeline/shot_planner.py`
-- **Status:** Implemented; active only when `pipeline_tier=PipelineTier.ALIGNED`. Enable via Streamlit sidebar "Quality Tier → Aligned" or `PIPELINE_TIER=aligned`.
+- **Status:** Implemented; active only when `pipeline_tier=PipelineTier.ALIGNED`. Enable via Step 1 "Quality Tier → Aligned" radio or `PIPELINE_TIER=aligned`.
 - **Purpose:** LLM-driven decomposition of each `ScriptSegment` into fine-grained "shots" (~1.5 s units) aligned to voiceover word timestamps. Runs between TTS and asset selection when enabled. See [ADR-010](adr/010-shot-list-vision-judge-alignment.md).
 - **Key classes:**
   - `ShotPlanner` — Main class. `plan_brief(processed, voiceover_result)` sends each segment's word timestamps to Gemini (default `gemini-2.5-flash`, `temperature=0.0`) and returns a `ShotPlan`. Uses shared `gemini_retry.call_with_retry` (5 attempts, 2/4/8/16/32s). Per-segment entry point is `plan_segment`.
@@ -388,14 +389,15 @@ When `settings.pipeline_tier == PipelineTier.ALIGNED`, `AssetSelector.select()` 
 - **Authentication:** Google OAuth SSO via Streamlit's built-in `st.login("google")`. Access is restricted to `@dealpump.co` domain — non-domain users are logged out immediately. Requires `authlib` and Streamlit secrets (`.streamlit/secrets.toml`) with Google OAuth client credentials.
 - **Architecture:** The UI does NOT import `Stage2Pipeline`. Instead, `PipelineRunner` orchestrates the same building blocks (BriefProcessor, AssetSelector, Stage1Pipeline, AssetIngestor) with human checkpoints between each step. Session state holds intermediate results.
 - **Files:**
-  - `app.py` — Streamlit entry point: Google SSO gate (`_require_auth`), page config, sidebar settings (platform, caption style, voice with description caption and audio preview, TTS model, voice style, duration, style consistency, anchor mode, tags), page routing via radio selector. Default transition moved to Step 1 form; per-transition overrides in Step 3 (see [ADR-004](adr/004-per-transition-selection.md)).
-  - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `generate_voiceover`, `select_assets`, `prepare_and_render`, `reburn_captions`, `delete_intermediate`) and asset library operations (`search_assets`, `search_assets_with_scores`, `list_assets`, `ingest_file`, etc.). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`). Calls `cleanup_stale_intermediates()` before each render.
-  - `state.py` — Session state helpers: `init_state()` (set defaults), `reset_to_step()` (clear downstream state for "Start New"). Tracks `intermediate_id` and `_editing_captions` in session state, cleared on step reset.
+  - `app.py` — Streamlit entry point: Google SSO gate (`_require_auth`), page config, sidebar settings (platform, caption style, voice with description caption and audio preview, TTS model, voice style, duration, style consistency, anchor mode, tags), page routing via radio selector. Default transition moved to Step 1 form; per-transition overrides in Step 3 (see [ADR-004](adr/004-per-transition-selection.md)). Quality Tier selector moved from sidebar to Step 1 main area (horizontal radio).
+  - `pipeline_runner.py` — Thin orchestration layer wrapping all pipeline components. Exposes per-step methods (`process_brief`, `generate_voiceover`, `select_assets`, `prepare_and_render`, `reburn_captions`, `remux_music`, `delete_intermediate`) and asset library operations (`search_assets`, `search_assets_with_scores`, `list_assets`, `ingest_file`, etc.). `recompute_segment_budgets(segments, vo_durations)` — module-level helper that sets each segment's `target_duration` to its actual VO duration and returns overshoot warnings (>10% threshold). `build_tracking_record()` assembles a `GeneratedVideoRecord` from brief/selection/render result for the `generated_videos` table. Re-exports pipeline types (`CreativeBrief`, `ScriptSegment`, `StyleConfig`, `GeneratedVideoRecord`) so views never import pipeline internals. Auto-generates unique output paths (`output/ad_{timestamp}.mp4`). Calls `cleanup_stale_intermediates()` before each render. `run_aligned_selection()` and `_attempt_aligned_selection()` accept an optional `progress_callback: Callable[[str, str|None], None]` for live status updates.
+  - `state.py` — Session state helpers: `init_state()` (set defaults), `reset_to_step()` (clear downstream state for "Start New"). Tracks `intermediate_id`, `_editing_captions`, and `_editing_music` in session state, cleared on step reset.
   - `views/generate.py` — **Generate Ad** page: 4-step wizard with read-only navigation between steps.
     - Step 1 (Brief Input): structured (hook/body/CTA) or free-form mode + creative direction. Default transition selector with animated GIF preview and "Browse all transitions" grid (58 transitions with GIF thumbnails, see [ADR-004](adr/004-per-transition-selection.md)). Background music controls: track selection (None/Random/specific MP3 from `assets/music/`), volume slider, ducking checkbox, loop checkbox, fade slider, trim range slider (select start/end portion of a track with formatted timestamps), and audio preview (see [ADR-006](adr/006-background-music.md)). **"Customize captions" expander:** per-field overrides for the selected preset — font size, position, text color, outline color/width, word animation toggle, highlight color, and an opaque box (border_style=3) toggle with back-color picker. Values are persisted in `st.session_state["_form"]`. `_resolve_caption_style()` compares each stored override against the selected preset's defaults; returns a `CaptionStyle` object only when at least one field differs, otherwise returns the preset key string.
-    - Step 2 (Review Segments): editable voiceover text, search queries, durations per segment. On "Select Assets": generates voiceover first, maps word timestamps to segments for real durations (see [ADR-005](adr/005-voiceover-driven-duration.md)), then selects assets using those durations.
+    - Step 1 also hosts the **Quality Tier** toggle (Fast / Aligned) as a horizontal radio at the top, with inline cost estimate for Aligned mode.
+    - Step 2 (Review Segments): editable voiceover text, search queries, durations per segment. On "Select Assets": generates voiceover first, maps word timestamps to segments via `recompute_segment_budgets()` for real VO-driven durations (see [ADR-005](adr/005-voiceover-driven-duration.md)), then selects assets using those durations. Overshoot warnings (>10%) are stored in `_budget_warnings` for display on Step 4. When aligned mode is active, asset selection shows live progress via `st.status` with stage-level updates (Planning shots → Selecting assets → Complete).
     - Step 3 (Review Assets): per-segment clip tables with content/style scores, style coherence indicator, asset reuse warning, per-transition selectors with GIF previews between scenes (see [ADR-004](adr/004-per-transition-selection.md)), re-selection controls (adjust consistency/tags). Caption tooltips explain each score: **Content Score** = how well the clip matches the search query, **Style Score** = visual similarity to the style anchor, **Style Coherence** = overall visual consistency across all selected clips. All are tech scores from 0 to 1.
-    - Step 4 (Results): video player, segment breakdown with avg content/style score tooltips, download button, approve/reject/edit captions/start new. **Edit Captions** button (enabled when an intermediate exists) opens the caption customization form (shared with Step 1 via `_render_caption_form()` with `key_prefix="reedit_"`); "Apply New Captions" calls `PipelineRunner.reburn_captions()` to re-burn with the new style without regenerating the full pipeline. Each render is tracked in `generated_videos` table (draft on render, approved/rejected on button click). Intermediates are cleaned up on Approve, Reject, and Start New.
+    - Step 4 (Results): video player, freeze-frame overshoot warnings (yellow callouts when VO exceeded target by >10%), segment breakdown with avg content/style score tooltips, download button, approve/reject/edit captions/edit music/start new. **Edit Captions** button (enabled when an intermediate exists) opens the caption customization form (shared with Step 1 via `_render_caption_form()` with `key_prefix="reedit_"`); "Apply New Captions" calls `PipelineRunner.reburn_captions()` to re-burn with the new style without regenerating the full pipeline. **Edit Music** button opens a music form with full parity to Step 1 (track selection, volume, duck, loop, fade); "Apply New Music" / "Remove Music" calls `PipelineRunner.remux_music()` to re-mux audio without re-rendering visuals (see [ADR-011](adr/011-music-re-editing.md)). Edit Captions and Edit Music are mutually exclusive (opening one closes the other). Each render is tracked in `generated_videos` table (draft on render, approved/rejected on button click). Intermediates are cleaned up on Approve, Reject, and Start New.
     - **Navigation:** Completed steps are clickable buttons. Clicking just switches the view — no state clearing. State only changes on action buttons (Process Brief, Select Assets, Render, Start New).
     - **Form persistence:** Widget values are saved to `_form` / `_form_segments` dicts before switching steps, surviving Streamlit's widget key cleanup.
     - **Video cleanup:** Rendered videos are auto-deleted on Reject, Start New, re-render, or re-process. Only "Approve" keeps the file.
@@ -498,11 +500,12 @@ flowchart LR
     S4 -->|Start New| S1
     S4 -->|Reject| S3
     S4 -->|Edit Captions| S4
+    S4 -->|Edit Music| S4
     S1 <-.->|browse| S2
     S2 <-.->|browse| S3
     S3 <-.->|browse| S4
 ```
-Navigation between steps is read-only browsing (dotted arrows). State only changes on action buttons (solid arrows). "Edit Captions" is a self-loop on Step 4 — re-burns captions via the intermediate without leaving the step.
+Navigation between steps is read-only browsing (dotted arrows). State only changes on action buttons (solid arrows). "Edit Captions" and "Edit Music" are self-loops on Step 4 — re-burn captions or re-mux music via the intermediate without leaving the step.
 
 ### Stage 1 (render engine — `render` command)
 ```mermaid
@@ -511,7 +514,7 @@ flowchart LR
     Compose --> VO["VoiceoverGenerator"]
     VO --> Cap["CaptionGenerator"]
     Cap --> Mix["Audio Mix"]
-    Mix --> Save["Save Intermediate\n(pre-caption video)"]
+    Mix --> Save["Save Intermediate\n(pre-caption video\n+ pre-audio video\n+ voiceover audio)"]
     Save --> Burn["Burn Subtitles"]
     Burn --> Output["RenderResult\n(final video)"]
 ```
@@ -524,6 +527,17 @@ flowchart LR
     Burn2 --> Output2["Updated video\n(same path)"]
 ```
 Skips composition, TTS, and audio mixing. Uses `Stage1Pipeline.reburn_captions()` with the saved intermediate.
+
+### Music Re-editing (fast path)
+```mermaid
+flowchart LR
+    Inter3["Intermediate\n(pre-audio video\n+ voiceover audio)"] --> MusicMix["BackgroundMusicMixer\n(new settings)"]
+    MusicMix --> MixAudio["Mix Audio\n(video + new audio)"]
+    MixAudio --> Cap3["CaptionGenerator\n(current style)"]
+    Cap3 --> Burn3["Burn Subtitles"]
+    Burn3 --> Output3["Updated video\n(same path)"]
+```
+Skips composition and TTS. Uses `Stage1Pipeline.remux_music()` with the saved pre-audio video and voiceover. See [ADR-011](adr/011-music-re-editing.md).
 
 ## Dependencies
 

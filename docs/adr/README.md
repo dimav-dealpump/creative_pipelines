@@ -25,3 +25,5 @@ Each ADR follows a fixed format:
 | [ADR-007](007-elevenlabs-v3-model-support.md) | ElevenLabs V3 model support | Accepted |
 | [ADR-008](008-caption-re-editing.md) | Post-generation caption re-editing via intermediate storage | Accepted |
 | [ADR-009](009-multi-vector-keyframe-embeddings.md) | Multi-Vector Keyframe Embeddings | Accepted |
+| [ADR-010](010-shot-list-vision-judge-alignment.md) | Shot List + Vision Judge Alignment | Accepted |
+| [ADR-011](011-music-re-editing.md) | Post-generation music re-editing via extended intermediate storage | Accepted |
