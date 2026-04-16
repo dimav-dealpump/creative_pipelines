@@ -145,7 +145,7 @@ class TestRunAlignedSelectionWiring:
             return_value=("sel", "vo", "proc", "sp")
         )
         result = runner.run_aligned_selection("p", "v", "b")
-        runner._attempt_aligned_selection.assert_called_once_with("p", "v", "b")
+        runner._attempt_aligned_selection.assert_called_once_with("p", "v", "b", progress_callback=None)
         assert result == ("sel", "vo", "proc", "sp")
 
     def test_fast_tier_skips_attempt(self):

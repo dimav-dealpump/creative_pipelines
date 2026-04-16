@@ -862,10 +862,17 @@ def _render_step2() -> None:
                     style_config=style_config,
                 )
 
-                with st.spinner("Selecting assets..."):
+                with st.status("Running aligned selection...", expanded=True) as status:
+                    def _on_progress(stage: str, detail: str | None = None) -> None:
+                        label = f"{stage}: {detail}" if detail else stage
+                        status.update(label=label)
+                        st.write(label)
+
                     selection, vo_result, processed, _shot_plan = runner.run_aligned_selection(
                         processed_for_selection, vo_result, brief,
+                        progress_callback=_on_progress,
                     )
+                    status.update(label="Selection complete!", state="complete")
 
                 # Persist returned objects — processed/vo_result may have been
                 # updated by the rewrite loop (ALIGNED tier).

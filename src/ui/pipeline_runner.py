@@ -12,6 +12,7 @@ import logging
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from datetime import datetime
 
 import numpy as np
@@ -402,6 +403,7 @@ class PipelineRunner:
         processed: ProcessedBrief,
         voiceover_result: VoiceoverResult,
         brief: CreativeBrief,
+        progress_callback: Callable[[str, str | None], None] | None = None,
     ) -> tuple[SelectionResult, VoiceoverResult, ProcessedBrief, object]:
         """Run aligned-tier selection with ZeroClipsError → rewrite recovery.
 
@@ -409,6 +411,10 @@ class PipelineRunner:
         voiceover_result and processed may be updated if any segment was rewritten,
         and shot_plan is the final one used in the successful selection call.
         """
+        def _progress(stage: str, detail: str | None = None) -> None:
+            if progress_callback is not None:
+                progress_callback(stage, detail)
+
         total_rewrites = 0
         current_processed = processed
         current_vo = voiceover_result
@@ -416,7 +422,9 @@ class PipelineRunner:
         shot_plan = None
 
         while True:
+            _progress("Planning shots", None)
             shot_plan = self.plan_shots(current_processed, current_vo)
+            _progress("Selecting assets", None)
             try:
                 selection = self.select_assets(
                     current_processed.segments,
@@ -442,6 +450,7 @@ class PipelineRunner:
                         pass
                     break
 
+                _progress("Rewriting segment", f"Segment {e.segment_id}")
                 new_text = self._rewrite_segment(e.segment_id, current_processed, brief)
                 if new_text is None:
                     logger.warning(
@@ -492,6 +501,7 @@ class PipelineRunner:
                             total_rewrites += 1
                             continue
             break
+        _progress("Complete", None)
 
         _annotate_rewrites(selection, current_processed, processed)
         logger.info(
@@ -506,6 +516,7 @@ class PipelineRunner:
         processed: ProcessedBrief,
         voiceover_result: VoiceoverResult,
         brief: CreativeBrief,
+        progress_callback: Callable[[str, str | None], None] | None = None,
     ) -> tuple[SelectionResult, VoiceoverResult, ProcessedBrief, object]:
         """Unified entry point for the selection phase.
 
@@ -517,7 +528,9 @@ class PipelineRunner:
         """
         from src.config import PipelineTier
         if self.tier == PipelineTier.ALIGNED:
-            return self._attempt_aligned_selection(processed, voiceover_result, brief)
+            return self._attempt_aligned_selection(
+                processed, voiceover_result, brief, progress_callback=progress_callback
+            )
         selection = self.select_assets(processed.segments, processed.style_config)
         return selection, voiceover_result, processed, None
 
