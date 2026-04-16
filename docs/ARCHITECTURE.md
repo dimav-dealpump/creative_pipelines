@@ -358,8 +358,10 @@ graph TD
 When `settings.pipeline_tier == PipelineTier.ALIGNED`, `AssetSelector.select()` routes to `_select_all_shot_plan` instead of the baseline segment loop:
 
 - **`_select_all_shot_plan(shot_plan, segments, ...)`** — iterates shots rather than segments.
-- **`_select_for_shot(shot, ...)`** — runs a top-K SigLIP query using `shot.motion_aware_query`. If `pipeline_tier == PipelineTier.ALIGNED`, passes candidates to `VisionJudge.rerank()` before picking the primary clip. Returns **one or more clips per shot** (multi-clip fill): when the primary clip is shorter than the shot duration, additional clips are drawn from the same scored pool until the gap is filled. Each clip gets its own `TrimSpec` clamped to actual clip duration. Fill threshold is `MIN_FILL_DURATION` (0.3s) — below that, the residual is left for tpad. Vision judge only runs on the primary clip; fill clips get empty alternatives.
-- `SegmentAssets.shots` and `alternatives[]` are populated in this path; `replace_clip_in_selection` branches on provenance and recomputes trim specs from the originating `Shot`.
+- **`_prepare_shot_data(shots, ...)`** — Phase A bulk I/O: batch-embeds all shot queries via `embed_texts()`, fetches DB candidates per shot, single batch keyframe fetch for all candidates, scores all candidates, then parallel keyframe JPEG extraction (`ThreadPoolExecutor`, 8 workers) and parallel vision judge calls (`ThreadPoolExecutor`, 5 workers).
+- **`_select_for_shot_plan(segment, shots, ...)`** — Phase B sequential picking: consumes pre-fetched data from `_prepare_shot_data()`. For each shot, picks one or more clips (multi-clip fill) until duration is covered. Fill threshold is `MIN_FILL_DURATION` (0.3s), max `MAX_FILL_CLIPS` (8). Vision judge only runs on primary clip; fill clips get empty alternatives.
+- **`ShotPlanner.plan_brief_parallel()`** — concurrent segment planning via `ThreadPoolExecutor` (one worker per segment). Thread-safe cost tracking via lock.
+- `SegmentAssets.shots` and `alternatives[]` are populated in this path; `replace_clip_in_selection` uses existing trim spec duration (not shot duration) for fill clip replacements.
 - Style anchor modes (`first_clip`, `reference_clip`) are honored identically to the baseline path.
 - **Tuning flags:** `settings.retrieval_top_k` (int, default 10 — candidates per shot query).
 
