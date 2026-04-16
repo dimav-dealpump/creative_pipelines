@@ -567,9 +567,15 @@ class PipelineRunner:
         )
 
         if is_shot_plan_clip:
-            shot = sa.shots[clip_index]
             natural = new_asset.duration_seconds or 0.0
-            trim_dur = min(shot.duration, natural) if natural > 0 else shot.duration
+            # Use existing trim spec duration (accounts for multi-clip fill slots)
+            # rather than full shot.duration which may span multiple clips.
+            existing_dur = (
+                sa.clip_trim_specs[clip_index].duration_sec
+                if clip_index < len(sa.clip_trim_specs)
+                else sa.shots[clip_index].duration
+            )
+            trim_dur = min(existing_dur, natural) if natural > 0 else existing_dur
 
             kfs_map = self.database.get_keyframes_for_assets(
                 [new_asset.id] if new_asset.id else [],

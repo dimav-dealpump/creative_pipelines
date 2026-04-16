@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 MIN_TAG_CANDIDATES = 10
 MIN_FILL_DURATION = 0.3
+MAX_FILL_CLIPS = 8
 
 
 class ZeroClipsError(ValueError):
@@ -623,7 +624,7 @@ class AssetSelector:
         ordered_indices = [primary_idx] + [i for i in range(len(scored)) if i != primary_idx]
 
         for idx in ordered_indices:
-            if remaining < MIN_FILL_DURATION:
+            if remaining < MIN_FILL_DURATION or len(results) >= MAX_FILL_CLIPS:
                 break
             (score_val, anchor_ts), asset = scored[idx]
             clip_dur = asset.duration_seconds or 0.0
