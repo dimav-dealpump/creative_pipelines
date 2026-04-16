@@ -105,18 +105,19 @@ def suppress_intra_shot_transitions(
     if not transitions:
         return transitions
 
-    # Build a flat list of shot identities per clip (using id() of Shot object).
-    # Clips sharing the same Shot object are intra-shot fill clips.
-    shot_ids: list[int] = []
+    # Build a flat list of shot identities per clip using (seg_pos, shot.index)
+    # — stable across serialization. Clips sharing the same Shot object share
+    # the same .index within a segment, so they compare equal and get suppressed.
+    shot_ids: list[tuple] = []
     unique_counter = 0
-    for sa in segment_assets_list:
+    for seg_pos, sa in enumerate(segment_assets_list):
         if sa.shots:
             for shot in sa.shots:
-                shot_ids.append(id(shot))
+                shot_ids.append((seg_pos, shot.index))
         else:
             for _ in sa.assets:
                 unique_counter -= 1
-                shot_ids.append(unique_counter)  # unique per clip, no shots
+                shot_ids.append(("no_shot", unique_counter))  # unique per clip, no shots
 
     # Transition i sits between clip i and clip i+1.
     for i in range(min(len(transitions), len(shot_ids) - 1)):

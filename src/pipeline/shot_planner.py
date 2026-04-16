@@ -179,7 +179,7 @@ class ShotPlanner:
             )
             return seg.segment_id, shots
 
-        with ThreadPoolExecutor(max_workers=len(entries)) as pool:
+        with ThreadPoolExecutor(max_workers=min(len(entries), 10)) as pool:
             futures = [pool.submit(_plan_one, entry) for entry in entries]
             for future in futures:
                 seg_id, shots = future.result()

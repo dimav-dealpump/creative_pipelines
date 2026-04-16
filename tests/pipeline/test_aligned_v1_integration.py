@@ -60,6 +60,7 @@ def test_select_all_shot_plan_integration():
     rng = np.random.RandomState(42)
     fake_emb = MagicMock()
     fake_emb.embed_text.side_effect = lambda q: rng.randn(1152).astype(np.float32)
+    fake_emb.embed_texts.side_effect = lambda qs: [fake_emb.embed_text(q) for q in qs]
 
     # --- Fake judge: always picks the 2nd candidate in top-K by asset_id str order ---
     # We return a fixed ranking that forces a specific winner regardless of scorer order.

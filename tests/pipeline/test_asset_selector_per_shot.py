@@ -34,6 +34,7 @@ def test_select_uses_shot_plan_when_provided():
     fake_db.get_keyframes_for_assets.return_value = {}
     fake_emb = MagicMock()
     fake_emb.embed_text.side_effect = lambda q: np.random.randn(1152).astype(np.float32)
+    fake_emb.embed_texts.side_effect = lambda qs: [fake_emb.embed_text(q) for q in qs]
 
     seg = ScriptSegment(
         segment_text="hello world", segment_type="hook", target_duration=2.0,
@@ -85,6 +86,7 @@ def test_vision_judge_overrides_scorer_top1():
 
     fake_emb = MagicMock()
     fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
 
     # Judge prefers a2 over a1.
     fake_judge = MagicMock()
@@ -146,6 +148,7 @@ def test_vision_judge_none_keeps_scorer_top1():
 
     fake_emb = MagicMock()
     fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
 
     seg = ScriptSegment(
         segment_text="product demo", segment_type="hook", target_duration=2.0,
@@ -322,6 +325,7 @@ def test_multi_clip_fill_when_clip_shorter_than_shot():
 
     fake_emb = MagicMock()
     fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
 
     seg = ScriptSegment(
         segment_text="long narration here", segment_type="body", target_duration=4.0,
@@ -370,6 +374,7 @@ def test_single_clip_sufficient_no_fill():
 
     fake_emb = MagicMock()
     fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
 
     seg = ScriptSegment(
         segment_text="short narration", segment_type="hook", target_duration=2.0,
@@ -413,6 +418,7 @@ def test_multi_clip_fill_pool_exhaustion_logs_warning(caplog):
 
     fake_emb = MagicMock()
     fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
 
     seg = ScriptSegment(
         segment_text="very long narration", segment_type="body", target_duration=5.0,
@@ -462,6 +468,7 @@ def test_multi_clip_fill_small_residual_absorbed():
 
     fake_emb = MagicMock()
     fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
 
     seg = ScriptSegment(
         segment_text="narration", segment_type="hook", target_duration=2.2,
@@ -513,6 +520,7 @@ def test_multi_shot_segment_mixed_fill():
 
     fake_emb = MagicMock()
     fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
 
     seg = ScriptSegment(
         segment_text="two shot segment", segment_type="body", target_duration=6.0,

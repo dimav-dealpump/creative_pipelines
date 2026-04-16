@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
@@ -137,6 +138,7 @@ class AssetSelector:
         self.variety_weight = variety_weight
         self.max_asset_duration = max_asset_duration
         self._judge_fallback_count: int = 0
+        self._judge_fallback_lock = threading.Lock()
 
     def _compute_coherence(self, assets: list[AssetRecord]) -> float:
         """Compute mean pairwise style similarity across all assets."""
@@ -450,8 +452,7 @@ class AssetSelector:
             all_queries.extend(shot.visual_queries)
             query_offsets.append((start, len(all_queries)))
 
-        # Use embed_text per query (embed_texts requires torch; tests mock embed_text)
-        all_embeddings = [embedding_service.embed_text(q) for q in all_queries]
+        all_embeddings = embedding_service.embed_texts(all_queries) if all_queries else []
         embeddings_by_shot = [all_embeddings[s:e] for s, e in query_offsets]
 
         # --- Fetch DB candidates per shot using pre-computed embeddings ---
@@ -560,7 +561,8 @@ class AssetSelector:
                         "VisionJudge.rank failed (code=%s); falling back to scorer top-1",
                         getattr(_judge_exc, "code", "?"),
                     )
-                    self._judge_fallback_count += 1
+                    with self._judge_fallback_lock:
+                        self._judge_fallback_count += 1
                     verdicts = []
 
                 scored = scored_by_shot[shot_idx]
