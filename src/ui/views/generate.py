@@ -840,12 +840,16 @@ def _render_step2() -> None:
                     segment_texts,
                     vo_result.duration_seconds,
                 )
-                for seg, sv in zip(updated_segments, segment_voiceovers):
-                    logger.info(
-                        "Segment '%s': LLM estimate %.1fs -> voiceover %.1fs",
-                        seg.segment_type, seg.target_duration, sv.duration_seconds,
-                    )
-                    seg.target_duration = sv.duration_seconds
+                from src.ui.pipeline_runner import recompute_segment_budgets
+                vo_durations = [sv.duration_seconds for sv in segment_voiceovers]
+                _budget_warnings = recompute_segment_budgets(updated_segments, vo_durations)
+                if _budget_warnings:
+                    for w in _budget_warnings:
+                        logger.info(
+                            "VO overshoot: segment '%s' target %.1fs -> VO %.1fs (+%.1fs)",
+                            w["segment_type"], w["original"], w["actual_vo"], w["overshoot"],
+                        )
+                st.session_state["_budget_warnings"] = _budget_warnings
 
                 # Build a fresh ProcessedBrief with the user's edits rather than
                 # mutating the session-cached object in place: selection may fail,

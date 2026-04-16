@@ -55,6 +55,33 @@ logger = logging.getLogger(__name__)
 MAX_REWRITE_ATTEMPTS = 2
 
 
+def recompute_segment_budgets(
+    segments: list[ScriptSegment],
+    vo_durations: list[float],
+) -> list[dict]:
+    """Set each segment's target_duration to its actual VO duration.
+
+    Returns a list of warning dicts for segments where VO > original target
+    (informational, not blocking).
+    """
+    if len(segments) != len(vo_durations):
+        raise ValueError(
+            f"Segment/VO length mismatch: {len(segments)} segments vs {len(vo_durations)} VO durations"
+        )
+    warnings: list[dict] = []
+    for seg, vo_dur in zip(segments, vo_durations):
+        old = seg.target_duration
+        seg.target_duration = vo_dur
+        if vo_dur > old * 1.1:
+            warnings.append({
+                "segment_type": seg.segment_type,
+                "original": old,
+                "actual_vo": vo_dur,
+                "overshoot": vo_dur - old,
+            })
+    return warnings
+
+
 def _replace_segment_text(processed: ProcessedBrief, segment_id: str, new_text: str) -> ProcessedBrief:
     """Return a new ProcessedBrief with one segment's text replaced.
 
