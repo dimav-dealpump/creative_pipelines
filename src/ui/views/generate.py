@@ -1205,6 +1205,14 @@ def _render_step4() -> None:
     # Video player
     if result.output_path.exists():
         st.video(str(result.output_path))
+        _budget_warnings = st.session_state.get("_budget_warnings", [])
+        if _budget_warnings:
+            for w in _budget_warnings:
+                st.warning(
+                    f"Segment **{w['segment_type']}** voiceover ({w['actual_vo']:.1f}s) exceeded "
+                    f"target ({w['original']:.1f}s) by {w['overshoot']:.1f}s. "
+                    "Video may have been padded with a frozen frame — consider adding more library material."
+                )
     else:
         st.error(f"Output file not found: {result.output_path}")
 
