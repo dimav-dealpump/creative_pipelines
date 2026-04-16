@@ -438,6 +438,31 @@ def _build_brief() -> CreativeBrief:
 def _render_step1() -> None:
     st.header("Step 1: Creative Brief")
 
+    from src.config import PipelineTier
+
+    _TIER_OPTIONS: dict[str, str] = {
+        "Fast (default)": PipelineTier.FAST.value,
+        "Aligned (higher quality, slower)": PipelineTier.ALIGNED.value,
+    }
+    _tier_label = st.radio(
+        "Quality Tier",
+        list(_TIER_OPTIONS.keys()),
+        index=0,
+        key="pipeline_tier_label",
+        horizontal=True,
+        help="Aligned mode adds ~60-90s per ad via shot planning and vision-based clip reranking.",
+    )
+    selected_tier = _TIER_OPTIONS[_tier_label]
+    st.session_state["pipeline_tier"] = selected_tier
+
+    if selected_tier == PipelineTier.ALIGNED.value:
+        st.info(
+            "Aligned mode makes ~5-15 Gemini vision calls per ad. "
+            "Estimated cost: **$0.02-0.05 per ad**."
+        )
+
+    st.markdown("---")
+
     modes = ["Structured", "Free-form"]
     default_mode = _form_val("brief_mode", "Structured")
     mode_idx = modes.index(default_mode) if default_mode in modes else 0

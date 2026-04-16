@@ -128,28 +128,6 @@ def main() -> None:
     if st.session_state.get("anchor_mode") == "reference_clip":
         st.sidebar.text_input("Reference Video Path", key="reference_path")
 
-    # --- Quality Tier selector ---
-    _TIER_OPTIONS: dict[str, str] = {
-        "Fast (default)": PipelineTier.FAST.value,
-        "Aligned (higher quality, slower)": PipelineTier.ALIGNED.value,
-    }
-    _tier_label = st.sidebar.radio(
-        "Quality Tier",
-        list(_TIER_OPTIONS.keys()),
-        index=0,
-        key="pipeline_tier_label",
-        help="Aligned mode adds ~60-90s per ad via shot planning and vision-based clip reranking.",
-    )
-    selected_tier = _TIER_OPTIONS[_tier_label]
-    st.session_state["pipeline_tier"] = selected_tier
-
-    if selected_tier == PipelineTier.ALIGNED.value:
-        st.sidebar.info(
-            "Aligned mode makes ~5-15 Gemini vision calls per ad. "
-            "Estimated cost: **$0.02-0.05 per ad**."
-        )
-    # --- end Quality Tier ---
-
     st.sidebar.text_input("Tags (comma-separated)", key="tags_input")
 
     # --- Route to page ---
