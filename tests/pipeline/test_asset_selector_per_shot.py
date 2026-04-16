@@ -288,3 +288,254 @@ def test_shot_plan_populates_alternatives_and_shots():
     assert len(sa.per_alternative_content_scores[0]) == len(sa.alternatives[0])
     assert len(sa.per_alternative_style_scores) == 1
     assert len(sa.per_alternative_style_scores[0]) == len(sa.alternatives[0])
+
+
+def test_multi_clip_fill_when_clip_shorter_than_shot():
+    """When the best clip is shorter than the shot, additional clips fill the gap."""
+    import uuid
+
+    a1_id = uuid.uuid4()
+    a2_id = uuid.uuid4()
+    a3_id = uuid.uuid4()
+
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+
+    a1_emb = np.zeros(1152, dtype=np.float32)
+    a1_emb[0] = 1.0
+    a2_emb = np.zeros(1152, dtype=np.float32)
+    a2_emb[0] = 0.8
+    a2_emb[1] = 0.6
+    a3_emb = np.zeros(1152, dtype=np.float32)
+    a3_emb[2] = 1.0
+
+    asset_a1 = _fake_asset_with_embedding(a1_id, a1_emb, dur=2.0)
+    asset_a2 = _fake_asset_with_embedding(a2_id, a2_emb, dur=2.0)
+    asset_a3 = _fake_asset_with_embedding(a3_id, a3_emb, dur=2.0)
+
+    fake_db = MagicMock()
+    fake_db.search_by_content.side_effect = lambda **kw: [asset_a1, asset_a2, asset_a3]
+    fake_db.get_keyframes_for_assets.return_value = {}
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+
+    seg = ScriptSegment(
+        segment_text="long narration here", segment_type="body", target_duration=4.0,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
+        Shot(index=0, start_sec=0.0, end_sec=4.0, narration_excerpt="long narration here", visual_queries=["product"]),
+    ]})
+
+    selector = AssetSelector(top_k_per_query=24)
+    result = selector.select(
+        segments=[seg], database=fake_db, embedding_service=fake_emb,
+        style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+        shot_plan=plan,
+    )
+
+    sa = result.segment_assets[0]
+    assert len(sa.assets) == 2, f"Expected 2 clips, got {len(sa.assets)}"
+    assert len(sa.clip_trim_specs) == 2
+    total_trim = sum(t.duration_sec for t in sa.clip_trim_specs)
+    assert abs(total_trim - 4.0) < 0.01, f"Expected ~4.0s total trim, got {total_trim}"
+    for spec in sa.clip_trim_specs:
+        assert spec.duration_sec <= 2.0 + 0.01
+    assert sa.shots is not None
+    assert len(sa.shots) == 2
+    assert sa.shots[0].index == sa.shots[1].index == 0
+
+
+def test_single_clip_sufficient_no_fill():
+    """When clip duration >= shot duration, no fill clips are added (regression)."""
+    import uuid
+
+    a1_id = uuid.uuid4()
+
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+
+    a1_emb = np.zeros(1152, dtype=np.float32)
+    a1_emb[0] = 1.0
+
+    asset_a1 = _fake_asset_with_embedding(a1_id, a1_emb, dur=5.0)
+
+    fake_db = MagicMock()
+    fake_db.search_by_content.side_effect = lambda **kw: [asset_a1]
+    fake_db.get_keyframes_for_assets.return_value = {}
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+
+    seg = ScriptSegment(
+        segment_text="short narration", segment_type="hook", target_duration=2.0,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
+        Shot(index=0, start_sec=0.0, end_sec=2.0, narration_excerpt="short narration", visual_queries=["product"]),
+    ]})
+
+    selector = AssetSelector(top_k_per_query=24)
+    result = selector.select(
+        segments=[seg], database=fake_db, embedding_service=fake_emb,
+        style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+        shot_plan=plan,
+    )
+
+    sa = result.segment_assets[0]
+    assert len(sa.assets) == 1
+    assert len(sa.clip_trim_specs) == 1
+    assert sa.clip_trim_specs[0].duration_sec == pytest.approx(2.0, abs=0.01)
+
+
+def test_multi_clip_fill_pool_exhaustion_logs_warning(caplog):
+    """When candidates are exhausted before shot is filled, log a warning."""
+    import uuid
+    import logging
+
+    a1_id = uuid.uuid4()
+
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+
+    a1_emb = np.zeros(1152, dtype=np.float32)
+    a1_emb[0] = 1.0
+
+    asset_a1 = _fake_asset_with_embedding(a1_id, a1_emb, dur=2.0)
+
+    fake_db = MagicMock()
+    fake_db.search_by_content.side_effect = lambda **kw: [asset_a1]
+    fake_db.get_keyframes_for_assets.return_value = {}
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+
+    seg = ScriptSegment(
+        segment_text="very long narration", segment_type="body", target_duration=5.0,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
+        Shot(index=0, start_sec=0.0, end_sec=5.0, narration_excerpt="very long narration", visual_queries=["product"]),
+    ]})
+
+    selector = AssetSelector(top_k_per_query=24)
+    with caplog.at_level(logging.WARNING, logger="src.pipeline.asset_selector"):
+        result = selector.select(
+            segments=[seg], database=fake_db, embedding_service=fake_emb,
+            style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+            shot_plan=plan,
+        )
+
+    sa = result.segment_assets[0]
+    assert len(sa.assets) == 1
+    assert sa.clip_trim_specs[0].duration_sec == pytest.approx(2.0, abs=0.01)
+    assert sa.total_duration == pytest.approx(2.0, abs=0.01)
+    assert any("fill" in r.message.lower() or "gap" in r.message.lower() or "exhaust" in r.message.lower() or "unfilled" in r.message.lower() for r in caplog.records)
+
+
+def test_multi_clip_fill_small_residual_absorbed():
+    """Remaining duration < 0.3s after fills should not add another clip."""
+    import uuid
+
+    a1_id = uuid.uuid4()
+    a2_id = uuid.uuid4()
+
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+
+    a1_emb = np.zeros(1152, dtype=np.float32)
+    a1_emb[0] = 1.0
+    a2_emb = np.zeros(1152, dtype=np.float32)
+    a2_emb[0] = 0.8
+    a2_emb[1] = 0.6
+
+    asset_a1 = _fake_asset_with_embedding(a1_id, a1_emb, dur=2.0)
+    asset_a2 = _fake_asset_with_embedding(a2_id, a2_emb, dur=2.0)
+
+    fake_db = MagicMock()
+    fake_db.search_by_content.side_effect = lambda **kw: [asset_a1, asset_a2]
+    fake_db.get_keyframes_for_assets.return_value = {}
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+
+    seg = ScriptSegment(
+        segment_text="narration", segment_type="hook", target_duration=2.2,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
+        Shot(index=0, start_sec=0.0, end_sec=2.2, narration_excerpt="narration", visual_queries=["product"]),
+    ]})
+
+    selector = AssetSelector(top_k_per_query=24)
+    result = selector.select(
+        segments=[seg], database=fake_db, embedding_service=fake_emb,
+        style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+        shot_plan=plan,
+    )
+
+    sa = result.segment_assets[0]
+    assert len(sa.assets) == 1
+    assert sa.clip_trim_specs[0].duration_sec == pytest.approx(2.0, abs=0.01)
+
+
+def test_multi_shot_segment_mixed_fill():
+    """Segment with 2 shots: shot 0 needs fill, shot 1 doesn't. Verify parallel arrays."""
+    import uuid
+
+    a1_id = uuid.uuid4()
+    a2_id = uuid.uuid4()
+    a3_id = uuid.uuid4()
+
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+
+    a1_emb = np.zeros(1152, dtype=np.float32)
+    a1_emb[0] = 1.0
+    a2_emb = np.zeros(1152, dtype=np.float32)
+    a2_emb[0] = 0.8
+    a2_emb[1] = 0.6
+    a3_emb = np.zeros(1152, dtype=np.float32)
+    a3_emb[0] = 0.7
+    a3_emb[2] = 0.7
+
+    asset_a1 = _fake_asset_with_embedding(a1_id, a1_emb, dur=2.0)
+    asset_a2 = _fake_asset_with_embedding(a2_id, a2_emb, dur=2.0)
+    asset_a3 = _fake_asset_with_embedding(a3_id, a3_emb, dur=5.0)
+
+    fake_db = MagicMock()
+    fake_db.search_by_content.side_effect = lambda **kw: [asset_a1, asset_a2, asset_a3]
+    fake_db.get_keyframes_for_assets.return_value = {}
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+
+    seg = ScriptSegment(
+        segment_text="two shot segment", segment_type="body", target_duration=6.0,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
+        Shot(index=0, start_sec=0.0, end_sec=4.0, narration_excerpt="first part", visual_queries=["product"]),
+        Shot(index=1, start_sec=4.0, end_sec=6.0, narration_excerpt="second part", visual_queries=["lifestyle"]),
+    ]})
+
+    selector = AssetSelector(top_k_per_query=24)
+    result = selector.select(
+        segments=[seg], database=fake_db, embedding_service=fake_emb,
+        style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+        shot_plan=plan,
+    )
+
+    sa = result.segment_assets[0]
+    assert len(sa.assets) == 3, f"Expected 3 clips total, got {len(sa.assets)}"
+    assert len(sa.clip_trim_specs) == 3
+    assert len(sa.shots) == 3
+    assert sa.shots[0].index == 0
+    assert sa.shots[1].index == 0
+    assert sa.shots[2].index == 1
+    total = sum(t.duration_sec for t in sa.clip_trim_specs)
+    assert abs(total - 6.0) < 0.01
+    assert len(sa.per_asset_content_scores) == 3
+    assert len(sa.per_asset_style_scores) == 3
+    assert len(sa.alternatives) == 3
