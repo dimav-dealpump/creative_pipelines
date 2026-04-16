@@ -35,6 +35,8 @@ def save_intermediate(
     caption_style: CaptionStyle,
     output_path: Path,
     intermediates_dir: Path = DEFAULT_INTERMEDIATES_DIR,
+    pre_audio_video: Path | None = None,
+    voiceover_audio: Path | None = None,
 ) -> str:
     """Save pre-caption video and metadata for later caption re-editing.
 
@@ -45,6 +47,11 @@ def save_intermediate(
     inter_dir.mkdir(parents=True, exist_ok=True)
 
     shutil.copy2(pre_caption_video, inter_dir / "pre_caption.mp4")
+
+    if pre_audio_video is not None and pre_audio_video.exists():
+        shutil.copy2(pre_audio_video, inter_dir / "pre_audio.mp4")
+    if voiceover_audio is not None and voiceover_audio.exists():
+        shutil.copy2(voiceover_audio, inter_dir / "voiceover.mp3")
 
     metadata = {
         "word_timestamps": [asdict(wt) for wt in word_timestamps],
@@ -86,6 +93,8 @@ def load_intermediate(
         "word_timestamps": word_timestamps,
         "output_path": metadata["output_path"],
         "created_at": metadata["created_at"],
+        "pre_audio_video": inter_dir / "pre_audio.mp4" if (inter_dir / "pre_audio.mp4").exists() else None,
+        "voiceover_audio": inter_dir / "voiceover.mp3" if (inter_dir / "voiceover.mp3").exists() else None,
     }
 
 

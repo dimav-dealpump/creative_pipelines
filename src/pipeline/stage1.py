@@ -257,6 +257,8 @@ class Stage1Pipeline:
                     caption_style=brief.caption_style,
                     output_path=brief.output_path,
                     intermediates_dir=out_dir / ".intermediates",
+                    pre_audio_video=video_for_mix,
+                    voiceover_audio=vo_result.audio_path,
                 )
             else:
                 intermediate_id = None
