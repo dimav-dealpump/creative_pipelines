@@ -603,6 +603,18 @@ class AssetSelector:
                     break
 
         # --- Fill loop: pick clips starting with the primary until shot is filled ---
+        # Remember primary asset before re-filtering (index may shift)
+        primary_asset_id = scored[primary_idx][1].id
+        # Re-filter scored against already_used (may have grown from prior shots' fills)
+        scored = [(sc, a) for (sc, a) in scored if a.id not in already_used]
+        if not scored:
+            return []
+        # Relocate primary_idx after filtering
+        primary_idx = next(
+            (i for i, (_, a) in enumerate(scored) if a.id == primary_asset_id),
+            0,
+        )
+
         remaining = shot.duration
         results: list[_ShotClipResult] = []
         picked_ids: set[UUID] = set()
@@ -616,9 +628,13 @@ class AssetSelector:
             (score_val, anchor_ts), asset = scored[idx]
             clip_dur = asset.duration_seconds or 0.0
             usable = min(clip_dur, remaining)
-            # Skip fill clips that are too short (but always include primary)
-            if usable < MIN_FILL_DURATION and idx != primary_idx:
-                continue
+            if usable < MIN_FILL_DURATION:
+                if idx != primary_idx:
+                    continue
+                # Primary itself is too short — treat as miss if nothing picked yet
+                if not results:
+                    return []
+                break
 
             picked_ids.add(asset.id)
             is_primary = (idx == primary_idx)
