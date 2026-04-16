@@ -1279,8 +1279,8 @@ def _render_step4() -> None:
 
     runner = st.session_state["pipeline_runner"]
 
-    # Approve / Reject / Edit Captions / Start New
-    col1, col2, col3, col4 = st.columns(4)
+    # Approve / Reject / Edit Captions / Edit Music / Start New
+    col1, col2, col3, col4, col5 = st.columns(5)
     with col1:
         if st.button("Approve"):
             logger.info("Ad APPROVED: %s", result.output_path)
@@ -1321,6 +1321,7 @@ def _render_step4() -> None:
         _has_intermediate = st.session_state.get("intermediate_id") is not None
         if st.button("Edit Captions", disabled=not _has_intermediate):
             st.session_state["_editing_captions"] = True
+            st.session_state["_editing_music"] = False
             st.rerun()
     with col4:
         if st.button("Start New"):
@@ -1332,6 +1333,13 @@ def _render_step4() -> None:
             reset_to_step(st.session_state, 1)
             st.session_state["_form"] = None
             st.session_state["_form_segments"] = None
+            st.session_state["_editing_captions"] = False
+            st.session_state["_editing_music"] = False
+            st.rerun()
+    with col5:
+        _has_intermediate = st.session_state.get("intermediate_id") is not None
+        if st.button("Edit Music", disabled=not _has_intermediate):
+            st.session_state["_editing_music"] = True
             st.session_state["_editing_captions"] = False
             st.rerun()
 
@@ -1366,6 +1374,95 @@ def _render_step4() -> None:
                 except Exception as e:
                     st.error(f"Caption re-burn failed: {e}")
                     logger.exception("Caption re-burn failed")
+
+    if st.session_state.get("_editing_music"):
+        st.markdown("---")
+        st.subheader("Edit Music")
+
+        available_music = discover_music()
+        music_names = [p.stem for p in available_music]
+        music_options = ["None", "Random"] + music_names
+
+        current = st.session_state.get("music_track", "None")
+        music_idx = music_options.index(current) if current in music_options else 0
+        st.selectbox("Track", music_options, index=music_idx, key="reedit_music_track")
+
+        reedit_track = st.session_state.get("reedit_music_track", "None")
+
+        if reedit_track not in ("None", None):
+            if reedit_track != "Random":
+                preview_path = DEFAULT_MUSIC_DIR / f"{reedit_track}.mp3"
+                if preview_path.exists():
+                    st.audio(str(preview_path))
+
+            st.slider(
+                "Volume (%)", 0, 100,
+                value=int(st.session_state.get("music_volume", 20)),
+                step=5, key="reedit_music_volume",
+            )
+            st.checkbox(
+                "Auto-duck under voiceover",
+                value=bool(st.session_state.get("music_duck", True)),
+                key="reedit_music_duck",
+            )
+            st.checkbox(
+                "Loop if shorter than video",
+                value=bool(st.session_state.get("music_loop", True)),
+                key="reedit_music_loop",
+            )
+            st.slider(
+                "Fade in/out (s)", 0.0, 5.0,
+                value=float(st.session_state.get("music_fade", 2.0)),
+                step=0.5, key="reedit_music_fade",
+            )
+
+        if st.button("Apply New Music"):
+            inter_id = st.session_state["intermediate_id"]
+            runner = st.session_state["pipeline_runner"]
+
+            track_name = st.session_state.get("reedit_music_track", "None")
+            if track_name == "Random":
+                track_path = random.choice(available_music) if available_music else None
+            elif track_name not in ("None", None):
+                track_path = DEFAULT_MUSIC_DIR / f"{track_name}.mp3"
+            else:
+                track_path = None
+
+            volume = st.session_state.get("reedit_music_volume", 20) / 100.0
+            duck = st.session_state.get("reedit_music_duck", True)
+            loop = st.session_state.get("reedit_music_loop", True)
+            fade = st.session_state.get("reedit_music_fade", 2.0)
+            caption_style = st.session_state.get("caption_style_obj")
+            if caption_style is None:
+                caption_style = CAPTION_PRESETS.get(
+                    st.session_state.get("caption_style", "bold_white")
+                )
+
+            with st.spinner("Re-mixing music..."):
+                try:
+                    runner.remux_music(
+                        intermediate_id=inter_id,
+                        music_path=track_path,
+                        music_volume=volume,
+                        music_duck=duck,
+                        music_loop=loop,
+                        music_fade_in=fade,
+                        music_fade_out=fade,
+                        music_trim_start=0.0,
+                        music_trim_end=None,
+                        caption_style=caption_style,
+                        output_path=result.output_path,
+                    )
+                    st.session_state["download_video_bytes"] = None
+                    st.session_state["_editing_music"] = False
+                    st.session_state["music_track"] = track_name
+                    st.success("Music updated!")
+                    st.rerun()
+                except FileNotFoundError as e:
+                    st.error(str(e))
+                except Exception as e:
+                    st.error(f"Music re-mix failed: {e}")
+                    logger.exception("Music re-mix failed")
 
 
 # ---------------------------------------------------------------------------
