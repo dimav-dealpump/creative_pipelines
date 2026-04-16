@@ -1416,7 +1416,8 @@ def _render_step4() -> None:
                 step=0.5, key="reedit_music_fade",
             )
 
-        if st.button("Apply New Music"):
+        _music_btn_label = "Remove Music" if st.session_state.get("reedit_music_track", "None") in ("None", None) else "Apply New Music"
+        if st.button(_music_btn_label):
             inter_id = st.session_state["intermediate_id"]
             runner = st.session_state["pipeline_runner"]
 
@@ -1456,6 +1457,10 @@ def _render_step4() -> None:
                     st.session_state["download_video_bytes"] = None
                     st.session_state["_editing_music"] = False
                     st.session_state["music_track"] = track_name
+                    st.session_state["music_volume"] = st.session_state.get("reedit_music_volume", 20)
+                    st.session_state["music_duck"] = st.session_state.get("reedit_music_duck", True)
+                    st.session_state["music_loop"] = st.session_state.get("reedit_music_loop", True)
+                    st.session_state["music_fade"] = st.session_state.get("reedit_music_fade", 2.0)
                     st.success("Music updated!")
                     st.rerun()
                 except FileNotFoundError as e:
