@@ -24,6 +24,7 @@ from src.pipeline.shot_planner import Shot, ShotPlan
 logger = logging.getLogger(__name__)
 
 MIN_TAG_CANDIDATES = 10
+MIN_FILL_DURATION = 0.3
 
 
 class ZeroClipsError(ValueError):
@@ -47,6 +48,20 @@ class TrimSpec:
     start_sec: float
     duration_sec: float
     anchor_keyframe_ts: float | None  # timestamp of the matched keyframe, for debug/logging
+
+
+@dataclass
+class _ShotClipResult:
+    """One clip selected for a shot (internal to AssetSelector)."""
+    asset: AssetRecord
+    content_score: float
+    style_score: float
+    anchor_ts: float | None
+    trim_spec: TrimSpec
+    judge_score: float | None
+    alternatives: list[AssetRecord]
+    alt_content_scores: list[float]
+    alt_style_scores: list[float]
 
 
 @dataclass
@@ -430,31 +445,23 @@ class AssetSelector:
         alt_style_per_slot: list[list[float]] = []
 
         for shot in shots:
-            (asset, content_score, style_score, anchor_ts, judge_score,
-             alts, alt_cs, alt_ss) = self._select_for_shot(
+            clip_results = self._select_for_shot(
                 shot=shot, database=database, embedding_service=embedding_service,
                 style_anchor=style_anchor, style_consistency=style_consistency,
                 already_used=used, tags=tags,
             )
-            if asset is None:
-                continue
-            used.add(asset.id)
-            picked.append(asset)
-            per_content.append(content_score)
-            per_style.append(style_score)
-            if judge_score is not None:
-                per_judge.append(judge_score)
-            shots_for_picked.append(shot)
-            alternatives_per_slot.append(alts)
-            alt_content_per_slot.append(alt_cs)
-            alt_style_per_slot.append(alt_ss)
-            clip_dur = asset.duration_seconds or 0.0
-            anchor = anchor_ts if anchor_ts is not None else clip_dur / 2.0
-            raw_start = anchor - shot.duration / 2.0
-            start = max(0.0, min(max(0.0, clip_dur - shot.duration), raw_start))
-            trim_specs.append(TrimSpec(
-                start_sec=start, duration_sec=shot.duration, anchor_keyframe_ts=anchor_ts,
-            ))
+            for cr in clip_results:
+                used.add(cr.asset.id)
+                picked.append(cr.asset)
+                per_content.append(cr.content_score)
+                per_style.append(cr.style_score)
+                if cr.judge_score is not None:
+                    per_judge.append(cr.judge_score)
+                shots_for_picked.append(shot)
+                alternatives_per_slot.append(cr.alternatives)
+                alt_content_per_slot.append(cr.alt_content_scores)
+                alt_style_per_slot.append(cr.alt_style_scores)
+                trim_specs.append(cr.trim_spec)
 
         if not picked:
             raise ZeroClipsError(
@@ -488,24 +495,12 @@ class AssetSelector:
         style_consistency: float,
         already_used: set[UUID],
         tags: list[str] | None = None,
-    ) -> tuple[
-        AssetRecord | None,
-        float,
-        float,
-        float | None,
-        float | None,
-        list[AssetRecord],
-        list[float],
-        list[float],
-    ]:
-        """Retrieve top-K for one shot, score, return best unused asset + runner-ups.
+    ) -> list[_ShotClipResult]:
+        """Retrieve top-K for one shot, score, return clips to fill the shot duration.
 
-        Returns (best_asset, content_score, style_score, anchor_ts, judge_score,
-                 alternatives, alt_content_scores, alt_style_scores). The alternatives
-        list contains up to 5 runner-ups from the same shot's scored pool (excluding
-        the winner and anything already used). Scores are re-computed per-asset.
-
-        On miss: (None, 0.0, 0.0, None, None, [], [], []).
+        Returns a list of _ShotClipResult. The first entry is the primary (judge-selected
+        or scorer top-1) with alternatives; subsequent entries are fill clips with empty
+        alternatives. Returns [] on miss (no candidates).
         """
         query_embeddings = [embedding_service.embed_text(q) for q in shot.visual_queries]
         candidates = self._fetch_candidates(
@@ -515,7 +510,7 @@ class AssetSelector:
         )
         valid = [a for a in candidates.values() if a.content_embedding is not None]
         if not valid:
-            return None, 0.0, 0.0, None, None, [], [], []
+            return []
 
         candidate_ids = [a.id for a in valid if a.id is not None]
         keyframes_map = database.get_keyframes_for_assets(candidate_ids)
@@ -534,12 +529,12 @@ class AssetSelector:
             scored.append(((score, anchor_ts), a))
 
         if not scored:
-            return None, 0.0, 0.0, None, None, [], [], []
+            return []
 
         scored.sort(key=lambda x: x[0][0], reverse=True)
 
-        def _build_alts(winner_id):
-            alts = [a for (_s, a) in scored if a.id != winner_id][:5]
+        def _build_alts(picked_ids: set[UUID]):
+            alts = [a for (_s, a) in scored if a.id not in picked_ids][:5]
             alt_cs, alt_ss = [], []
             for alt in alts:
                 kfs = keyframes_map.get(alt.id, [])
@@ -547,7 +542,17 @@ class AssetSelector:
                 alt_ss.append(keyframe_style_score(style_anchor, kfs, alt.style_embedding))
             return alts, alt_cs, alt_ss
 
-        # Vision-judge reranker: optional, feature-flagged off by default.
+        def _make_trim_spec(asset: AssetRecord, anchor_ts: float | None, usable: float) -> TrimSpec:
+            clip_dur = asset.duration_seconds or 0.0
+            anchor = anchor_ts if anchor_ts is not None else clip_dur / 2.0
+            raw_start = anchor - usable / 2.0
+            start = max(0.0, min(max(0.0, clip_dur - usable), raw_start))
+            return TrimSpec(start_sec=start, duration_sec=usable, anchor_keyframe_ts=anchor_ts)
+
+        # Determine the primary candidate index (vision judge or scorer top-1).
+        primary_idx = 0
+        primary_judge_score: float | None = None
+
         if self._vision_judge is not None and len(scored) >= 2:
             from src.pipeline.keyframe_cache import extract_keyframe
             from src.pipeline.vision_judge import JudgeCandidate
@@ -555,9 +560,6 @@ class AssetSelector:
             candidates_for_judge = []
             for (score_tuple, asset) in top_k:
                 _score, anchor_ts_top = score_tuple
-                # Pick the keyframe closest to the anchor (the one that won
-                # the content match). Fall back to the first keyframe, then
-                # to the clip midpoint.
                 kfs = keyframes_map.get(asset.id, [])
                 if kfs and anchor_ts_top is not None:
                     ts = min(kfs, key=lambda k: abs(k.timestamp_sec - anchor_ts_top)).timestamp_sec
@@ -592,23 +594,79 @@ class AssetSelector:
                 self._judge_fallback_count += 1
                 verdicts = []
             for verdict in verdicts:
-                winner = next(
-                    ((sc, a) for (sc, a) in top_k if str(a.id) == verdict.asset_id),
-                    None,
-                )
-                if winner is not None:
-                    (score_tuple, winner_asset) = winner
-                    scorer_composite, anchor_ts_win = score_tuple
-                    judge_score = verdict.score / 100.0
-                    alts, alt_cs, alt_ss = _build_alts(winner_asset.id)
-                    return (
-                        winner_asset, scorer_composite, 0.0, anchor_ts_win, judge_score,
-                        alts, alt_cs, alt_ss,
-                    )
+                for idx, (sc, a) in enumerate(scored):
+                    if str(a.id) == verdict.asset_id:
+                        primary_idx = idx
+                        primary_judge_score = verdict.score / 100.0
+                        break
+                if primary_judge_score is not None:
+                    break
 
-        (best_score, anchor_ts), best = scored[0]
-        alts, alt_cs, alt_ss = _build_alts(best.id)
-        return best, best_score, 0.0, anchor_ts, None, alts, alt_cs, alt_ss
+        # --- Fill loop: pick clips starting with the primary until shot is filled ---
+        remaining = shot.duration
+        results: list[_ShotClipResult] = []
+        picked_ids: set[UUID] = set()
+
+        # Build ordered list: primary first, then remaining by score
+        ordered_indices = [primary_idx] + [i for i in range(len(scored)) if i != primary_idx]
+
+        for idx in ordered_indices:
+            if remaining < MIN_FILL_DURATION:
+                break
+            (score_val, anchor_ts), asset = scored[idx]
+            clip_dur = asset.duration_seconds or 0.0
+            usable = min(clip_dur, remaining)
+            # Skip fill clips that are too short (but always include primary)
+            if usable < MIN_FILL_DURATION and idx != primary_idx:
+                continue
+
+            picked_ids.add(asset.id)
+            is_primary = (idx == primary_idx)
+
+            content_score = keyframe_content_score(
+                query_embeddings, keyframes_map.get(asset.id, []), asset.content_embedding
+            )
+            style_score = keyframe_style_score(
+                style_anchor, keyframes_map.get(asset.id, []), asset.style_embedding
+            )
+
+            trim_spec = _make_trim_spec(asset, anchor_ts, usable)
+
+            if is_primary:
+                alts, alt_cs, alt_ss = _build_alts(picked_ids)
+                results.append(_ShotClipResult(
+                    asset=asset,
+                    content_score=content_score,
+                    style_score=style_score,
+                    anchor_ts=anchor_ts,
+                    trim_spec=trim_spec,
+                    judge_score=primary_judge_score,
+                    alternatives=alts,
+                    alt_content_scores=alt_cs,
+                    alt_style_scores=alt_ss,
+                ))
+            else:
+                results.append(_ShotClipResult(
+                    asset=asset,
+                    content_score=content_score,
+                    style_score=style_score,
+                    anchor_ts=anchor_ts,
+                    trim_spec=trim_spec,
+                    judge_score=None,
+                    alternatives=[],
+                    alt_content_scores=[],
+                    alt_style_scores=[],
+                ))
+
+            remaining -= usable
+
+        if remaining >= MIN_FILL_DURATION:
+            logger.warning(
+                "Shot %d has %.2fs unfilled gap (candidates exhausted)",
+                shot.index, remaining,
+            )
+
+        return results
 
     def _fill_duration(
         self,
