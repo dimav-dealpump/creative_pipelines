@@ -259,6 +259,9 @@ def test_shot_plan_populates_alternatives_and_shots():
         def embed_text(self, q):
             return np.ones(1152, dtype=np.float32)
 
+        def embed_texts(self, texts):
+            return [self.embed_text(q) for q in texts]
+
     selector = AssetSelector()
 
     seg = ScriptSegment(

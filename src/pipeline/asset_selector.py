@@ -405,11 +405,10 @@ class AssetSelector:
 
         all_assets = [a for sa in segment_assets_list for a in sa.assets]
 
-        all_query_embeddings = []
-        for seg in segments:
-            all_query_embeddings.append([
-                embedding_service.embed_text(q) for q in seg.visual_search_queries
-            ])
+        all_query_embeddings = [
+            embedding_service.embed_texts(seg.visual_search_queries)
+            for seg in segments
+        ]
 
         effective_mode = anchor_mode if anchor_mode in ("first_clip", "reference_clip") else "none"
         return SelectionResult(
@@ -1072,11 +1071,10 @@ class AssetSelector:
         coherence = self._compute_coherence(all_assets)
 
         # Collect query embeddings for replacement context
-        all_query_embeddings = []
-        for seg in segments:
-            all_query_embeddings.append([
-                embedding_service.embed_text(q) for q in seg.visual_search_queries
-            ])
+        all_query_embeddings = [
+            embedding_service.embed_texts(seg.visual_search_queries)
+            for seg in segments
+        ]
 
         return SelectionResult(
             segment_assets=segment_assets_list,
@@ -1120,11 +1118,10 @@ class AssetSelector:
         all_assets = [a for sa in segment_assets_list for a in sa.assets]
 
         # Collect query embeddings for replacement context
-        all_query_embeddings = []
-        for seg in segments:
-            all_query_embeddings.append([
-                embedding_service.embed_text(q) for q in seg.visual_search_queries
-            ])
+        all_query_embeddings = [
+            embedding_service.embed_texts(seg.visual_search_queries)
+            for seg in segments
+        ]
 
         return SelectionResult(
             segment_assets=segment_assets_list,
