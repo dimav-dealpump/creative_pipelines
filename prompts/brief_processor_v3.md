@@ -27,10 +27,17 @@ Output ONLY valid JSON matching this exact schema:
       "segment_type": "<hook|body|cta>",
       "target_duration": <seconds as float>,
       "visual_search_queries": ["<concrete visual description 1>", "<concrete visual description 2>"],
-      "visual_style_hint": "<visual style note>"
+      "visual_style_hint": "<visual style note>",
+      "requires_character": <true|false>
     }
   ]
 }
+
+## Character Consistency
+
+For each segment, set `requires_character: true` if the visuals naturally feature a person (someone speaking, demonstrating, reacting, lifestyle scene with a person on camera). Set `false` if the segment is inherently impersonal (app screenshot, product close-up, abstract motion, text overlay, store listing, flat-lay).
+
+When unsure, prefer `false` — the asset selector will use generic clips, which is always safe.
 
 ## Audio Tags
 

@@ -7,15 +7,30 @@ import uuid
 import numpy as np
 import pytest
 
-from src.assets.database import AssetRecord, GeneratedVideoRecord, KeyframeRecord, SourceVideoRecord
+from src.assets.database import (
+    AssetCharacterRecord,
+    AssetRecord,
+    CharacterFaceSampleRecord,
+    CharacterRecord,
+    GeneratedVideoRecord,
+    KeyframeRecord,
+    SourceVideoRecord,
+)
 
 # ---------------------------------------------------------------------------
 # Skip marker
 # ---------------------------------------------------------------------------
+#
+# The ``db`` fixture performs an unconditional ``DELETE FROM`` on every table it
+# knows about at teardown. That is fine for an isolated test database and
+# catastrophic for a shared/dev one. Tests gate on ``TEST_DATABASE_URL`` so
+# the fixture can *never* accidentally consume ``DATABASE_URL``. To run the DB
+# tests, create a dedicated database (e.g. ``creative_pipeline_test``) and
+# point ``TEST_DATABASE_URL`` at it.
 
 requires_db = pytest.mark.skipif(
-    not os.environ.get("DATABASE_URL", "").startswith("postgresql"),
-    reason="DATABASE_URL not set or not PostgreSQL",
+    not os.environ.get("TEST_DATABASE_URL", "").startswith("postgresql"),
+    reason="TEST_DATABASE_URL not set or not PostgreSQL",
 )
 
 
@@ -66,20 +81,33 @@ def _make_asset_with_embeddings(
 
 @pytest.fixture
 def db():
-    """Create an AssetDatabase, migrate, yield, then clean up."""
+    """Create an AssetDatabase against TEST_DATABASE_URL, migrate, yield, then clean up.
+
+    Refuses to run if ``TEST_DATABASE_URL`` matches ``DATABASE_URL``, since the
+    teardown below DELETEs every row on every tracked table.
+    """
     from src.assets.database import AssetDatabase
 
-    database_url = os.environ.get("DATABASE_URL", "")
-    database = AssetDatabase(database_url)
+    test_url = os.environ.get("TEST_DATABASE_URL", "")
+    prod_url = os.environ.get("DATABASE_URL", "")
+    if test_url and prod_url and test_url == prod_url:
+        raise RuntimeError(
+            "TEST_DATABASE_URL must differ from DATABASE_URL — the db fixture "
+            "DELETEs all rows at teardown and would destroy non-test data."
+        )
+    database = AssetDatabase(test_url)
     database.migrate()
     yield database
-    # Clean up — asset_keyframes must be deleted before assets (FK constraint)
+    # Clean up — child tables must be deleted before parents (FK constraint)
     with database._conn() as conn:
         cur = conn.cursor()
         cur.execute("DELETE FROM generated_videos;")
         cur.execute("DELETE FROM asset_keyframes;")
+        cur.execute("DELETE FROM character_face_samples;")
+        cur.execute("DELETE FROM asset_characters;")
         cur.execute("DELETE FROM assets;")
         cur.execute("DELETE FROM source_videos;")
+        cur.execute("DELETE FROM characters;")
     database.close()
 
 
@@ -1169,3 +1197,512 @@ class TestKeyframeContentScoreWithMatch:
         )
         assert isinstance(result, float)
         assert result == pytest.approx(0.8, rel=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# Character dataclass defaults (no DB required)
+# ---------------------------------------------------------------------------
+
+
+def test_character_record_defaults():
+    """CharacterRecord has sensible defaults."""
+    rec = CharacterRecord(name="Sarah")
+    assert rec.id is None
+    assert rec.name == "Sarah"
+    assert rec.face_embedding is None
+    assert rec.thumbnail_path is None
+    assert rec.source_type == "unknown"
+    assert rec.metadata == {}
+    assert rec.created_at is None
+    assert rec.updated_at is None
+
+
+def test_asset_character_record_defaults():
+    """AssetCharacterRecord has sensible defaults."""
+    asset_id = uuid.uuid4()
+    character_id = uuid.uuid4()
+    rec = AssetCharacterRecord(
+        asset_id=asset_id,
+        character_id=character_id,
+        confidence=0.87,
+    )
+    assert rec.asset_id == asset_id
+    assert rec.character_id == character_id
+    assert rec.confidence == 0.87
+    assert rec.is_primary is True
+
+
+def test_character_face_sample_record_defaults():
+    """CharacterFaceSampleRecord has sensible defaults."""
+    character_id = uuid.uuid4()
+    embedding = np.zeros(512, dtype=np.float32)
+    rec = CharacterFaceSampleRecord(
+        character_id=character_id,
+        face_embedding=embedding,
+    )
+    assert rec.id is None
+    assert rec.character_id == character_id
+    assert np.array_equal(rec.face_embedding, embedding)
+    assert rec.source_asset_id is None
+    assert rec.frame_timestamp is None
+    assert rec.created_at is None
+
+
+# ---------------------------------------------------------------------------
+# Character schema migration
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_migrate_creates_character_tables(db):
+    """migrate() creates characters, asset_characters, character_face_samples tables."""
+    with db._conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public' "
+            "AND table_name IN ('characters', 'asset_characters', 'character_face_samples');"
+        )
+        tables = {row[0] for row in cur.fetchall()}
+    assert "characters" in tables
+    assert "asset_characters" in tables
+    assert "character_face_samples" in tables
+
+
+@requires_db
+def test_character_table_has_vector_column(db):
+    """characters.face_embedding is a pgvector(512) column."""
+    with db._conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT data_type, udt_name FROM information_schema.columns "
+            "WHERE table_name = 'characters' AND column_name = 'face_embedding';"
+        )
+        row = cur.fetchone()
+    assert row is not None
+    assert row[1] == "vector"
+
+
+@requires_db
+def test_asset_characters_unique_constraint(db):
+    """asset_characters enforces UNIQUE(asset_id, character_id)."""
+    import psycopg2
+    with db._conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO characters (name, source_type) VALUES ('Sarah', 'real') RETURNING id;"
+        )
+        char_id = cur.fetchone()[0]
+        cur.execute(
+            "INSERT INTO source_videos (file_path, filename) VALUES ('/v.mp4', 'v.mp4') RETURNING id;"
+        )
+        video_id = cur.fetchone()[0]
+        cur.execute(
+            "INSERT INTO assets (file_path, filename, source_video_id) "
+            "VALUES ('/a.mp4', 'a.mp4', %s) RETURNING id;",
+            (video_id,),
+        )
+        asset_id = cur.fetchone()[0]
+        cur.execute(
+            "INSERT INTO asset_characters (asset_id, character_id, confidence) "
+            "VALUES (%s, %s, 0.9);",
+            (asset_id, char_id),
+        )
+    # Second insert with same (asset_id, character_id) must fail
+    with pytest.raises(psycopg2.errors.UniqueViolation):
+        with db._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO asset_characters (asset_id, character_id, confidence) "
+                "VALUES (%s, %s, 0.8);",
+                (asset_id, char_id),
+            )
+
+
+@requires_db
+def test_character_cascade_deletes_links_and_samples(db):
+    """Deleting a character cascades to asset_characters and character_face_samples."""
+    with db._conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO characters (name) VALUES ('Temp') RETURNING id;"
+        )
+        char_id = cur.fetchone()[0]
+        cur.execute(
+            "INSERT INTO source_videos (file_path, filename) VALUES ('/v.mp4', 'v.mp4') RETURNING id;"
+        )
+        video_id = cur.fetchone()[0]
+        cur.execute(
+            "INSERT INTO assets (file_path, filename, source_video_id) "
+            "VALUES ('/a.mp4', 'a.mp4', %s) RETURNING id;",
+            (video_id,),
+        )
+        asset_id = cur.fetchone()[0]
+        cur.execute(
+            "INSERT INTO asset_characters (asset_id, character_id, confidence) "
+            "VALUES (%s, %s, 0.9);",
+            (asset_id, char_id),
+        )
+        emb = np.zeros(512, dtype=np.float32)
+        cur.execute(
+            "INSERT INTO character_face_samples "
+            "(character_id, face_embedding, source_asset_id, frame_timestamp) "
+            "VALUES (%s, %s, %s, 1.0);",
+            (char_id, emb, asset_id),
+        )
+        cur.execute("DELETE FROM characters WHERE id = %s;", (char_id,))
+        cur.execute(
+            "SELECT COUNT(*) FROM asset_characters WHERE character_id = %s;", (char_id,)
+        )
+        assert cur.fetchone()[0] == 0
+        cur.execute(
+            "SELECT COUNT(*) FROM character_face_samples WHERE character_id = %s;", (char_id,)
+        )
+        assert cur.fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------------------
+# Character CRUD
+# ---------------------------------------------------------------------------
+
+
+def _make_face_embedding(seed: int) -> np.ndarray:
+    """Build a deterministic unit 512d vector pointing roughly in direction `seed`."""
+    rng = np.random.default_rng(seed)
+    v = rng.standard_normal(512).astype(np.float32)
+    v /= np.linalg.norm(v)
+    return v
+
+
+class TestCharacterCRUD:
+    @requires_db
+    def test_insert_and_get_character(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Sarah", source_type="real"))
+        got = db.get_character(char_id)
+        assert got is not None
+        assert got.id == char_id
+        assert got.name == "Sarah"
+        assert got.source_type == "real"
+        assert got.created_at is not None
+
+    @requires_db
+    def test_get_character_not_found(self, db):
+        assert db.get_character(uuid.uuid4()) is None
+
+    @requires_db
+    def test_insert_character_with_embedding(self, db):
+        emb = _make_face_embedding(1)
+        char_id = db.insert_character(
+            CharacterRecord(name="Avatar_01", source_type="ai_avatar", face_embedding=emb)
+        )
+        got = db.get_character(char_id)
+        assert got is not None
+        assert got.face_embedding is not None
+        assert np.allclose(got.face_embedding, emb, atol=1e-5)
+
+    @requires_db
+    def test_list_characters(self, db):
+        db.insert_character(CharacterRecord(name="A"))
+        db.insert_character(CharacterRecord(name="B"))
+        all_chars = db.list_characters()
+        names = {c.name for c in all_chars}
+        assert {"A", "B"} <= names
+
+    @requires_db
+    def test_update_character(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Old Name"))
+        db.update_character(char_id, name="New Name", source_type="ai_avatar")
+        got = db.get_character(char_id)
+        assert got.name == "New Name"
+        assert got.source_type == "ai_avatar"
+        assert got.updated_at is not None
+
+    @requires_db
+    def test_delete_character(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Temp"))
+        db.delete_character(char_id)
+        assert db.get_character(char_id) is None
+
+
+class TestAssetCharacterLinks:
+    @requires_db
+    def test_link_and_get_characters_for_asset(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Sarah"))
+        video_id = db.insert_source_video(
+            SourceVideoRecord(file_path="/v.mp4", filename="v.mp4")
+        )
+        asset_id = db.insert_asset(
+            AssetRecord(file_path="/a.mp4", filename="a.mp4", source_video_id=video_id)
+        )
+        db.link_asset_to_character(asset_id, char_id, confidence=0.87)
+        links = db.get_characters_for_asset(asset_id)
+        assert len(links) == 1
+        char, conf = links[0]
+        assert char.id == char_id
+        assert conf == pytest.approx(0.87)
+
+    @requires_db
+    def test_link_is_upsert(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Sarah"))
+        video_id = db.insert_source_video(
+            SourceVideoRecord(file_path="/v.mp4", filename="v.mp4")
+        )
+        asset_id = db.insert_asset(
+            AssetRecord(file_path="/a.mp4", filename="a.mp4", source_video_id=video_id)
+        )
+        db.link_asset_to_character(asset_id, char_id, confidence=0.5)
+        db.link_asset_to_character(asset_id, char_id, confidence=0.9)
+        links = db.get_characters_for_asset(asset_id)
+        assert len(links) == 1
+        assert links[0][1] == pytest.approx(0.9)
+
+    @requires_db
+    def test_unlink_asset_from_character(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Sarah"))
+        video_id = db.insert_source_video(
+            SourceVideoRecord(file_path="/v.mp4", filename="v.mp4")
+        )
+        asset_id = db.insert_asset(
+            AssetRecord(file_path="/a.mp4", filename="a.mp4", source_video_id=video_id)
+        )
+        db.link_asset_to_character(asset_id, char_id, confidence=0.9)
+        db.unlink_asset_from_character(asset_id, char_id)
+        assert db.get_characters_for_asset(asset_id) == []
+
+    @requires_db
+    def test_get_assets_for_character(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Sarah"))
+        video_id = db.insert_source_video(
+            SourceVideoRecord(file_path="/v.mp4", filename="v.mp4")
+        )
+        a1 = db.insert_asset(
+            AssetRecord(file_path="/a1.mp4", filename="a1.mp4", source_video_id=video_id)
+        )
+        a2 = db.insert_asset(
+            AssetRecord(file_path="/a2.mp4", filename="a2.mp4", source_video_id=video_id)
+        )
+        db.link_asset_to_character(a1, char_id, confidence=0.9)
+        db.link_asset_to_character(a2, char_id, confidence=0.7)
+        assets = db.get_assets_for_character(char_id)
+        ids = {a.id for a, _ in assets}
+        assert ids == {a1, a2}
+
+
+class TestCharacterFaceSamples:
+    @requires_db
+    def test_insert_face_sample_sets_centroid(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Sarah"))
+        emb = _make_face_embedding(42)
+        db.insert_face_sample(
+            CharacterFaceSampleRecord(character_id=char_id, face_embedding=emb)
+        )
+        got = db.get_character(char_id)
+        assert got.face_embedding is not None
+        assert np.allclose(got.face_embedding, emb, atol=1e-5)
+
+    @requires_db
+    def test_insert_second_face_sample_averages_centroid(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Sarah"))
+        e1 = _make_face_embedding(1)
+        e2 = _make_face_embedding(2)
+        db.insert_face_sample(CharacterFaceSampleRecord(character_id=char_id, face_embedding=e1))
+        db.insert_face_sample(CharacterFaceSampleRecord(character_id=char_id, face_embedding=e2))
+        got = db.get_character(char_id)
+        expected = (e1 + e2) / 2.0
+        assert np.allclose(got.face_embedding, expected, atol=1e-5)
+
+    @requires_db
+    def test_delete_face_sample_recalculates_centroid(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Sarah"))
+        e1 = _make_face_embedding(1)
+        e2 = _make_face_embedding(2)
+        s1 = db.insert_face_sample(CharacterFaceSampleRecord(character_id=char_id, face_embedding=e1))
+        db.insert_face_sample(CharacterFaceSampleRecord(character_id=char_id, face_embedding=e2))
+        db.delete_face_sample(s1)
+        got = db.get_character(char_id)
+        assert np.allclose(got.face_embedding, e2, atol=1e-5)
+
+    @requires_db
+    def test_delete_last_face_sample_nulls_centroid(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Sarah"))
+        e1 = _make_face_embedding(1)
+        s1 = db.insert_face_sample(CharacterFaceSampleRecord(character_id=char_id, face_embedding=e1))
+        db.delete_face_sample(s1)
+        got = db.get_character(char_id)
+        assert got.face_embedding is None
+
+    @requires_db
+    def test_get_face_samples(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Sarah"))
+        db.insert_face_sample(
+            CharacterFaceSampleRecord(
+                character_id=char_id,
+                face_embedding=_make_face_embedding(1),
+                frame_timestamp=0.5,
+            )
+        )
+        db.insert_face_sample(
+            CharacterFaceSampleRecord(
+                character_id=char_id,
+                face_embedding=_make_face_embedding(2),
+                frame_timestamp=1.5,
+            )
+        )
+        samples = db.get_face_samples(char_id)
+        assert len(samples) == 2
+        timestamps = sorted(s.frame_timestamp for s in samples)
+        assert timestamps == [0.5, 1.5]
+
+
+class TestMergeCharacters:
+    @requires_db
+    def test_merge_reassigns_links_and_face_samples_then_deletes_source(self, db):
+        # Two characters, each with one linked asset and one face sample
+        src_id = db.insert_character(CharacterRecord(name="DupA"))
+        tgt_id = db.insert_character(CharacterRecord(name="DupB"))
+
+        video_id = db.insert_source_video(
+            SourceVideoRecord(file_path="/v.mp4", filename="v.mp4")
+        )
+        a1 = db.insert_asset(AssetRecord(file_path="/a1.mp4", filename="a1.mp4", source_video_id=video_id))
+        a2 = db.insert_asset(AssetRecord(file_path="/a2.mp4", filename="a2.mp4", source_video_id=video_id))
+
+        db.link_asset_to_character(a1, src_id, confidence=0.8)
+        db.link_asset_to_character(a2, tgt_id, confidence=0.7)
+
+        e1 = _make_face_embedding(11)
+        e2 = _make_face_embedding(12)
+        db.insert_face_sample(CharacterFaceSampleRecord(character_id=src_id, face_embedding=e1))
+        db.insert_face_sample(CharacterFaceSampleRecord(character_id=tgt_id, face_embedding=e2))
+
+        new_count = db.merge_characters(src_id, tgt_id)
+
+        # Source gone
+        assert db.get_character(src_id) is None
+        # Target retained, both links transferred
+        tgt_assets = db.get_assets_for_character(tgt_id)
+        ids = {a.id for a, _ in tgt_assets}
+        assert {a1, a2} <= ids
+        # Both face samples now under target
+        samples = db.get_face_samples(tgt_id)
+        assert len(samples) == 2
+        # Centroid recalculated to mean of both
+        tgt = db.get_character(tgt_id)
+        expected = (e1 + e2) / 2.0
+        assert tgt.face_embedding is not None
+        assert np.allclose(tgt.face_embedding, expected, atol=1e-5)
+        # Returns new clip count
+        assert new_count == 2
+
+    @requires_db
+    def test_merge_keeps_higher_confidence_on_overlap(self, db):
+        """When the same asset is linked to both characters, keep the higher confidence."""
+        src_id = db.insert_character(CharacterRecord(name="DupA"))
+        tgt_id = db.insert_character(CharacterRecord(name="DupB"))
+        video_id = db.insert_source_video(
+            SourceVideoRecord(file_path="/v.mp4", filename="v.mp4")
+        )
+        a1 = db.insert_asset(AssetRecord(file_path="/a.mp4", filename="a.mp4", source_video_id=video_id))
+
+        db.link_asset_to_character(a1, src_id, confidence=0.95)  # higher
+        db.link_asset_to_character(a1, tgt_id, confidence=0.5)   # lower
+
+        db.merge_characters(src_id, tgt_id)
+
+        links = db.get_characters_for_asset(a1)
+        assert len(links) == 1
+        char, conf = links[0]
+        assert char.id == tgt_id
+        assert conf == pytest.approx(0.95)
+
+    @requires_db
+    def test_merge_same_id_is_noop(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Solo"))
+        # Should not raise, should not delete
+        result = db.merge_characters(char_id, char_id)
+        assert db.get_character(char_id) is not None
+        assert isinstance(result, int)
+
+
+class TestCharacterFilteredSearch:
+    @staticmethod
+    def _setup_two_characters(db):
+        """Create 2 characters and 3 assets (2 linked to char A, 1 linked to char B)."""
+        video_id = db.insert_source_video(
+            SourceVideoRecord(file_path="/v.mp4", filename="v.mp4")
+        )
+        asset_a1 = db.insert_asset(_make_asset_with_embeddings("/a1.mp4"))
+        asset_a2 = db.insert_asset(_make_asset_with_embeddings("/a2.mp4"))
+        asset_b1 = db.insert_asset(_make_asset_with_embeddings("/b1.mp4"))
+        # Reassign to shared source video
+        with db._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE assets SET source_video_id = %s WHERE id = ANY(%s::uuid[]);",
+                (str(video_id), [str(asset_a1), str(asset_a2), str(asset_b1)]),
+            )
+        char_a = db.insert_character(CharacterRecord(name="A"))
+        char_b = db.insert_character(CharacterRecord(name="B"))
+        db.link_asset_to_character(asset_a1, char_a, confidence=0.9)
+        db.link_asset_to_character(asset_a2, char_a, confidence=0.7)
+        db.link_asset_to_character(asset_b1, char_b, confidence=0.9)
+        return char_a, char_b, {asset_a1, asset_a2}, {asset_b1}
+
+    @requires_db
+    def test_search_by_content_filters_by_character(self, db):
+        char_a, _, a_assets, _ = self._setup_two_characters(db)
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        query[1] = 0.5
+        query /= np.linalg.norm(query)
+        results = db.search_by_content(query, limit=10, character_id=char_a)
+        result_ids = {r.id for r in results}
+        assert result_ids == a_assets
+
+    @requires_db
+    def test_search_by_content_respects_min_character_confidence(self, db):
+        char_a, _, _, _ = self._setup_two_characters(db)
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        query[1] = 0.5
+        query /= np.linalg.norm(query)
+        results = db.search_by_content(
+            query, limit=10, character_id=char_a, min_character_confidence=0.8,
+        )
+        # Only the 0.9-confidence link survives the 0.8 floor.
+        assert len(results) == 1
+
+    @requires_db
+    def test_search_by_content_with_scores_filters_by_character(self, db):
+        char_a, _, a_assets, _ = self._setup_two_characters(db)
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        query[1] = 0.5
+        query /= np.linalg.norm(query)
+        results = db.search_by_content_with_scores(query, limit=10, character_id=char_a)
+        result_ids = {asset.id for asset, _ in results}
+        assert result_ids == a_assets
+        for _, score in results:
+            assert 0.0 <= score <= 1.0
+
+    @requires_db
+    def test_search_two_stage_filters_by_character(self, db):
+        char_a, _, a_assets, _ = self._setup_two_characters(db)
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        query[1] = 0.5
+        query /= np.linalg.norm(query)
+        results = db.search_two_stage(query, limit=10, character_id=char_a)
+        result_ids = {r.id for r in results}
+        assert result_ids == a_assets
+
+    @requires_db
+    def test_search_without_character_id_returns_all(self, db):
+        self._setup_two_characters(db)
+        query = np.zeros(1152, dtype=np.float32)
+        query[0] = 1.0
+        query[1] = 0.5
+        query /= np.linalg.norm(query)
+        results = db.search_by_content(query, limit=10)
+        # All 3 assets match; no character filter applied.
+        assert len(results) == 3

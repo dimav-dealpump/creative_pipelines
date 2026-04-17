@@ -156,6 +156,7 @@ class Stage2Pipeline:
                 self.database,
                 self.embedding_service,
                 target_cut_duration=brief.target_cut_duration,
+                character_id=brief.character_id if brief.character_consistency else None,
             )
             logger.info("Preparing clips...")
             segment_clip_counts = [len(sa.assets) for sa in selection.segment_assets]

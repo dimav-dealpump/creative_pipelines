@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 MIN_TAG_CANDIDATES = 10
 MIN_FILL_DURATION = 0.3
 MAX_FILL_CLIPS = 8
+MIN_CHARACTER_CANDIDATES = 3
+MIN_CHARACTER_TOP_SCORE = 0.15
 
 
 class ZeroClipsError(ValueError):
@@ -88,6 +90,7 @@ class SegmentAssets:
     rewritten_segments: set[int] | None = None  # Phase 2c schema; populated by Phase 2d
     original_narration: str | None = None   # Phase 2d: text before rewrite
     needs_review: bool = False              # Phase 2d: exhausted all rewrites
+    fallback_used: bool = False             # Phase 4: character filter dropped to generic
 
 
 @dataclass
@@ -211,8 +214,13 @@ class AssetSelector:
         limit: int,
         tags: list[str] | None = None,
         segment_target_duration: float = 0.0,
-    ) -> dict[UUID, AssetRecord]:
-        """Fetch candidate assets via content search, with optional tag filter + fallback.
+        character_id: UUID | None = None,
+    ) -> tuple[dict[UUID, AssetRecord], bool]:
+        """Fetch candidate assets via content search, with optional tag/character filters + fallbacks.
+
+        Returns ``(candidates, character_fallback_used)``. ``character_fallback_used``
+        is True when the character filter was dropped due to insufficient candidates
+        or low content match (Phase 4 — surfaces in UI as a "fallback" indicator).
 
         When target_cut_duration is active, the limit is scaled up proportionally
         to cuts_needed so the scored pool has enough distinct clips for fast pacing.
@@ -229,14 +237,49 @@ class AssetSelector:
             cuts_needed = math.ceil(segment_target_duration / self.target_cut_duration)
             effective_limit = max(limit, cuts_needed * self.candidates_per_query)
 
-        candidates: dict[UUID, AssetRecord] = {}
-        for q_emb in query_embeddings:
-            results = database.search_by_content(
-                embedding=q_emb, limit=effective_limit, filters=filters,
-            )
-            for asset in results:
-                if asset.id is not None and asset.id not in candidates:
-                    candidates[asset.id] = asset
+        def _query(use_character_id: UUID | None) -> dict[UUID, AssetRecord]:
+            acc: dict[UUID, AssetRecord] = {}
+            for q_emb in query_embeddings:
+                kwargs: dict = {
+                    "embedding": q_emb,
+                    "limit": effective_limit,
+                    "filters": filters,
+                }
+                if use_character_id is not None:
+                    kwargs["character_id"] = use_character_id
+                results = database.search_by_content(**kwargs)
+                for asset in results:
+                    if asset.id is not None and asset.id not in acc:
+                        acc[asset.id] = asset
+            return acc
+
+        candidates = _query(character_id)
+        character_fallback_used = False
+
+        # Character fallback (runs first — it's the more restrictive filter).
+        if character_id is not None:
+            top_score = 0.0
+            if candidates and query_embeddings:
+                q0 = query_embeddings[0]
+                q0_norm = float(np.linalg.norm(q0))
+                if q0_norm > 0:
+                    for asset in candidates.values():
+                        if asset.content_embedding is None:
+                            continue
+                        emb_norm = float(np.linalg.norm(asset.content_embedding))
+                        if emb_norm <= 0:
+                            continue
+                        sim = float(np.dot(q0, asset.content_embedding) / (q0_norm * emb_norm))
+                        if sim > top_score:
+                            top_score = sim
+            if len(candidates) < MIN_CHARACTER_CANDIDATES or top_score < MIN_CHARACTER_TOP_SCORE:
+                logger.warning(
+                    "Character filter returned %d candidates (top score %.2f) — "
+                    "falling back to generic clips",
+                    len(candidates), top_score,
+                )
+                candidates = _query(None)
+                character_fallback_used = True
 
         # Soft fallback: if tags were used but too few candidates, retry without filter
         if tags and len(candidates) >= MIN_TAG_CANDIDATES:
@@ -258,7 +301,7 @@ class AssetSelector:
                     if asset.id is not None and asset.id not in candidates:
                         candidates[asset.id] = asset
 
-        return candidates
+        return candidates, character_fallback_used
 
     def _select_for_segment(
         self,
@@ -270,6 +313,7 @@ class AssetSelector:
         selected_asset_ids: set[UUID],
         candidates_per_query: int,
         tags: list[str] | None = None,
+        character_id: UUID | None = None,
     ) -> SegmentAssets:
         """Select assets for a single segment, filling target duration."""
         if not segment.visual_search_queries:
@@ -279,12 +323,14 @@ class AssetSelector:
         query_embeddings = [
             embedding_service.embed_text(q) for q in segment.visual_search_queries
         ]
-        candidates = self._fetch_candidates(
+        effective_cid = character_id if segment.requires_character else None
+        candidates, fallback_used = self._fetch_candidates(
             query_embeddings=query_embeddings,
             database=database,
             limit=max(self.top_k_per_query, candidates_per_query * 3),
             tags=tags,
             segment_target_duration=segment.target_duration,
+            character_id=effective_cid,
         )
 
         valid: list[AssetRecord] = []
@@ -316,7 +362,10 @@ class AssetSelector:
         # scored is list[tuple[tuple[float, float | None], AssetRecord]] — sort by composite score
         scored.sort(key=lambda x: x[0][0], reverse=True)
 
-        return self._fill_duration(segment, scored, query_embeddings, style_anchor, keyframes_map=keyframes_map)
+        return self._fill_duration(
+            segment, scored, query_embeddings, style_anchor,
+            keyframes_map=keyframes_map, fallback_used=fallback_used,
+        )
 
     def _select_all_shot_plan(
         self,
@@ -325,6 +374,7 @@ class AssetSelector:
         database: AssetDatabase,
         embedding_service: EmbeddingService,
         style_config: StyleConfig,
+        character_id: UUID | None = None,
     ) -> SelectionResult:
         """Dispatch per-shot retrieval for all segments using a ShotPlan.
 
@@ -359,6 +409,7 @@ class AssetSelector:
                     style_consistency=style_config.consistency,
                     selected_asset_ids=selected_asset_ids,
                     tags=style_config.tags,
+                    character_id=character_id,
                 )
             return self._select_for_segment(
                 segment=seg, database=database, embedding_service=embedding_service,
@@ -366,6 +417,7 @@ class AssetSelector:
                 selected_asset_ids=selected_asset_ids,
                 candidates_per_query=self.candidates_per_query,
                 tags=style_config.tags,
+                character_id=character_id,
             )
 
         if anchor_mode == "first_clip":
@@ -432,6 +484,7 @@ class AssetSelector:
         style_consistency: float,
         already_used: set[UUID],
         tags: list[str] | None = None,
+        character_id: UUID | None = None,
     ) -> dict:
         """Phase A: bulk I/O for all shots upfront.
 
@@ -458,14 +511,18 @@ class AssetSelector:
         # --- Fetch DB candidates per shot using pre-computed embeddings ---
         candidates_by_shot: list[list[AssetRecord]] = []
         all_candidate_ids: set[UUID] = set()
+        any_fallback_used = False
         for shot_idx, shot in enumerate(shots):
-            candidates = self._fetch_candidates(
+            candidates, shot_fallback = self._fetch_candidates(
                 query_embeddings=embeddings_by_shot[shot_idx],
                 database=database,
                 limit=self.top_k_per_query,
                 tags=tags,
                 segment_target_duration=shot.duration,
+                character_id=character_id,
             )
+            if shot_fallback:
+                any_fallback_used = True
             valid = [a for a in candidates.values() if a.content_embedding is not None]
             candidates_by_shot.append(valid)
             for a in valid:
@@ -585,6 +642,7 @@ class AssetSelector:
             "keyframes_map": keyframes_map,
             "scored_by_shot": scored_by_shot,
             "judge_results": judge_results,
+            "fallback_used": any_fallback_used,
         }
 
     def _select_for_shot_plan(
@@ -597,19 +655,24 @@ class AssetSelector:
         style_consistency: float,
         selected_asset_ids: set[UUID],
         tags: list[str] | None = None,
+        character_id: UUID | None = None,
     ) -> SegmentAssets:
         """Two-phase per-shot retrieval: bulk I/O then sequential fill."""
+
+        effective_cid = character_id if segment.requires_character else None
 
         # --- Phase A: bulk I/O ---
         data = self._prepare_shot_data(
             shots=shots, database=database, embedding_service=embedding_service,
             style_anchor=style_anchor, style_consistency=style_consistency,
             already_used=selected_asset_ids, tags=tags,
+            character_id=effective_cid,
         )
         embeddings_by_shot = data["embeddings_by_shot"]
         keyframes_map = data["keyframes_map"]
         scored_by_shot = data["scored_by_shot"]
         judge_results = data["judge_results"]
+        fallback_used = bool(data.get("fallback_used", False))
 
         # --- Phase B: sequential fill loop (maintains already_used dedup) ---
         picked: list[AssetRecord] = []
@@ -738,13 +801,16 @@ class AssetSelector:
                     gap_text = shot.narration_excerpt
 
                 gap_embedding = embedding_service.embed_text(gap_text)
-                gap_candidates = self._fetch_candidates(
+                gap_candidates, gap_fallback = self._fetch_candidates(
                     query_embeddings=[gap_embedding],
                     database=database,
                     limit=self.top_k_per_query,
                     tags=tags,
                     segment_target_duration=remaining,
+                    character_id=effective_cid,
                 )
+                if gap_fallback:
+                    fallback_used = True
                 gap_valid = [
                     a for a in gap_candidates.values()
                     if a.content_embedding is not None
@@ -872,6 +938,7 @@ class AssetSelector:
             clip_trim_specs=trim_specs,
             per_asset_judge_scores=per_judge,
             shots=shots_for_picked,
+            fallback_used=fallback_used,
         )
 
     def _fill_duration(
@@ -881,16 +948,17 @@ class AssetSelector:
         query_embeddings: list[np.ndarray],
         style_anchor: np.ndarray | None,
         keyframes_map: dict[UUID, list[KeyframeRecord]] | None = None,
+        fallback_used: bool = False,
     ) -> SegmentAssets:
         """Dispatch to the appropriate fill strategy based on target_cut_duration."""
         if self.target_cut_duration is None:
             return self._fill_by_duration(
                 segment, scored, query_embeddings, style_anchor,
-                keyframes_map=keyframes_map,
+                keyframes_map=keyframes_map, fallback_used=fallback_used,
             )
         return self._fill_by_cut_count(
             segment, scored, query_embeddings, style_anchor,
-            keyframes_map=keyframes_map,
+            keyframes_map=keyframes_map, fallback_used=fallback_used,
         )
 
     def _compute_per_asset_scores(
@@ -954,6 +1022,7 @@ class AssetSelector:
         query_embeddings: list[np.ndarray],
         style_anchor: np.ndarray | None,
         keyframes_map: dict[UUID, list[KeyframeRecord]] | None = None,
+        fallback_used: bool = False,
     ) -> SegmentAssets:
         """Cut-rhythm fill strategy: pick N clips, each trimmed to ~target_cut_duration.
 
@@ -1001,7 +1070,7 @@ class AssetSelector:
             )
             return self._fill_by_duration(
                 segment, scored, query_embeddings, style_anchor,
-                keyframes_map=keyframes_map,
+                keyframes_map=keyframes_map, fallback_used=fallback_used,
             )
 
         content_scores, style_scores = self._compute_per_asset_scores(
@@ -1025,6 +1094,7 @@ class AssetSelector:
             per_alternative_content_scores=alt_content,
             per_alternative_style_scores=alt_style,
             clip_trim_specs=trim_specs,
+            fallback_used=fallback_used,
         )
 
     def _fill_by_duration(
@@ -1034,6 +1104,7 @@ class AssetSelector:
         query_embeddings: list[np.ndarray],
         style_anchor: np.ndarray | None,
         keyframes_map: dict[UUID, list[KeyframeRecord]] | None = None,
+        fallback_used: bool = False,
     ) -> SegmentAssets:
         """Pick top-scored assets until segment duration is filled."""
         picked: list[tuple[float, AssetRecord]] = []
@@ -1069,6 +1140,7 @@ class AssetSelector:
             per_alternative_content_scores=alt_content,
             per_alternative_style_scores=alt_style,
             initial_clip_durations=[a.duration_seconds or 0.0 for a in assets],
+            fallback_used=fallback_used,
         )
 
     def select(
@@ -1080,6 +1152,7 @@ class AssetSelector:
         candidates_per_query: int | None = None,
         target_cut_duration: float | None = None,
         shot_plan: ShotPlan | None = None,
+        character_id: UUID | None = None,
     ) -> SelectionResult:
         """Select assets for all segments based on style config and anchor mode.
 
@@ -1111,13 +1184,14 @@ class AssetSelector:
                     segments=segments, shot_plan=shot_plan,
                     database=database, embedding_service=embedding_service,
                     style_config=style_config,
+                    character_id=character_id,
                 )
             if style_config.anchor_mode == "reference_clip":
-                return self._select_reference_clip(segments, style_config, database, embedding_service, k)
+                return self._select_reference_clip(segments, style_config, database, embedding_service, k, character_id=character_id)
             if style_config.anchor_mode == "first_clip":
-                return self._select_first_clip(segments, style_config, database, embedding_service, k)
+                return self._select_first_clip(segments, style_config, database, embedding_service, k, character_id=character_id)
             if style_config.anchor_mode == "average":
-                return self._select_average(segments, style_config, database, embedding_service, k)
+                return self._select_average(segments, style_config, database, embedding_service, k, character_id=character_id)
             raise ValueError(f"Unknown anchor_mode: {style_config.anchor_mode}")
         finally:
             self.target_cut_duration = original_cut_dur
@@ -1129,6 +1203,7 @@ class AssetSelector:
         database: AssetDatabase,
         embedding_service: EmbeddingService,
         k: int,
+        character_id: UUID | None = None,
     ) -> SelectionResult:
         """first_clip mode: hook's top asset sets the style anchor."""
         hook_idx = 0
@@ -1145,6 +1220,7 @@ class AssetSelector:
             style_anchor=None, style_consistency=style_config.consistency,
             selected_asset_ids=selected_asset_ids, candidates_per_query=k,
             tags=style_config.tags,
+            character_id=character_id,
         )
         segment_assets_map[hook_idx] = hook_sa
         # Find first hook asset with a style embedding for the anchor
@@ -1169,6 +1245,7 @@ class AssetSelector:
                 style_anchor=style_anchor, style_consistency=style_config.consistency,
                 selected_asset_ids=selected_asset_ids, candidates_per_query=k,
                 tags=style_config.tags,
+                character_id=character_id,
             )
             segment_assets_map[i] = sa
             for a in sa.assets:
@@ -1201,6 +1278,7 @@ class AssetSelector:
         database: AssetDatabase,
         embedding_service: EmbeddingService,
         k: int,
+        character_id: UUID | None = None,
     ) -> SelectionResult:
         """reference_clip mode: style anchor from external reference file."""
         if style_config.reference_path is None:
@@ -1218,6 +1296,7 @@ class AssetSelector:
                 style_anchor=style_anchor, style_consistency=style_config.consistency,
                 selected_asset_ids=selected_asset_ids, candidates_per_query=k,
                 tags=style_config.tags,
+                character_id=character_id,
             )
             segment_assets_list.append(sa)
             for a in sa.assets:
@@ -1316,6 +1395,7 @@ class AssetSelector:
         database: AssetDatabase,
         embedding_service: EmbeddingService,
         k: int,
+        character_id: UUID | None = None,
     ) -> SelectionResult:
         """average mode: content-only first pass, compute mean style, re-rank cached candidates."""
         # First pass: fetch candidates and pick top content-only match per segment
@@ -1326,12 +1406,14 @@ class AssetSelector:
             query_embeddings = [
                 embedding_service.embed_text(q) for q in seg.visual_search_queries
             ]
-            candidates = self._fetch_candidates(
+            effective_cid = character_id if seg.requires_character else None
+            candidates, _avg_fb = self._fetch_candidates(
                 query_embeddings=query_embeddings,
                 database=database,
                 limit=k * 5,
                 tags=style_config.tags,
                 segment_target_duration=seg.target_duration,
+                character_id=effective_cid,
             )
             valid = [a for a in candidates.values() if a.content_embedding is not None]
             if not valid:
