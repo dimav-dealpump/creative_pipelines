@@ -24,3 +24,7 @@
 - When no transitions are used (`transition=None`), `transition_overlap=0` and clip trimming is unchanged.
 - TTS duration is fundamentally independent of segment `target_duration` — if a user changes segment duration on the review step without adjusting the voiceover text, mismatches are expected and handled by tpad.
 - With [ADR-005](005-voiceover-driven-duration.md) (voiceover-driven durations), clip selection now targets real voiceover durations, greatly reducing mismatches. tpad remains as a safety net for minor ffprobe precision issues (VBR, container overhead).
+
+## Amendment — 2026-04-16
+
+The `-shortest` flag was removed from `audio_mixer.py:mix_transition_audio()` and `composer.py:mix_audio()`. These call sites had retained the flag as a legacy fallback, but it silently truncated audio when clips were slightly shorter than expected. The tpad freeze-frame mechanism (Decision §2 above) is the authoritative reconciliation path; removing `-shortest` eliminates the competing truncation behavior and prevents frozen-frame artifacts caused by stream length ambiguity.
