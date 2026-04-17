@@ -803,6 +803,40 @@ class AssetSelector:
                     shot.index, remaining,
                 )
 
+            # Tail-filler: when the main fill loop terminates with a sub-
+            # MIN_FILL_DURATION residual, the loop's threshold check silently
+            # drops it. Across 8-13 shots in an aligned brief, that compounds
+            # to multi-second tpad freezes at the end. Pick the next-best
+            # unused candidate and use it for exactly `remaining` seconds.
+            if 0 < remaining < MIN_FILL_DURATION and shot_results and len(shot_results) < MAX_FILL_CLIPS:
+                for (_tail_score, tail_anchor_ts), tail_asset in scored:
+                    if tail_asset.id in picked_ids or tail_asset.id in used:
+                        continue
+                    if (tail_asset.duration_seconds or 0.0) < remaining:
+                        continue
+                    kfs = keyframes_map.get(tail_asset.id, [])
+                    tail_content = keyframe_content_score(
+                        query_embeddings, kfs, tail_asset.content_embedding
+                    )
+                    tail_style = keyframe_style_score(
+                        style_anchor, kfs, tail_asset.style_embedding
+                    )
+                    picked_ids.add(tail_asset.id)
+                    shot_results.append(_ShotClipResult(
+                        asset=tail_asset, content_score=tail_content,
+                        style_score=tail_style, anchor_ts=tail_anchor_ts,
+                        trim_spec=_make_trim_spec(tail_asset, tail_anchor_ts, remaining),
+                        judge_score=None,
+                        alternatives=[], alt_content_scores=[], alt_style_scores=[],
+                    ))
+                    remaining = 0.0
+                    break
+                if remaining > 0.01:
+                    logger.warning(
+                        "Shot %d has %.2fs unabsorbed residual (no unused candidate fits)",
+                        shot.index, remaining,
+                    )
+
             # Collect results for this shot
             for cr in shot_results:
                 used.add(cr.asset.id)

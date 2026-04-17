@@ -443,8 +443,13 @@ def test_multi_clip_fill_pool_exhaustion_logs_warning(caplog):
     assert any("fill" in r.message.lower() or "gap" in r.message.lower() or "exhaust" in r.message.lower() or "unfilled" in r.message.lower() for r in caplog.records)
 
 
-def test_multi_clip_fill_small_residual_absorbed():
-    """Remaining duration < 0.3s after fills should not add another clip."""
+def test_multi_clip_fill_small_residual_absorbed_by_tail_filler():
+    """Remaining < 0.3s after main fill loop should be absorbed by a tail-filler clip.
+
+    When the last picked clip used its full source duration (no headroom),
+    the only way to cover the sub-MIN_FILL_DURATION residual is to add
+    one more clip used for just the residual seconds.
+    """
     import uuid
 
     a1_id = uuid.uuid4()
@@ -486,8 +491,130 @@ def test_multi_clip_fill_small_residual_absorbed():
     )
 
     sa = result.segment_assets[0]
-    assert len(sa.assets) == 1
+    assert len(sa.assets) == 2, "expected primary + tail-filler clip"
     assert sa.clip_trim_specs[0].duration_sec == pytest.approx(2.0, abs=0.01)
+    assert sa.clip_trim_specs[1].duration_sec == pytest.approx(0.2, abs=0.01), (
+        "tail-filler should absorb residual"
+    )
+    total = sum(t.duration_sec for t in sa.clip_trim_specs)
+    assert total == pytest.approx(2.2, abs=0.01)
+
+
+def test_multi_shot_residuals_each_absorbed_by_tail_filler():
+    """Each shot's <0.3s residual is absorbed by its own tail-filler — no cumulative drift.
+
+    Regression for the aligned-mode frozen-frame bug: with 8-13 shots in a
+    typical brief, each silently dropping up to 0.3s, a 50s VO ended up with
+    ~3.9s of frozen frame at the end. With per-shot tail-filler, the
+    cumulative shortfall must be ~0.
+    """
+    import uuid
+
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+
+    asset_emb = np.zeros(1152, dtype=np.float32)
+    asset_emb[0] = 1.0
+
+    # 6 distinct 2.0s assets so each of 3 shots has its own (primary + tail-filler) pair
+    # — variety penalty keeps clips from being reused across shots.
+    assets = [
+        _fake_asset_with_embedding(uuid.uuid4(), asset_emb, dur=2.0)
+        for _ in range(6)
+    ]
+
+    fake_db = MagicMock()
+    fake_db.search_by_content.side_effect = lambda **kw: list(assets)
+    fake_db.get_keyframes_for_assets.return_value = {}
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
+
+    seg = ScriptSegment(
+        segment_text="three shots", segment_type="body", target_duration=6.6,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+    shots = [
+        Shot(index=i, start_sec=i * 2.2, end_sec=(i + 1) * 2.2,
+             narration_excerpt=f"shot {i}", visual_queries=["q"])
+        for i in range(3)
+    ]
+    plan = ShotPlan(shots_by_segment={seg.segment_id: shots})
+
+    selector = AssetSelector(top_k_per_query=24)
+    result = selector.select(
+        segments=[seg], database=fake_db, embedding_service=fake_emb,
+        style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+        shot_plan=plan,
+    )
+
+    sa = result.segment_assets[0]
+    # Each shot picks 1 primary + 1 tail-filler = 6 clips total
+    assert len(sa.clip_trim_specs) == 6, (
+        f"expected 6 clips (3 shots × 2 each), got {len(sa.clip_trim_specs)}"
+    )
+    total = sum(t.duration_sec for t in sa.clip_trim_specs)
+    assert total == pytest.approx(6.6, abs=0.05), (
+        f"each shot's residual should be absorbed; got total={total}"
+    )
+
+
+def test_production_scale_13_shots_no_cumulative_drift():
+    """Simulates the observed production bug: ~13 shots × ~0.2s residual = ~2.6s
+    of cumulative shortfall. With tail-filler, total must match target within 0.1s.
+    """
+    import uuid
+
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+    asset_emb = np.zeros(1152, dtype=np.float32)
+    asset_emb[0] = 1.0
+
+    n_shots = 13
+    shot_dur = 2.2
+    # 2 assets per shot (primary + tail-filler), all 2.0s — primary fills 2.0,
+    # tail-filler absorbs the 0.2s residual.
+    assets = [
+        _fake_asset_with_embedding(uuid.uuid4(), asset_emb, dur=2.0)
+        for _ in range(n_shots * 2)
+    ]
+
+    fake_db = MagicMock()
+    fake_db.search_by_content.side_effect = lambda **kw: list(assets)
+    fake_db.get_keyframes_for_assets.return_value = {}
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
+
+    target = n_shots * shot_dur
+    seg = ScriptSegment(
+        segment_text="prod-scale", segment_type="body", target_duration=target,
+        visual_search_queries=["q"], visual_style_hint="",
+    )
+    shots = [
+        Shot(index=i, start_sec=i * shot_dur, end_sec=(i + 1) * shot_dur,
+             narration_excerpt=f"shot {i}", visual_queries=["q"])
+        for i in range(n_shots)
+    ]
+    plan = ShotPlan(shots_by_segment={seg.segment_id: shots})
+
+    selector = AssetSelector(top_k_per_query=24)
+    result = selector.select(
+        segments=[seg], database=fake_db, embedding_service=fake_emb,
+        style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+        shot_plan=plan,
+    )
+
+    sa = result.segment_assets[0]
+    total = sum(t.duration_sec for t in sa.clip_trim_specs)
+    drift = target - total
+    # Without the fix this drift would be ~2.6s (silent loss of 0.2s × 13 shots).
+    # With tail-filler it must be ~0.
+    assert drift == pytest.approx(0.0, abs=0.1), (
+        f"cumulative drift over {n_shots} shots: {drift:.3f}s (target={target}, total={total})"
+    )
 
 
 def test_multi_shot_segment_mixed_fill():
