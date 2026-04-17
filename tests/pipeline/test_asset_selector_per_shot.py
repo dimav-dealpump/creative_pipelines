@@ -841,6 +841,7 @@ def test_character_filter_fallback_on_few_candidates(caplog):
     )
     sa = result.segment_assets[0]
     assert sa.assets, "Fallback should still produce assets"
+    assert sa.fallback_used is True, "fallback_used flag should be set on SegmentAssets"
 
 
 def test_character_filter_fallback_on_low_score(caplog):
@@ -887,7 +888,7 @@ def test_character_filter_fallback_on_low_score(caplog):
 
     selector = AssetSelector(top_k_per_query=24)
     with caplog.at_level(logging.WARNING):
-        selector.select(
+        result = selector.select(
             segments=[seg], database=fake_db, embedding_service=fake_emb,
             style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
             shot_plan=plan,
@@ -897,6 +898,7 @@ def test_character_filter_fallback_on_low_score(caplog):
     none_calls = [c for c in captured if c.get("character_id") is None]
     assert none_calls, "Low-score case should trigger fallback to unfiltered query"
     assert any("falling back to generic" in r.message.lower() for r in caplog.records)
+    assert result.segment_assets[0].fallback_used is True
 
 
 def test_character_filter_no_fallback_when_sufficient(caplog):
@@ -936,7 +938,7 @@ def test_character_filter_no_fallback_when_sufficient(caplog):
 
     selector = AssetSelector(top_k_per_query=24)
     with caplog.at_level(logging.WARNING):
-        selector.select(
+        result = selector.select(
             segments=[seg], database=fake_db, embedding_service=fake_emb,
             style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
             shot_plan=plan,
@@ -946,3 +948,4 @@ def test_character_filter_no_fallback_when_sufficient(caplog):
     none_calls = [c for c in captured if c.get("character_id") is None]
     assert not none_calls, f"Should not have fallen back; calls={captured}"
     assert not any("falling back to generic" in r.message.lower() for r in caplog.records)
+    assert result.segment_assets[0].fallback_used is False

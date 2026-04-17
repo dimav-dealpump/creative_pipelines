@@ -17,6 +17,17 @@ def _get_runner() -> PipelineRunner:
     return st.session_state["pipeline_runner"]
 
 
+def _list_characters_with_counts(runner: PipelineRunner):
+    """Return list of (CharacterRecord, clip_count), sorted by count desc."""
+    chars = runner.database.list_characters()
+    out = []
+    for c in chars:
+        n = len(runner.database.get_assets_for_character(c.id))
+        out.append((c, n))
+    out.sort(key=lambda t: t[1], reverse=True)
+    return out
+
+
 def _render_scene_clips_tab() -> None:
     """Scene Clips tab: search + paginated list."""
     runner = _get_runner()
@@ -82,6 +93,60 @@ def _render_scene_clips_tab() -> None:
                         f"{asset.end_sec:.1f}s"
                     )
                 st.write(f"**Tags:** {tags_display}")
+
+            # Character assignment row
+            char_links = runner.database.get_characters_for_asset(asset.id)
+            current_char = char_links[0][0] if char_links else None
+            current_label = (
+                f"{current_char.name} ({char_links[0][1]:.2f})"
+                if current_char else "— unassigned —"
+            )
+            st.write(f"**Character:** {current_label}")
+
+            all_chars = runner.database.list_characters()
+            options = ["— unassigned —"] + [c.name for c in all_chars] + ["+ Create new"]
+            current_idx = 0
+            if current_char:
+                try:
+                    current_idx = 1 + [c.id for c in all_chars].index(current_char.id)
+                except ValueError:
+                    current_idx = 0
+            picked = st.selectbox(
+                "Assign character",
+                options=options,
+                index=current_idx,
+                key=f"char_pick_{asset.id}",
+            )
+            if picked == "+ Create new":
+                new_name = st.text_input(
+                    "New character name", key=f"new_char_name_{asset.id}",
+                    placeholder="e.g. Sarah",
+                )
+                if st.button("Create + assign", key=f"new_char_btn_{asset.id}") and new_name.strip():
+                    from src.assets.database import CharacterRecord
+                    if current_char:
+                        runner.database.unlink_asset_from_character(asset.id, current_char.id)
+                    new_id = runner.database.insert_character(
+                        CharacterRecord(name=new_name.strip(), source_type="real")
+                    )
+                    runner.database.link_asset_to_character(asset.id, new_id, confidence=1.0)
+                    st.success(f"Created '{new_name.strip()}' and assigned this clip.")
+                    st.rerun()
+            elif picked == "— unassigned —":
+                if current_char and st.button("Unassign", key=f"unassign_btn_{asset.id}"):
+                    runner.database.unlink_asset_from_character(asset.id, current_char.id)
+                    st.rerun()
+            else:
+                # Picked an existing character
+                idx = options.index(picked) - 1  # subtract "— unassigned —"
+                target_char = all_chars[idx]
+                if (current_char is None or current_char.id != target_char.id) and st.button(
+                    f"Assign to {target_char.name}", key=f"assign_btn_{asset.id}"
+                ):
+                    if current_char:
+                        runner.database.unlink_asset_from_character(asset.id, current_char.id)
+                    runner.database.link_asset_to_character(asset.id, target_char.id, confidence=1.0)
+                    st.rerun()
 
     # Pagination (only for non-search mode)
     if not search_query:
@@ -284,17 +349,146 @@ def _render_storage_stats() -> None:
         st.caption(f"Could not load storage stats: {e}")
 
 
+def _render_characters_tab() -> None:
+    """Characters tab: grid of detected characters + detail view (rename, delete, merge)."""
+    runner = _get_runner()
+    chars_with_counts = _list_characters_with_counts(runner)
+
+    if not chars_with_counts:
+        st.info(
+            "No characters yet. Run an ingest with face detection enabled — "
+            "the system will auto-cluster recurring faces into 'Unknown Character' "
+            "rows you can rename here."
+        )
+        return
+
+    st.caption(f"{len(chars_with_counts)} character(s). Click a card to inspect or edit.")
+
+    # Grid
+    cols_per_row = 3
+    for i in range(0, len(chars_with_counts), cols_per_row):
+        cols = st.columns(cols_per_row)
+        for col, (c, count) in zip(cols, chars_with_counts[i:i + cols_per_row]):
+            with col:
+                emoji = "👤" if c.source_type == "real" else ("🤖" if c.source_type == "ai_avatar" else "❓")
+                st.markdown(f"### {emoji} {c.name}")
+                st.caption(f"{c.source_type} · {count} clip{'s' if count != 1 else ''}")
+                if st.button("Inspect", key=f"inspect_{c.id}"):
+                    st.session_state["_inspect_character_id"] = str(c.id)
+                    st.rerun()
+
+    inspect_id = st.session_state.get("_inspect_character_id")
+    if inspect_id:
+        st.markdown("---")
+        _render_character_detail(runner, inspect_id, chars_with_counts)
+
+
+def _render_character_detail(runner: PipelineRunner, char_id_str: str, chars_with_counts) -> None:
+    """Editable detail view for one character: rename, source_type, delete, merge."""
+    import uuid as _uuid
+    char_id = _uuid.UUID(char_id_str)
+    char = runner.database.get_character(char_id)
+    if char is None:
+        st.warning("Character no longer exists.")
+        st.session_state["_inspect_character_id"] = None
+        return
+
+    st.subheader(f"Character: {char.name}")
+    if st.button("← Back to grid"):
+        st.session_state["_inspect_character_id"] = None
+        st.rerun()
+
+    col_l, col_r = st.columns(2)
+    with col_l:
+        new_name = st.text_input("Name", value=char.name, key=f"edit_name_{char_id}")
+    with col_r:
+        types = ["real", "ai_avatar", "unknown"]
+        new_source_type = st.radio(
+            "Source type", options=types,
+            index=types.index(char.source_type) if char.source_type in types else 2,
+            key=f"edit_type_{char_id}",
+            horizontal=True,
+        )
+
+    if st.button("Save changes", key=f"save_{char_id}"):
+        runner.database.update_character(char_id, name=new_name, source_type=new_source_type)
+        st.success("Saved.")
+        st.rerun()
+
+    # Linked clips
+    st.markdown("**Linked clips**")
+    asset_pairs = runner.database.get_assets_for_character(char_id)
+    if not asset_pairs:
+        st.caption("No clips linked.")
+    else:
+        for asset, conf in asset_pairs[:50]:
+            st.write(f"- `{asset.filename}` — confidence {conf:.2f}")
+        if len(asset_pairs) > 50:
+            st.caption(f"… and {len(asset_pairs) - 50} more.")
+
+    # Face samples count (thumbnails deferred)
+    samples = runner.database.get_face_samples(char_id)
+    st.markdown(f"**Face samples:** {len(samples)}")
+
+    st.markdown("---")
+    st.markdown("**Danger zone**")
+
+    # Merge into another
+    other_chars = [(c, n) for (c, n) in chars_with_counts if c.id != char_id]
+    if other_chars:
+        merge_options = ["—"] + [f"{c.name} ({n} clips) [{str(c.id)[:8]}]" for (c, n) in other_chars]
+        merge_pick = st.selectbox(
+            "Merge into another character",
+            options=merge_options,
+            key=f"merge_pick_{char_id}",
+        )
+        if merge_pick != "—":
+            idx = merge_options.index(merge_pick) - 1
+            target_char, _ = other_chars[idx]
+            confirm_key = f"merge_confirm_{char_id}"
+            if st.button(f"Confirm merge → {target_char.name}", key=confirm_key, type="primary"):
+                new_count = runner.database.merge_characters(char_id, target_char.id)
+                st.success(f"Merged. {target_char.name} now has {new_count} clips.")
+                st.session_state["_inspect_character_id"] = str(target_char.id)
+                st.rerun()
+
+    # Delete
+    delete_key = f"delete_{char_id}"
+    confirm_key = f"delete_confirm_{char_id}"
+    if not st.session_state.get(confirm_key):
+        if st.button("Delete character", key=delete_key):
+            st.session_state[confirm_key] = True
+            st.rerun()
+    else:
+        st.warning("This unlinks all clips and deletes face samples for this character.")
+        col_a, col_b = st.columns(2)
+        with col_a:
+            if st.button("✓ Confirm delete", key=f"confirm_yes_{char_id}", type="primary"):
+                runner.database.delete_character(char_id)
+                st.session_state["_inspect_character_id"] = None
+                st.session_state[confirm_key] = False
+                st.success("Deleted.")
+                st.rerun()
+        with col_b:
+            if st.button("Cancel", key=f"confirm_no_{char_id}"):
+                st.session_state[confirm_key] = False
+                st.rerun()
+
+
 def render_library_page() -> None:
     """Main entry point for the Asset Library page."""
     st.title("Asset Library")
 
-    tab1, tab2 = st.tabs(["Scene Clips", "Source Videos"])
+    tab1, tab2, tab3 = st.tabs(["Scene Clips", "Source Videos", "Characters"])
 
     with tab1:
         _render_scene_clips_tab()
 
     with tab2:
         _render_source_videos_tab()
+
+    with tab3:
+        _render_characters_tab()
 
     st.markdown("---")
     _render_upload_section()

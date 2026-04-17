@@ -1385,6 +1385,67 @@ class AssetDatabase:
             cur = conn.cursor()
             cur.execute("DELETE FROM characters WHERE id = %s;", (str(character_id),))
 
+    def merge_characters(
+        self, source_id: uuid.UUID, target_id: uuid.UUID,
+    ) -> int:
+        """Merge ``source_id`` into ``target_id``.
+
+        - Reassigns all asset_characters links from source → target. On asset
+          overlap, keeps the higher confidence (does not downgrade).
+        - Reassigns all character_face_samples from source → target.
+        - Recalculates target's centroid from the combined samples.
+        - Deletes the source character.
+
+        Returns the target's new clip count. No-op (does not delete) when
+        ``source_id == target_id``.
+        """
+        if source_id == target_id:
+            count_row = self._count_assets_for_character(target_id)
+            return count_row
+        with self._conn() as conn:
+            cur = conn.cursor()
+            # Move asset_characters from source to target. ON CONFLICT, keep higher conf.
+            cur.execute(
+                """
+                INSERT INTO asset_characters (asset_id, character_id, confidence, is_primary)
+                SELECT asset_id, %s, confidence, is_primary
+                FROM asset_characters
+                WHERE character_id = %s
+                ON CONFLICT (asset_id, character_id) DO UPDATE SET
+                    confidence = GREATEST(asset_characters.confidence, EXCLUDED.confidence),
+                    is_primary = asset_characters.is_primary OR EXCLUDED.is_primary;
+                """,
+                (str(target_id), str(source_id)),
+            )
+            cur.execute(
+                "DELETE FROM asset_characters WHERE character_id = %s;",
+                (str(source_id),),
+            )
+            # Move face samples
+            cur.execute(
+                "UPDATE character_face_samples SET character_id = %s WHERE character_id = %s;",
+                (str(target_id), str(source_id)),
+            )
+            # Recalc target centroid in same transaction
+            self._recalculate_character_centroid_cur(cur, target_id)
+            # Drop source
+            cur.execute("DELETE FROM characters WHERE id = %s;", (str(source_id),))
+            # Count target's clips
+            cur.execute(
+                "SELECT COUNT(*) FROM asset_characters WHERE character_id = %s;",
+                (str(target_id),),
+            )
+            return int(cur.fetchone()[0])
+
+    def _count_assets_for_character(self, character_id: uuid.UUID) -> int:
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT COUNT(*) FROM asset_characters WHERE character_id = %s;",
+                (str(character_id),),
+            )
+            return int(cur.fetchone()[0])
+
     # -----------------------------------------------------------------------
     # Asset-Character links
     # -----------------------------------------------------------------------

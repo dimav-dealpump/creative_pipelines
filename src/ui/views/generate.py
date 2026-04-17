@@ -114,6 +114,10 @@ def _save_step2_form() -> None:
             "queries": st.session_state.get(f"seg_queries_{i}", ""),
             "duration": st.session_state.get(f"seg_duration_{i}", 5.0),
             "style_hint": st.session_state.get(f"seg_style_{i}", ""),
+            "requires_character": st.session_state.get(
+                f"seg_requires_char_{i}",
+                segments.segments[i].requires_character,
+            ),
         })
     st.session_state["_form_segments"] = saved
 
@@ -428,12 +432,77 @@ def _build_brief() -> CreativeBrief:
         kwargs["cta_text"] = st.session_state.get("cta_text", "")
         kwargs["creative_direction"] = st.session_state.get("creative_direction", "")
 
+    # Character consistency
+    if st.session_state.get("character_consistency") and st.session_state.get("selected_character_id"):
+        kwargs["character_consistency"] = True
+        kwargs["character_id"] = st.session_state["selected_character_id"]
+
     return CreativeBrief(**kwargs)
 
 
 # ---------------------------------------------------------------------------
 # Step 1: Brief Input
 # ---------------------------------------------------------------------------
+
+def _render_character_picker() -> None:
+    """Checkbox + dropdown for character consistency. Persists to session_state."""
+    runner = _get_runner()
+    try:
+        chars = runner.database.list_characters()
+    except Exception as exc:
+        st.caption(f"Character data unavailable: {exc}")
+        return
+
+    if not chars:
+        st.caption(
+            "💡 No characters detected yet — ingest some footage to enable character "
+            "consistency."
+        )
+        return
+
+    enabled = st.checkbox(
+        "Keep consistent character across the ad",
+        value=bool(st.session_state.get("character_consistency", False)),
+        key="character_consistency",
+        help=(
+            "When on, person-featuring segments preferentially use clips of your "
+            "chosen character. The pipeline falls back to generic clips if no "
+            "character clip is a good content match for a given segment."
+        ),
+    )
+    if not enabled:
+        st.session_state["selected_character_id"] = None
+        return
+
+    # Build options sorted by clip count desc
+    char_with_counts = [(c, len(runner.database.get_assets_for_character(c.id))) for c in chars]
+    char_with_counts.sort(key=lambda t: t[1], reverse=True)
+    labels = [f"{c.name} — {n} clip{'s' if n != 1 else ''}" for (c, n) in char_with_counts]
+
+    saved_id = st.session_state.get("selected_character_id")
+    saved_idx = 0
+    if saved_id:
+        for i, (c, _) in enumerate(char_with_counts):
+            if str(c.id) == str(saved_id):
+                saved_idx = i
+                break
+
+    pick_idx = st.selectbox(
+        "Character",
+        options=list(range(len(labels))),
+        index=saved_idx,
+        format_func=lambda i: labels[i],
+        key="character_picker",
+    )
+    chosen_char, chosen_count = char_with_counts[pick_idx]
+    st.session_state["selected_character_id"] = chosen_char.id
+
+    if chosen_count < 10:
+        st.warning(
+            f"Limited footage for **{chosen_char.name}** ({chosen_count} clips) — "
+            "some scenes may fall back to generic clips."
+        )
+
 
 def _render_step1() -> None:
     st.header("Step 1: Creative Brief")
@@ -498,6 +567,9 @@ def _render_step1() -> None:
         key="creative_direction",
         height=80,
     )
+
+    # Character consistency
+    _render_character_picker()
 
     # Default transition
     transition_options = ["None"] + CURATED_TRANSITIONS
@@ -752,10 +824,19 @@ def _render_step2() -> None:
     st.header("Step 2: Review & Edit Segments")
     segments = processed.segments
 
+    char_consistency_on = bool(
+        st.session_state.get("character_consistency")
+        and st.session_state.get("selected_character_id")
+    )
+
     edited = []
     for i, seg in enumerate(segments):
+        # Per-segment header with character badge
+        saved_req_char = _seg_form_val(i, "requires_character", seg.requires_character)
+        badge = "👤 Character" if saved_req_char else "🎬 Generic"
         with st.expander(
-            f"{seg.segment_type.upper()} — {seg.target_duration:.1f}s", expanded=True,
+            f"{seg.segment_type.upper()} — {seg.target_duration:.1f}s   ·   {badge}",
+            expanded=True,
         ):
             # Use saved form values if available, otherwise fall back to segment data
             text = st.text_area(
@@ -783,12 +864,24 @@ def _render_step2() -> None:
                 value=_seg_form_val(i, "style_hint", seg.visual_style_hint),
                 key=f"seg_style_{i}",
             )
+            requires_character = st.checkbox(
+                "Use character footage for this segment",
+                value=bool(saved_req_char),
+                key=f"seg_requires_char_{i}",
+                help=(
+                    "When character consistency is enabled in Step 1, the chosen "
+                    "character is preferred for this segment. Toggle off to keep this "
+                    "segment generic regardless of brief settings."
+                ),
+                disabled=not char_consistency_on,
+            )
             edited.append({
                 "text": text,
                 "queries": queries,
                 "duration": duration,
                 "style_hint": style_hint,
                 "type": seg.segment_type,
+                "requires_character": requires_character,
             })
 
     # Full script preview
@@ -841,6 +934,7 @@ def _render_step2() -> None:
                         target_duration=e["duration"],
                         visual_search_queries=query_list,
                         visual_style_hint=e["style_hint"],
+                        requires_character=bool(e.get("requires_character", False)),
                     ))
 
                 brief = st.session_state["creative_brief"]
@@ -1080,13 +1174,34 @@ def _render_step3() -> None:
     all_clip_overrides: list[dict] = []
     global_clip_offset = 0
 
+    # Resolve character name once for header rendering
+    _char_name = None
+    if brief and getattr(brief, "character_consistency", False) and getattr(brief, "character_id", None):
+        try:
+            _char_record = _get_runner().database.get_character(brief.character_id)
+            if _char_record:
+                _char_name = _char_record.name
+        except Exception:
+            _char_name = None
+
     for i, sa in enumerate(segment_assets):
         seg = sa.segment
+        # Build segment header — append character name and/or fallback indicator
+        char_suffix = ""
+        if _char_name and getattr(seg, "requires_character", False):
+            char_suffix = f"   ·   👤 {_char_name}"
+        if getattr(sa, "fallback_used", False):
+            char_suffix += "   ·   ⚠ Fallback (no suitable character clip)"
         with st.expander(
             f"{seg.segment_type.upper()} — {sa.total_duration:.1f}s / "
-            f"{seg.target_duration:.1f}s target — {len(sa.assets)} clips",
+            f"{seg.target_duration:.1f}s target — {len(sa.assets)} clips{char_suffix}",
             expanded=True,
         ):
+            if getattr(sa, "fallback_used", False) and _char_name:
+                st.caption(
+                    f"⚠ No clip of **{_char_name}** matched this segment well — "
+                    "filled with generic clips instead."
+                )
             clip_ovs = render_segment_clips(
                 segment_index=i,
                 sa=sa,

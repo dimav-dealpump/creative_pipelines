@@ -21,6 +21,8 @@ _DEFAULTS: dict[str, Any] = {
     "intermediate_id": None,
     "_editing_captions": False,
     "pipeline_tier": PipelineTier.FAST.value,  # "fast"
+    "selected_character_id": None,
+    "character_consistency": False,
 }
 
 # Keys to clear when resetting to a given step

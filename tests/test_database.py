@@ -1554,6 +1554,76 @@ class TestCharacterFaceSamples:
         assert timestamps == [0.5, 1.5]
 
 
+class TestMergeCharacters:
+    @requires_db
+    def test_merge_reassigns_links_and_face_samples_then_deletes_source(self, db):
+        # Two characters, each with one linked asset and one face sample
+        src_id = db.insert_character(CharacterRecord(name="DupA"))
+        tgt_id = db.insert_character(CharacterRecord(name="DupB"))
+
+        video_id = db.insert_source_video(
+            SourceVideoRecord(file_path="/v.mp4", filename="v.mp4")
+        )
+        a1 = db.insert_asset(AssetRecord(file_path="/a1.mp4", filename="a1.mp4", source_video_id=video_id))
+        a2 = db.insert_asset(AssetRecord(file_path="/a2.mp4", filename="a2.mp4", source_video_id=video_id))
+
+        db.link_asset_to_character(a1, src_id, confidence=0.8)
+        db.link_asset_to_character(a2, tgt_id, confidence=0.7)
+
+        e1 = _make_face_embedding(11)
+        e2 = _make_face_embedding(12)
+        db.insert_face_sample(CharacterFaceSampleRecord(character_id=src_id, face_embedding=e1))
+        db.insert_face_sample(CharacterFaceSampleRecord(character_id=tgt_id, face_embedding=e2))
+
+        new_count = db.merge_characters(src_id, tgt_id)
+
+        # Source gone
+        assert db.get_character(src_id) is None
+        # Target retained, both links transferred
+        tgt_assets = db.get_assets_for_character(tgt_id)
+        ids = {a.id for a, _ in tgt_assets}
+        assert {a1, a2} <= ids
+        # Both face samples now under target
+        samples = db.get_face_samples(tgt_id)
+        assert len(samples) == 2
+        # Centroid recalculated to mean of both
+        tgt = db.get_character(tgt_id)
+        expected = (e1 + e2) / 2.0
+        assert tgt.face_embedding is not None
+        assert np.allclose(tgt.face_embedding, expected, atol=1e-5)
+        # Returns new clip count
+        assert new_count == 2
+
+    @requires_db
+    def test_merge_keeps_higher_confidence_on_overlap(self, db):
+        """When the same asset is linked to both characters, keep the higher confidence."""
+        src_id = db.insert_character(CharacterRecord(name="DupA"))
+        tgt_id = db.insert_character(CharacterRecord(name="DupB"))
+        video_id = db.insert_source_video(
+            SourceVideoRecord(file_path="/v.mp4", filename="v.mp4")
+        )
+        a1 = db.insert_asset(AssetRecord(file_path="/a.mp4", filename="a.mp4", source_video_id=video_id))
+
+        db.link_asset_to_character(a1, src_id, confidence=0.95)  # higher
+        db.link_asset_to_character(a1, tgt_id, confidence=0.5)   # lower
+
+        db.merge_characters(src_id, tgt_id)
+
+        links = db.get_characters_for_asset(a1)
+        assert len(links) == 1
+        char, conf = links[0]
+        assert char.id == tgt_id
+        assert conf == pytest.approx(0.95)
+
+    @requires_db
+    def test_merge_same_id_is_noop(self, db):
+        char_id = db.insert_character(CharacterRecord(name="Solo"))
+        # Should not raise, should not delete
+        result = db.merge_characters(char_id, char_id)
+        assert db.get_character(char_id) is not None
+        assert isinstance(result, int)
+
+
 class TestCharacterFilteredSearch:
     @staticmethod
     def _setup_two_characters(db):

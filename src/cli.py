@@ -1119,6 +1119,23 @@ def _get_drive_connector():
     return connector, database
 
 
+def _make_face_detector():
+    """Construct FaceDetector when enabled, else None. Mirrors pipeline_runner."""
+    from src.config import settings as _settings
+
+    if not getattr(_settings, "face_detection_enabled", False):
+        return None
+    try:
+        from src.assets.face_detector import FaceDetector, InsightFaceBackend
+        return FaceDetector(backend=InsightFaceBackend())
+    except Exception:
+        import logging as _logging
+        _logging.getLogger(__name__).exception(
+            "FaceDetector init failed — continuing without face detection"
+        )
+        return None
+
+
 def cmd_drive_auth() -> None:
     """Authenticate with Google Drive via OAuth2."""
     connector, database = _get_drive_connector()
@@ -1201,6 +1218,7 @@ def cmd_drive_ingest(args: argparse.Namespace) -> None:
         ingestor = AssetIngestor(
             db=connector.db, embedding_service=embedding_service,
             assets_dir=settings.assets_dir, drive_connector=connector,
+            face_detector=_make_face_detector(),
         )
         result = ingestor.ingest_from_drive(
             args.file, scene_type=args.scene_type, tags=args.tags,
@@ -1240,6 +1258,7 @@ def cmd_drive_ingest_folder(args: argparse.Namespace) -> None:
         ingestor = AssetIngestor(
             db=connector.db, embedding_service=embedding_service,
             assets_dir=settings.assets_dir, drive_connector=connector,
+            face_detector=_make_face_detector(),
         )
         results = ingestor.ingest_drive_folder(
             folder_id=args.folder, recursive=args.recursive,

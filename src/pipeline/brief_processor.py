@@ -176,6 +176,8 @@ class CreativeBrief:
                     f"target_cut_duration must be between 0.3 and 5.0 seconds, "
                     f"got {self.target_cut_duration}"
                 )
+        if isinstance(self.character_id, str):
+            self.character_id = UUID(self.character_id)
         if self.character_consistency and self.character_id is None:
             raise ValueError(
                 "character_consistency=True requires character_id to be set"
