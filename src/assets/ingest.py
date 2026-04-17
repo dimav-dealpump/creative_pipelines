@@ -1007,6 +1007,70 @@ class AssetIngestor:
         logger.info("Backfilled %d/%d assets", count, len(assets_to_backfill))
         return count
 
+    def backfill_faces(self) -> dict:
+        """Run face detection on all assets that have no character link yet.
+
+        Mirrors the per-scene + end-of-batch flow used during ingest:
+          1. List assets with no asset_characters row
+          2. For each, run face detection — match to existing characters or buffer
+          3. Cluster all unmatched embeddings into new "Unknown Character" rows
+
+        Returns a dict with per-batch counts. No-op when face_detector is None.
+        """
+        if self.face_detector is None:
+            logger.warning("backfill_faces called but face_detector is None — skipping")
+            return {"assets_processed": 0, "assets_with_faces": 0, "new_characters_created": 0}
+
+        from tqdm import tqdm
+
+        candidates = self.db.find_assets_without_character_links()
+        if not candidates:
+            logger.info("No assets need face backfill")
+            return {"assets_processed": 0, "assets_with_faces": 0, "new_characters_created": 0}
+
+        chars_before = {c.id for c in self.db.list_characters()}
+        unmatched: list[tuple[uuid.UUID, np.ndarray]] = []
+        assets_with_faces = 0
+
+        for asset_id, file_path in tqdm(candidates, desc="Backfilling faces"):
+            scene_path = Path(file_path)
+            if not scene_path.exists():
+                logger.warning("Skipping asset %s: file not found at %s", asset_id, file_path)
+                continue
+            try:
+                # Re-read characters each iteration so newly-added matches are visible
+                all_characters = self.db.list_characters()
+                pre_unmatched = len(unmatched)
+                pre_links = len(self.db.get_characters_for_asset(asset_id))
+                self._process_faces_for_scene(
+                    asset_id=asset_id,
+                    scene_path=scene_path,
+                    all_characters=all_characters,
+                    unmatched_acc=unmatched,
+                )
+                if (len(unmatched) > pre_unmatched
+                        or len(self.db.get_characters_for_asset(asset_id)) > pre_links):
+                    assets_with_faces += 1
+            except Exception:
+                logger.exception("backfill_faces: failed on asset %s", asset_id)
+
+        # Cluster the unmatched
+        self._flush_unmatched_characters(unmatched)
+
+        chars_after = {c.id for c in self.db.list_characters()}
+        new_chars = len(chars_after - chars_before)
+
+        result = {
+            "assets_processed": len(candidates),
+            "assets_with_faces": assets_with_faces,
+            "new_characters_created": new_chars,
+        }
+        logger.info(
+            "Face backfill done: %d assets processed, %d had faces, %d new characters",
+            result["assets_processed"], result["assets_with_faces"], result["new_characters_created"],
+        )
+        return result
+
     def ingest_directory(
         self,
         dir_path: Path,
