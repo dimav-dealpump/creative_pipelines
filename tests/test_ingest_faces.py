@@ -207,6 +207,120 @@ class TestProcessFacesForScene:
         assert unmatched == []
 
 
+class TestBackfillFaces:
+    @requires_db
+    def test_backfill_links_matching_creates_unknown_skips_no_face(self, db, tmp_path):
+        """End-to-end backfill: matched → linked; unmatched → new character; no-face → skipped."""
+        from src.assets.database import AssetRecord, SourceVideoRecord
+        from src.assets.ingest import AssetIngestor
+
+        # Pre-existing character with known embedding
+        char_emb = _unit(1)
+        char_id = db.insert_character(
+            CharacterRecord(name="Sarah", face_embedding=char_emb)
+        )
+
+        video_id = db.insert_source_video(
+            SourceVideoRecord(file_path=str(tmp_path / "v.mp4"), filename="v.mp4")
+        )
+        a1 = db.insert_asset(AssetRecord(
+            file_path=str(tmp_path / "a1.mp4"), filename="a1.mp4", source_video_id=video_id,
+        ))
+        a2 = db.insert_asset(AssetRecord(
+            file_path=str(tmp_path / "a2.mp4"), filename="a2.mp4", source_video_id=video_id,
+        ))
+        a3 = db.insert_asset(AssetRecord(
+            file_path=str(tmp_path / "a3.mp4"), filename="a3.mp4", source_video_id=video_id,
+        ))
+        # Make the scene files actually exist on disk so the backfill loop's
+        # existence check passes.
+        for fname in ("a1.mp4", "a2.mp4", "a3.mp4"):
+            (tmp_path / fname).write_bytes(b"")
+
+        match_emb = char_emb.copy()  # asset 1 matches Sarah
+        unknown_emb = _unit(500)     # asset 2 is unknown
+        # asset 3: no face
+
+        fake_detector = _FakeFaceDetector(
+            faces_by_path={
+                tmp_path / "a1.mp4": [match_emb],
+                tmp_path / "a2.mp4": [unknown_emb],
+                # a3 omitted = no faces detected
+            },
+            match_result=lambda emb, chars: (
+                (chars[0], 0.97) if chars and np.allclose(emb, char_emb) else None
+            ),
+        )
+
+        ingestor = AssetIngestor(
+            db=db,
+            embedding_service=None,  # type: ignore[arg-type]
+            assets_dir=tmp_path,
+            face_detector=fake_detector,
+        )
+
+        result = ingestor.backfill_faces()
+
+        # a1 linked to existing Sarah
+        a1_links = db.get_characters_for_asset(a1)
+        assert len(a1_links) == 1
+        assert a1_links[0][0].id == char_id
+        # a2 linked to a NEW unknown character (created by clustering pass)
+        a2_links = db.get_characters_for_asset(a2)
+        assert len(a2_links) == 1
+        new_char_id = a2_links[0][0].id
+        assert new_char_id != char_id
+        # a3 has no link
+        assert db.get_characters_for_asset(a3) == []
+        # New character has 1 sample, Sarah has 1 sample
+        assert len(db.get_face_samples(char_id)) == 1
+        assert len(db.get_face_samples(new_char_id)) == 1
+        # Result reports counts
+        assert result["assets_processed"] == 3
+        assert result["assets_with_faces"] == 2
+        assert result["new_characters_created"] == 1
+
+    @requires_db
+    def test_backfill_skips_assets_already_linked(self, db, tmp_path):
+        """Assets already linked to a character must be skipped."""
+        from src.assets.database import AssetRecord, SourceVideoRecord
+        from src.assets.ingest import AssetIngestor
+
+        char_id = db.insert_character(CharacterRecord(name="Existing"))
+        video_id = db.insert_source_video(
+            SourceVideoRecord(file_path=str(tmp_path / "v.mp4"), filename="v.mp4")
+        )
+        already_linked = db.insert_asset(AssetRecord(
+            file_path=str(tmp_path / "linked.mp4"), filename="linked.mp4",
+            source_video_id=video_id,
+        ))
+        db.link_asset_to_character(already_linked, char_id, confidence=0.9)
+        (tmp_path / "linked.mp4").write_bytes(b"")
+
+        # Detector would return a face if asked — but it shouldn't be asked.
+        called_paths: list[Path] = []
+
+        class _SpyDetector(_FakeFaceDetector):
+            def detect_and_aggregate(self, scene_path: Path):
+                called_paths.append(Path(scene_path))
+                return [_unit(99)]
+
+            def cluster_faces(self, embeddings):
+                return [list(range(len(embeddings)))] if embeddings else []
+
+        spy = _SpyDetector(faces_by_path={})
+        ingestor = AssetIngestor(
+            db=db,
+            embedding_service=None,  # type: ignore[arg-type]
+            assets_dir=tmp_path,
+            face_detector=spy,
+        )
+
+        result = ingestor.backfill_faces()
+        assert called_paths == [], f"already-linked asset should not be re-processed: {called_paths}"
+        assert result["assets_processed"] == 0
+
+
 class TestFlushUnmatchedCharacters:
     @requires_db
     def test_creates_one_character_per_cluster(self, db, tmp_path):

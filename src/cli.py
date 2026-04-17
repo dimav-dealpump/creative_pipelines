@@ -472,6 +472,14 @@ def build_parser() -> argparse.ArgumentParser:
     backfill_parser.add_argument("-v", "--verbose", action="store_true")
     backfill_parser.set_defaults(func=cmd_backfill_keyframes)
 
+    # -- backfill-faces subcommand --------------------------------------------
+    backfill_faces_parser = subparsers.add_parser(
+        "backfill-faces",
+        help="Detect faces on existing assets that have no character links yet.",
+    )
+    backfill_faces_parser.add_argument("-v", "--verbose", action="store_true")
+    backfill_faces_parser.set_defaults(func=cmd_backfill_faces)
+
     return parser
 
 
@@ -921,6 +929,45 @@ def cmd_backfill_keyframes(args: argparse.Namespace) -> None:
             num_frames=args.num_frames,
         )
         print(f"Backfilled keyframes for {count} assets.")
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
+def cmd_backfill_faces(args: argparse.Namespace) -> None:
+    """Backfill face detection / character clustering on existing assets."""
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO)
+
+    from src.assets.database import AssetDatabase
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    database = AssetDatabase(settings.database_url)
+    try:
+        database.migrate()
+        embedding_service = EmbeddingService()
+        face_detector = _make_face_detector()
+        if face_detector is None:
+            print(
+                "Face detection disabled or unavailable. "
+                "Set face_detection_enabled=true and ensure insightface is installed.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        ingestor = AssetIngestor(
+            database, embedding_service, settings.assets_dir,
+            face_detector=face_detector,
+        )
+        result = ingestor.backfill_faces()
+        print(
+            f"Backfill faces: {result['assets_processed']} assets processed, "
+            f"{result['assets_with_faces']} had faces, "
+            f"{result['new_characters_created']} new characters created."
+        )
     finally:
         try:
             database.close()

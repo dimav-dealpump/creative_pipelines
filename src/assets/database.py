@@ -942,6 +942,21 @@ class AssetDatabase:
                 for row in cur.fetchall()
             ]
 
+    def find_assets_without_character_links(self) -> list[tuple[uuid.UUID, str]]:
+        """Find assets with no entry in asset_characters (face backfill candidates)."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT a.id, a.file_path FROM assets a "
+                "LEFT JOIN asset_characters ac ON a.id = ac.asset_id "
+                "WHERE ac.asset_id IS NULL "
+                "ORDER BY a.created_at;"
+            )
+            return [
+                (uuid.UUID(row[0]) if not isinstance(row[0], uuid.UUID) else row[0], row[1])
+                for row in cur.fetchall()
+            ]
+
     def update_asset_embeddings(
         self, asset_id: uuid.UUID, content_embedding: np.ndarray, style_embedding: np.ndarray,
     ) -> None:
