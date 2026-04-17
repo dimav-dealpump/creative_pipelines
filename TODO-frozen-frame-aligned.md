@@ -1,9 +1,9 @@
-# TODO: Frozen frame in aligned mode — FIX SHIPPED, end-to-end validation pending
+# TODO: Frozen frame in aligned mode — COMPLETE
 
 ## Status (2026-04-17)
 
 **Code fix:** ✅ implemented + unit/integration tests passing
-**End-to-end render validation:** ⏳ pending (requires a real aligned-mode render)
+**End-to-end render validation:** ✅ confirmed — aligned-mode render produced pre_audio 53.05s vs voiceover 52.88s → **0.17s gap** (target was ≤ 0.2s; was 3.94s before the fix). See intermediate `output/.intermediates/20260417_134503_7z92/`.
 
 ## What was wrong
 

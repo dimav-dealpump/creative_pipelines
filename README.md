@@ -49,9 +49,18 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full module map and data fl
 - `src/ffmpeg/` — Video composition, transitions, audio mixing (via ffmpeg subprocess)
 - `src/voiceover/` — ElevenLabs TTS with word-level timestamps and segment mapping
 - `src/captions/` — ASS subtitle generation with karaoke-style word highlighting
-- `src/assets/` — Asset ingestion, scene detection, embedding-based search (pgvector)
-- `src/pipeline/` — LLM brief processing, asset selection, render orchestration
-- `src/ui/` — Streamlit web UI with 4-step wizard and human-in-the-loop review
+- `src/assets/` — Asset ingestion, scene detection, embedding-based search (pgvector), face detection (InsightFace ArcFace) for character consistency
+- `src/pipeline/` — LLM brief processing, asset selection (with optional character-aware filtering), render orchestration
+- `src/ui/` — Streamlit web UI with 4-step wizard, human-in-the-loop review, and a Characters tab for curating detected people
+
+## Features
+
+- 4-step ad generation wizard (brief → segments → assets → render)
+- Two quality tiers: **Fast** (SigLIP-only retrieval) and **Aligned** (shot-planner + Gemini vision-judge reranker)
+- Background music with volume/loop/duck/fade controls and post-render re-mux
+- Caption re-editing without re-rendering visuals
+- Google Drive ingest (single file or whole folder)
+- **Character consistency** — detect recurring people across the library, pick one per brief, auto-fallback to generic clips when the character has no on-topic footage
 
 ## Development
 

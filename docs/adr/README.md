@@ -27,3 +27,4 @@ Each ADR follows a fixed format:
 | [ADR-009](009-multi-vector-keyframe-embeddings.md) | Multi-Vector Keyframe Embeddings | Accepted |
 | [ADR-010](010-shot-list-vision-judge-alignment.md) | Shot List + Vision Judge Alignment | Accepted |
 | [ADR-011](011-music-re-editing.md) | Post-generation music re-editing via extended intermediate storage | Accepted |
+| [ADR-012](012-character-consistency.md) | Character Consistency for UGC-Style Ads | Accepted |

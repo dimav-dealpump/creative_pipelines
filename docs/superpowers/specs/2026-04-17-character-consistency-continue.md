@@ -1,8 +1,12 @@
-# Character Consistency — Continuation TODO
+# Character Consistency — COMPLETE
 
 **Spec:** `docs/superpowers/specs/2026-04-17-character-consistency-design.md`
 **Original TODO:** `docs/superpowers/specs/2026-04-17-character-consistency-todo.md`
-**Branch:** `feature/character-consistency` (worktree `.worktrees/character-consistency`)
+**Branch:** merged to `main` (commits `2267d0c` Phase 1, `4f92315` Phase 2, `8e4d087` Phase 3+5, `5e6af46` Phase 4, `860cea1` backfill-faces, `92b4b12` Dockerfile build deps).
+
+All phases shipped. See [ADR-012](../adr/012-character-consistency.md) for the accepted architecture record. What follows below is the original planning snapshot for reference.
+
+---
 
 ## Status
 
