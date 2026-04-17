@@ -100,6 +100,8 @@ class AssetRecord:
     source: str | None = None
     created_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    caption_text: str | None = None
+    caption_embedding: np.ndarray | None = None
     # Joined data (populated by queries that join source_videos)
     source_video: SourceVideoRecord | None = None
 
@@ -241,7 +243,8 @@ class AssetDatabase:
     _ASSET_COLS = (
         "id, file_path, filename, source_video_id, scene_index, start_sec, end_sec, "
         "duration_seconds, resolution_w, resolution_h, fps, file_size_bytes, "
-        "content_embedding, style_embedding, scene_type, tags, source, created_at, metadata"
+        "content_embedding, style_embedding, scene_type, tags, source, created_at, metadata, "
+        "caption_text, caption_embedding"
     )
 
     _GENERATED_VIDEO_COLS = (
@@ -397,6 +400,29 @@ class AssetDatabase:
             else:
                 logger.info(
                     "Skipping keyframe IVFFlat index (%d rows, need >= 1000).", kf_count
+                )
+            # Additive migration: caption columns (docs/adr/012-caption-hybrid-retrieval.md)
+            # Both nullable; index created only after backfill has populated enough rows.
+            cur.execute(
+                "ALTER TABLE assets ADD COLUMN IF NOT EXISTS caption_text TEXT;"
+            )
+            cur.execute(
+                "ALTER TABLE assets ADD COLUMN IF NOT EXISTS caption_embedding vector(1152);"
+            )
+            cur.execute(
+                "SELECT COUNT(*) FROM assets WHERE caption_embedding IS NOT NULL;"
+            )
+            caption_rows = cur.fetchone()[0]
+            if caption_rows >= 200:
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_caption_emb
+                    ON assets USING ivfflat (caption_embedding vector_cosine_ops)
+                    WITH (lists = 20);
+                """)
+            else:
+                logger.info(
+                    "Skipping caption IVFFlat index (%d rows with captions, need >= 200). "
+                    "Queries use sequential scan until then.", caption_rows,
                 )
             # Additive migration: add Drive columns if they don't exist
             _drive_columns = [
@@ -589,6 +615,8 @@ class AssetDatabase:
             source=row[16],
             created_at=row[17],
             metadata=row[18] or {},
+            caption_text=row[19],
+            caption_embedding=row[20],
         )
 
     # -----------------------------------------------------------------------
@@ -726,8 +754,9 @@ class AssetDatabase:
                 INSERT INTO assets
                     (file_path, filename, source_video_id, scene_index, start_sec, end_sec,
                      duration_seconds, resolution_w, resolution_h, fps, file_size_bytes,
-                     content_embedding, style_embedding, scene_type, tags, source, metadata)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                     content_embedding, style_embedding, scene_type, tags, source, metadata,
+                     caption_text, caption_embedding)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id;
                 """,
                 (
@@ -748,6 +777,8 @@ class AssetDatabase:
                     asset.tags,
                     asset.source,
                     json.dumps(asset.metadata),
+                    asset.caption_text,
+                    asset.caption_embedding,
                 ),
             )
             row = cur.fetchone()
@@ -1097,9 +1128,9 @@ class AssetDatabase:
             cur.execute(sql, all_params)
             results = []
             for row in cur.fetchall():
-                # row has _ASSET_COLS (19 columns) + score (1 column) = 20 total
-                asset = self._row_to_asset(row[:19])
-                score = float(row[19])
+                # row has _ASSET_COLS (21 columns) + score (1 column) = 22 total
+                asset = self._row_to_asset(row[:21])
+                score = float(row[21])
                 results.append((asset, score))
             return results
 
@@ -1535,7 +1566,7 @@ class AssetDatabase:
                 (str(character_id), min_confidence),
             )
             return [
-                (self._row_to_asset(row[:19]), float(row[19]))
+                (self._row_to_asset(row[:21]), float(row[21]))
                 for row in cur.fetchall()
             ]
 

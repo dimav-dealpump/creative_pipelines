@@ -1706,3 +1706,85 @@ class TestCharacterFilteredSearch:
         results = db.search_by_content(query, limit=10)
         # All 3 assets match; no character filter applied.
         assert len(results) == 3
+
+
+# ---------------------------------------------------------------------------
+# Caption columns — Tasks 3 + 4
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_migrate_adds_caption_columns_idempotent(db):
+    """Invariant #1: caption columns are added as NULL, re-running migrate() is a no-op."""
+    db.migrate()  # first call already ran in fixture; this is the idempotency check
+
+    with db._conn() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT column_name, data_type, is_nullable "
+            "FROM information_schema.columns "
+            "WHERE table_name='assets' AND column_name IN ('caption_text', 'caption_embedding') "
+            "ORDER BY column_name;"
+        )
+        rows = cur.fetchall()
+
+    names = [r[0] for r in rows]
+    assert names == ["caption_embedding", "caption_text"]
+    # Both must be nullable.
+    assert all(r[2] == "YES" for r in rows)
+
+
+@requires_db
+def test_migrate_preserves_existing_caption_rows(db):
+    """Invariant #1: migrate() never overwrites non-NULL captions."""
+    # Seed one asset with a caption.
+    import uuid as _uuid
+    rec = AssetRecord(
+        file_path=f"/tmp/test_seed_{_uuid.uuid4().hex}.mp4",
+        filename="seed.mp4",
+        duration_seconds=2.0,
+        content_embedding=np.zeros(1152, dtype=np.float32),
+        style_embedding=np.zeros(149, dtype=np.float32),
+        caption_text="a young woman walks through a park",
+        caption_embedding=np.ones(1152, dtype=np.float32),
+    )
+    seed_id = db.insert_asset(rec)
+
+    db.migrate()  # re-run — must not touch existing row
+
+    with db._conn() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT caption_text FROM assets WHERE id = %s;", (str(seed_id),))
+        row = cur.fetchone()
+    assert row[0] == "a young woman walks through a park"
+
+
+@requires_db
+def test_insert_asset_stores_nullable_caption_fields(db):
+    rec_null = AssetRecord(
+        file_path=f"/tmp/test_null_{uuid.uuid4().hex}.mp4",
+        filename="null.mp4",
+        duration_seconds=2.0,
+        content_embedding=np.zeros(1152, dtype=np.float32),
+        style_embedding=np.zeros(149, dtype=np.float32),
+        # caption_text and caption_embedding omitted — default None
+    )
+    null_id = db.insert_asset(rec_null)
+    fetched_null = db.get_by_id(null_id)
+    assert fetched_null.caption_text is None
+    assert fetched_null.caption_embedding is None
+
+    rec_cap = AssetRecord(
+        file_path=f"/tmp/test_cap_{uuid.uuid4().hex}.mp4",
+        filename="cap.mp4",
+        duration_seconds=2.0,
+        content_embedding=np.zeros(1152, dtype=np.float32),
+        style_embedding=np.zeros(149, dtype=np.float32),
+        caption_text="a young woman walks through a park",
+        caption_embedding=np.ones(1152, dtype=np.float32),
+    )
+    cap_id = db.insert_asset(rec_cap)
+    fetched_cap = db.get_by_id(cap_id)
+    assert fetched_cap.caption_text == "a young woman walks through a park"
+    assert fetched_cap.caption_embedding is not None
+    assert fetched_cap.caption_embedding.shape == (1152,)
