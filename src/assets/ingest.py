@@ -20,11 +20,19 @@ import numpy as np
 
 from typing import TYPE_CHECKING
 
-from src.assets.database import AssetDatabase, AssetRecord, KeyframeRecord, SourceVideoRecord
+from src.assets.database import (
+    AssetDatabase,
+    AssetRecord,
+    CharacterFaceSampleRecord,
+    CharacterRecord,
+    KeyframeRecord,
+    SourceVideoRecord,
+)
 from src.assets.embeddings import EmbeddingService
 
 if TYPE_CHECKING:
     from src.assets.drive import DriveConnector, DriveVideoInfo
+    from src.assets.face_detector import FaceDetector
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +250,7 @@ class AssetIngestor:
         embedding_service: EmbeddingService,
         assets_dir: Path | str,
         drive_connector: DriveConnector | None = None,
+        face_detector: FaceDetector | None = None,
     ) -> None:
         self.db = db
         self.embedding_service = embedding_service
@@ -252,6 +261,7 @@ class AssetIngestor:
         self.scenes_dir.mkdir(parents=True, exist_ok=True)
         self._desc_embeddings: dict[str, np.ndarray] | None = None
         self.drive = drive_connector
+        self.face_detector = face_detector
 
     def _get_desc_embeddings(self) -> dict[str, np.ndarray]:
         """Lazily compute and cache description embeddings for auto-tagging."""
@@ -261,6 +271,106 @@ class AssetIngestor:
                 for desc in AUTO_TAG_DESCRIPTIONS
             }
         return self._desc_embeddings
+
+    # -- face detection helpers --------------------------------------------
+
+    def _extract_keyframes_as_bgr(
+        self, scene_path: Path, num_frames: int = 3,
+    ) -> list[np.ndarray]:
+        """Extract keyframes as BGR numpy arrays for InsightFace."""
+        from src.assets.embeddings import extract_frames
+
+        frames = extract_frames(scene_path, num_frames=num_frames)
+        # PIL Image is RGB; InsightFace expects BGR (OpenCV convention).
+        return [np.asarray(img)[:, :, ::-1].copy() for img in frames]
+
+    def _process_faces_for_scene(
+        self,
+        asset_id: uuid.UUID,
+        scene_path: Path,
+        all_characters: list[CharacterRecord],
+        unmatched_acc: list[tuple[uuid.UUID, np.ndarray]],
+    ) -> None:
+        """Detect faces in the scene, link matches to characters, accumulate unmatched.
+
+        When ``face_detector`` is None this is a no-op. Test doubles may provide a
+        ``detect_and_aggregate`` shortcut (scene_path -> [embedding]) to skip frame
+        extraction; the real detector uses ``detect_faces`` + ``aggregate_keyframe_faces``.
+        """
+        if self.face_detector is None:
+            return
+
+        centroids = self._detect_and_aggregate(scene_path)
+        if not centroids:
+            return
+
+        for centroid in centroids:
+            match = self.face_detector.match_to_characters(centroid, all_characters)
+            if match is not None:
+                char, confidence = match
+                assert char.id is not None
+                self.db.link_asset_to_character(
+                    asset_id, char.id, confidence=confidence,
+                )
+                self.db.insert_face_sample(
+                    CharacterFaceSampleRecord(
+                        character_id=char.id,
+                        face_embedding=centroid,
+                        source_asset_id=asset_id,
+                    )
+                )
+            else:
+                unmatched_acc.append((asset_id, centroid))
+
+    def _detect_and_aggregate(self, scene_path: Path) -> list[np.ndarray]:
+        """Run the face detector on scene keyframes and return per-person centroids."""
+        assert self.face_detector is not None
+        # Prefer a direct hook (used by test doubles); otherwise run full pipeline.
+        hook = getattr(self.face_detector, "detect_and_aggregate", None)
+        if callable(hook):
+            return list(hook(scene_path))
+        try:
+            frames = self._extract_keyframes_as_bgr(scene_path, num_frames=3)
+        except Exception as exc:  # ffmpeg failure — log and skip faces, don't abort ingest
+            logger.warning("Keyframe extraction for faces failed on %s: %s", scene_path, exc)
+            return []
+        faces_per_frame = [self.face_detector.detect_faces(f) for f in frames]
+        return self.face_detector.aggregate_keyframe_faces(faces_per_frame)
+
+    def _flush_unmatched_characters(
+        self, unmatched: list[tuple[uuid.UUID, np.ndarray]],
+    ) -> None:
+        """Cluster unmatched face embeddings into new unknown characters."""
+        if self.face_detector is None or not unmatched:
+            return
+
+        embeddings = [e for _, e in unmatched]
+        clusters = self.face_detector.cluster_faces(embeddings)
+        for cluster_idx, indices in enumerate(clusters):
+            cluster_vecs = np.stack([embeddings[i] for i in indices])
+            centroid = cluster_vecs.mean(axis=0).astype(np.float32)
+            centroid_unit = centroid / (np.linalg.norm(centroid) or 1.0)
+            char_id = self.db.insert_character(
+                CharacterRecord(name="Unknown Character", source_type="unknown")
+            )
+            for i in indices:
+                asset_id, emb = unmatched[i]
+                emb_unit = emb / (np.linalg.norm(emb) or 1.0)
+                confidence = float(np.dot(emb_unit, centroid_unit))
+                self.db.link_asset_to_character(
+                    asset_id, char_id, confidence=confidence,
+                )
+                self.db.insert_face_sample(
+                    CharacterFaceSampleRecord(
+                        character_id=char_id,
+                        face_embedding=emb,
+                        source_asset_id=asset_id,
+                    )
+                )
+            logger.info(
+                "Created Unknown Character %s from %d unmatched face(s)",
+                char_id, len(indices),
+            )
 
     def auto_tag(
         self,
@@ -367,6 +477,10 @@ class AssetIngestor:
 
         # Step 6-7: Split and process each scene
         asset_ids: list[uuid.UUID] = []
+        unmatched_faces: list[tuple[uuid.UUID, np.ndarray]] = []
+        # Snapshot existing characters once per ingest so face matches use the
+        # same pool for every scene in this source video.
+        all_characters = self.db.list_characters() if self.face_detector else []
         for i, (start_sec, end_sec) in enumerate(scenes):
             scene_filename = f"{source_video_id}_scene_{i:03d}.mp4"
             scene_path = self.scenes_dir / scene_filename
@@ -419,11 +533,22 @@ class AssetIngestor:
             ]
             self.db.insert_keyframes(keyframes)
 
+            # Face detection / character linking (no-op when face_detector is None)
+            self._process_faces_for_scene(
+                asset_id=asset_id,
+                scene_path=scene_path,
+                all_characters=all_characters,
+                unmatched_acc=unmatched_faces,
+            )
+
             asset_ids.append(asset_id)
             logger.info("Inserted asset %s (scene %d/%d)", asset_id, i + 1, len(scenes))
 
         # Step 8: Update scene_count
         self.db.update_scene_count(source_video_id, len(scenes))
+
+        # Cluster any faces that didn't match existing characters into new unknowns
+        self._flush_unmatched_characters(unmatched_faces)
 
         return IngestResult(
             source_video_id=source_video_id,
@@ -519,6 +644,8 @@ class AssetIngestor:
             logger.info("Detected %d scene(s) in Drive file %s", len(scenes), drive_info.name)
 
             asset_ids: list[uuid.UUID] = []
+            unmatched_faces: list[tuple[uuid.UUID, np.ndarray]] = []
+            all_characters = self.db.list_characters() if self.face_detector else []
             for i, (start_sec, end_sec) in enumerate(scenes):
                 scene_filename = f"{source_video_id}_scene_{i:03d}.mp4"
                 scene_path = self.scenes_dir / scene_filename
@@ -557,10 +684,18 @@ class AssetIngestor:
                 ]
                 self.db.insert_keyframes(keyframes)
 
+                self._process_faces_for_scene(
+                    asset_id=asset_id,
+                    scene_path=scene_path,
+                    all_characters=all_characters,
+                    unmatched_acc=unmatched_faces,
+                )
+
                 asset_ids.append(asset_id)
                 logger.info("Inserted asset %s (scene %d/%d)", asset_id, i + 1, len(scenes))
 
             self.db.update_scene_count(source_video_id, len(scenes))
+            self._flush_unmatched_characters(unmatched_faces)
         except Exception:
             # Clean up the partially-ingested source and any assets
             self.db.delete_source_video(source_video_id, cascade=True)

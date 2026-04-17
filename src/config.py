@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     vision_judge_on_error: Literal["fail", "fallback"] = "fallback"
     judge_review_threshold: float = 0.65
     rewrite_soft_threshold: float | None = None  # None = disabled; soft-failure rewrite gate
+    # Character consistency: when True, ingest runs InsightFace face detection
+    # per scene and populates characters/asset_characters/character_face_samples.
+    # First run downloads ~280MB of ONNX models to ~/.insightface/models/.
+    face_detection_enabled: bool = True
 
     @property
     def enable_shot_planner(self) -> bool:

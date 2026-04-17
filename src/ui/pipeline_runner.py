@@ -238,10 +238,20 @@ class PipelineRunner:
             vision_judge_top_k=settings.vision_judge_top_k,
         )
         self.stage1 = Stage1Pipeline()
+        face_detector = None
+        if settings.face_detection_enabled:
+            try:
+                from src.assets.face_detector import FaceDetector, InsightFaceBackend
+                face_detector = FaceDetector(backend=InsightFaceBackend())
+            except Exception:
+                logger.exception(
+                    "FaceDetector init failed — continuing without face detection"
+                )
         self.ingestor = AssetIngestor(
             db=self.database,
             embedding_service=self.embedding_service,
             assets_dir=settings.assets_dir,
+            face_detector=face_detector,
         )
         # Phase 2d: cumulative cost from narration-rewrite LLM calls across a run
         self.total_rewrite_cost_usd: float = 0.0
