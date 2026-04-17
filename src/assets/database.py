@@ -116,6 +116,42 @@ class KeyframeRecord:
     id: uuid.UUID | None = None
 
 
+@dataclass
+class CharacterRecord:
+    """A person (real or AI avatar) whose appearance should stay consistent across clips."""
+
+    name: str
+    id: uuid.UUID | None = None
+    face_embedding: np.ndarray | None = None  # 512d ArcFace centroid
+    thumbnail_path: str | None = None
+    source_type: str = "unknown"  # "real" | "ai_avatar" | "unknown"
+    metadata: dict[str, Any] = field(default_factory=dict)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass
+class AssetCharacterRecord:
+    """Link row associating an asset with a character, with match confidence."""
+
+    asset_id: uuid.UUID
+    character_id: uuid.UUID
+    confidence: float  # 0..1 — cosine similarity from face match, or 1.0 if manual
+    is_primary: bool = True
+
+
+@dataclass
+class CharacterFaceSampleRecord:
+    """A single face embedding sample contributing to a character's centroid."""
+
+    character_id: uuid.UUID
+    face_embedding: np.ndarray  # 512d ArcFace
+    id: uuid.UUID | None = None
+    source_asset_id: uuid.UUID | None = None
+    frame_timestamp: float | None = None
+    created_at: datetime | None = None
+
+
 # ---------------------------------------------------------------------------
 # Keyframe scoring helpers
 # ---------------------------------------------------------------------------
@@ -212,6 +248,15 @@ class AssetDatabase:
         "id, created_at, status, updated_at, output_path, external_id, "
         "platform, actual_duration, style_coherence, total_cost, hook_asset_ids, "
         "settings, segments, costs, metadata"
+    )
+
+    _CHARACTER_COLS = (
+        "id, name, face_embedding, thumbnail_path, source_type, metadata, "
+        "created_at, updated_at"
+    )
+
+    _FACE_SAMPLE_COLS = (
+        "id, character_id, face_embedding, source_asset_id, frame_timestamp, created_at"
     )
 
     def __init__(self, database_url: str, min_conn: int = 1, max_conn: int = 5) -> None:
@@ -406,6 +451,65 @@ class AssetDatabase:
             cur.execute("""
                 CREATE INDEX IF NOT EXISTS idx_gv_created ON generated_videos (created_at DESC);
             """)
+            # -- characters & face samples -------------------------------------
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS characters (
+                    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    name            TEXT NOT NULL,
+                    face_embedding  vector(512),
+                    thumbnail_path  TEXT,
+                    source_type     TEXT NOT NULL DEFAULT 'unknown'
+                                    CHECK (source_type IN ('real', 'ai_avatar', 'unknown')),
+                    metadata        JSONB DEFAULT '{}',
+                    created_at      TIMESTAMPTZ DEFAULT NOW(),
+                    updated_at      TIMESTAMPTZ
+                );
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS asset_characters (
+                    asset_id      UUID NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+                    character_id  UUID NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    confidence    FLOAT NOT NULL,
+                    is_primary    BOOLEAN NOT NULL DEFAULT TRUE,
+                    PRIMARY KEY (asset_id, character_id)
+                );
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_ac_character
+                    ON asset_characters (character_id);
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_ac_confidence
+                    ON asset_characters (character_id, confidence DESC);
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS character_face_samples (
+                    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    character_id     UUID NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    face_embedding   vector(512) NOT NULL,
+                    source_asset_id  UUID REFERENCES assets(id) ON DELETE SET NULL,
+                    frame_timestamp  FLOAT,
+                    created_at       TIMESTAMPTZ DEFAULT NOW()
+                );
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_cfs_character
+                    ON character_face_samples (character_id);
+            """)
+            # IVFFlat on characters.face_embedding only once we have enough characters.
+            cur.execute("SELECT COUNT(*) FROM characters WHERE face_embedding IS NOT NULL;")
+            char_count = cur.fetchone()[0]
+            if char_count >= 50:
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_char_face_emb
+                        ON characters USING ivfflat (face_embedding vector_cosine_ops)
+                        WITH (lists = 10);
+                """)
+            else:
+                logger.info(
+                    "Skipping character face IVFFlat index (%d characters, need >= 50).",
+                    char_count,
+                )
         logger.info("Database migration complete")
 
     # -----------------------------------------------------------------------
@@ -858,6 +962,8 @@ class AssetDatabase:
         embedding: np.ndarray,
         limit: int = 10,
         filters: dict[str, Any] | None = None,
+        character_id: uuid.UUID | None = None,
+        min_character_confidence: float = 0.4,
     ) -> list[AssetRecord]:
         """Search assets by content embedding similarity (cosine distance).
 
@@ -866,31 +972,46 @@ class AssetDatabase:
             tags (list[str]): ANY match via && (overlap operator)
             min_duration (float): duration_seconds >= value
             max_duration (float): duration_seconds <= value
+
+        Character filter:
+            character_id: if provided, only assets linked to that character with
+                asset_characters.confidence >= min_character_confidence are returned.
         """
-        where_clauses = ["content_embedding IS NOT NULL"]
+        where_clauses = ["assets.content_embedding IS NOT NULL"]
         params: list[Any] = []
+        join_sql = ""
+
+        if character_id is not None:
+            join_sql = (
+                " JOIN asset_characters ON asset_characters.asset_id = assets.id "
+            )
+            where_clauses.append(
+                "asset_characters.character_id = %s AND asset_characters.confidence >= %s"
+            )
+            params.extend([str(character_id), min_character_confidence])
 
         if filters:
             if "scene_type" in filters:
-                where_clauses.append("scene_type = %s")
+                where_clauses.append("assets.scene_type = %s")
                 params.append(filters["scene_type"])
             if "tags" in filters:
-                where_clauses.append("tags && %s")
+                where_clauses.append("assets.tags && %s")
                 params.append(filters["tags"])
             if "min_duration" in filters:
-                where_clauses.append("duration_seconds >= %s")
+                where_clauses.append("assets.duration_seconds >= %s")
                 params.append(filters["min_duration"])
             if "max_duration" in filters:
-                where_clauses.append("duration_seconds <= %s")
+                where_clauses.append("assets.duration_seconds <= %s")
                 params.append(filters["max_duration"])
 
         where_sql = " AND ".join(where_clauses)
         params.extend([embedding, limit])
 
+        cols = ", ".join(f"assets.{c}" for c in self._ASSET_COLS.split(", "))
         sql = (
-            f"SELECT {self._ASSET_COLS} FROM assets "
+            f"SELECT {cols} FROM assets{join_sql} "
             f"WHERE {where_sql} "
-            "ORDER BY content_embedding <=> %s ASC "
+            "ORDER BY assets.content_embedding <=> %s ASC "
             "LIMIT %s;"
         )
 
@@ -904,40 +1025,55 @@ class AssetDatabase:
         embedding: np.ndarray,
         limit: int = 10,
         filters: dict[str, Any] | None = None,
+        character_id: uuid.UUID | None = None,
+        min_character_confidence: float = 0.4,
     ) -> list[tuple[AssetRecord, float]]:
         """Search assets by content embedding, returning (asset, similarity_score) pairs.
 
         Score is ``1 - cosine_distance``, range [0, 1].  Results ordered
-        descending by score (best match first).
+        descending by score (best match first). When ``character_id`` is
+        provided, results are restricted to that character's linked assets.
         """
-        where_clauses = ["content_embedding IS NOT NULL"]
+        where_clauses = ["assets.content_embedding IS NOT NULL"]
         params: list[Any] = []
+        join_sql = ""
+
+        if character_id is not None:
+            join_sql = (
+                " JOIN asset_characters ON asset_characters.asset_id = assets.id "
+            )
+            where_clauses.append(
+                "asset_characters.character_id = %s AND asset_characters.confidence >= %s"
+            )
+            params.extend([str(character_id), min_character_confidence])
 
         if filters:
             if "scene_type" in filters:
-                where_clauses.append("scene_type = %s")
+                where_clauses.append("assets.scene_type = %s")
                 params.append(filters["scene_type"])
             if "tags" in filters:
-                where_clauses.append("tags && %s")
+                where_clauses.append("assets.tags && %s")
                 params.append(filters["tags"])
             if "min_duration" in filters:
-                where_clauses.append("duration_seconds >= %s")
+                where_clauses.append("assets.duration_seconds >= %s")
                 params.append(filters["min_duration"])
             if "max_duration" in filters:
-                where_clauses.append("duration_seconds <= %s")
+                where_clauses.append("assets.duration_seconds <= %s")
                 params.append(filters["max_duration"])
 
         where_sql = " AND ".join(where_clauses)
 
         # Param order must match SQL placeholder order:
-        # SELECT %s (score embedding), WHERE %s... (filters), ORDER BY %s (embedding), LIMIT %s
+        # SELECT %s (score embedding), JOIN + WHERE %s... (filters),
+        # ORDER BY %s (embedding), LIMIT %s
         all_params: list[Any] = [embedding] + params + [embedding, limit]
 
+        cols = ", ".join(f"assets.{c}" for c in self._ASSET_COLS.split(", "))
         sql = (
-            f"SELECT {self._ASSET_COLS}, 1 - (content_embedding <=> %s) AS score "
-            f"FROM assets "
+            f"SELECT {cols}, 1 - (assets.content_embedding <=> %s) AS score "
+            f"FROM assets{join_sql} "
             f"WHERE {where_sql} "
-            "ORDER BY content_embedding <=> %s ASC "
+            "ORDER BY assets.content_embedding <=> %s ASC "
             "LIMIT %s;"
         )
 
@@ -992,6 +1128,8 @@ class AssetDatabase:
         limit: int = 10,
         style_weight: float = 0.4,
         filters: dict[str, Any] | None = None,
+        character_id: uuid.UUID | None = None,
+        min_character_confidence: float = 0.4,
     ) -> list[AssetRecord]:
         """Two-stage search: content retrieval + keyframe/style re-ranking.
 
@@ -999,12 +1137,21 @@ class AssetDatabase:
         2. Fetch keyframes for candidates.
         3. Re-rank with blended score using max-keyframe similarity when available:
            final_score = (1 - style_weight) * content_score + style_weight * style_score
+
+        When ``character_id`` is provided, stage 1 is restricted to that
+        character's linked assets (confidence >= ``min_character_confidence``).
         """
         norm = np.linalg.norm(content_emb)
         if norm > 0:
             content_emb = content_emb / norm
 
-        candidates = self.search_by_content(content_emb, limit=limit * 3, filters=filters)
+        candidates = self.search_by_content(
+            content_emb,
+            limit=limit * 3,
+            filters=filters,
+            character_id=character_id,
+            min_character_confidence=min_character_confidence,
+        )
 
         if len(candidates) == 0:
             return []
@@ -1131,3 +1278,269 @@ class AssetDatabase:
                 params,
             )
             return [self._row_to_generated_video(row) for row in cur.fetchall()]
+
+    # -----------------------------------------------------------------------
+    # CRUD — characters
+    # -----------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_character(row: tuple) -> CharacterRecord:
+        return CharacterRecord(
+            id=uuid.UUID(row[0]) if row[0] and not isinstance(row[0], uuid.UUID) else row[0],
+            name=row[1],
+            face_embedding=row[2],
+            thumbnail_path=row[3],
+            source_type=row[4],
+            metadata=row[5] or {},
+            created_at=row[6],
+            updated_at=row[7],
+        )
+
+    @staticmethod
+    def _row_to_face_sample(row: tuple) -> CharacterFaceSampleRecord:
+        return CharacterFaceSampleRecord(
+            id=uuid.UUID(row[0]) if row[0] and not isinstance(row[0], uuid.UUID) else row[0],
+            character_id=uuid.UUID(row[1]) if row[1] and not isinstance(row[1], uuid.UUID) else row[1],
+            face_embedding=row[2],
+            source_asset_id=(
+                uuid.UUID(row[3]) if row[3] and not isinstance(row[3], uuid.UUID) else row[3]
+            ),
+            frame_timestamp=row[4],
+            created_at=row[5],
+        )
+
+    def insert_character(self, record: CharacterRecord) -> uuid.UUID:
+        """Insert a character. Returns the generated UUID."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO characters (name, face_embedding, thumbnail_path,
+                                        source_type, metadata)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id;
+                """,
+                (
+                    record.name,
+                    record.face_embedding,
+                    record.thumbnail_path,
+                    record.source_type,
+                    json.dumps(record.metadata),
+                ),
+            )
+            row = cur.fetchone()
+            return uuid.UUID(row[0]) if not isinstance(row[0], uuid.UUID) else row[0]
+
+    def get_character(self, character_id: uuid.UUID) -> CharacterRecord | None:
+        """Fetch a character by ID. Returns None if not found."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._CHARACTER_COLS} FROM characters WHERE id = %s;",
+                (str(character_id),),
+            )
+            row = cur.fetchone()
+            return self._row_to_character(row) if row else None
+
+    def list_characters(self) -> list[CharacterRecord]:
+        """Return all characters ordered by created_at descending."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._CHARACTER_COLS} FROM characters "
+                "ORDER BY created_at DESC;"
+            )
+            return [self._row_to_character(row) for row in cur.fetchall()]
+
+    _CHARACTER_UPDATABLE = {"name", "source_type", "thumbnail_path", "metadata"}
+
+    def update_character(self, character_id: uuid.UUID, **fields: Any) -> None:
+        """Update mutable fields of a character. Sets updated_at to NOW()."""
+        unknown = set(fields) - self._CHARACTER_UPDATABLE
+        if unknown:
+            raise ValueError(f"Unknown character fields: {unknown}")
+        if not fields:
+            return
+        set_parts: list[str] = []
+        params: list[Any] = []
+        for col, val in fields.items():
+            if col == "metadata":
+                set_parts.append("metadata = %s")
+                params.append(json.dumps(val))
+            else:
+                set_parts.append(f"{col} = %s")
+                params.append(val)
+        set_parts.append("updated_at = NOW()")
+        params.append(str(character_id))
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"UPDATE characters SET {', '.join(set_parts)} WHERE id = %s;",
+                params,
+            )
+
+    def delete_character(self, character_id: uuid.UUID) -> None:
+        """Delete a character. Cascades to asset_characters and character_face_samples."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM characters WHERE id = %s;", (str(character_id),))
+
+    # -----------------------------------------------------------------------
+    # Asset-Character links
+    # -----------------------------------------------------------------------
+
+    def link_asset_to_character(
+        self,
+        asset_id: uuid.UUID,
+        character_id: uuid.UUID,
+        confidence: float,
+        is_primary: bool = True,
+    ) -> None:
+        """Link an asset to a character (upsert — updates confidence if link exists)."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO asset_characters (asset_id, character_id, confidence, is_primary)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (asset_id, character_id) DO UPDATE SET
+                    confidence = EXCLUDED.confidence,
+                    is_primary = EXCLUDED.is_primary;
+                """,
+                (str(asset_id), str(character_id), confidence, is_primary),
+            )
+
+    def unlink_asset_from_character(
+        self, asset_id: uuid.UUID, character_id: uuid.UUID,
+    ) -> None:
+        """Remove the link between an asset and a character."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM asset_characters WHERE asset_id = %s AND character_id = %s;",
+                (str(asset_id), str(character_id)),
+            )
+
+    def get_characters_for_asset(
+        self, asset_id: uuid.UUID,
+    ) -> list[tuple[CharacterRecord, float]]:
+        """Return (character, confidence) pairs linked to an asset, ordered by confidence."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {', '.join('c.' + col for col in self._CHARACTER_COLS.split(', '))}, "
+                "ac.confidence "
+                "FROM characters c "
+                "JOIN asset_characters ac ON ac.character_id = c.id "
+                "WHERE ac.asset_id = %s "
+                "ORDER BY ac.confidence DESC;",
+                (str(asset_id),),
+            )
+            return [
+                (self._row_to_character(row[:8]), float(row[8]))
+                for row in cur.fetchall()
+            ]
+
+    def get_assets_for_character(
+        self,
+        character_id: uuid.UUID,
+        min_confidence: float = 0.0,
+    ) -> list[tuple[AssetRecord, float]]:
+        """Return (asset, confidence) pairs linked to a character, ordered by confidence."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {', '.join('a.' + col for col in self._ASSET_COLS.split(', '))}, "
+                "ac.confidence "
+                "FROM assets a "
+                "JOIN asset_characters ac ON ac.asset_id = a.id "
+                "WHERE ac.character_id = %s AND ac.confidence >= %s "
+                "ORDER BY ac.confidence DESC;",
+                (str(character_id), min_confidence),
+            )
+            return [
+                (self._row_to_asset(row[:19]), float(row[19]))
+                for row in cur.fetchall()
+            ]
+
+    # -----------------------------------------------------------------------
+    # Face samples & centroid maintenance
+    # -----------------------------------------------------------------------
+
+    def insert_face_sample(self, sample: CharacterFaceSampleRecord) -> uuid.UUID:
+        """Insert a face sample and recompute the character's centroid."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO character_face_samples
+                    (character_id, face_embedding, source_asset_id, frame_timestamp)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id;
+                """,
+                (
+                    str(sample.character_id),
+                    sample.face_embedding,
+                    str(sample.source_asset_id) if sample.source_asset_id else None,
+                    sample.frame_timestamp,
+                ),
+            )
+            sample_id = cur.fetchone()[0]
+            self._recalculate_character_centroid_cur(cur, sample.character_id)
+            return uuid.UUID(sample_id) if not isinstance(sample_id, uuid.UUID) else sample_id
+
+    def delete_face_sample(self, sample_id: uuid.UUID) -> None:
+        """Delete a face sample and recompute the owning character's centroid."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM character_face_samples WHERE id = %s RETURNING character_id;",
+                (str(sample_id),),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return
+            char_id = row[0]
+            if not isinstance(char_id, uuid.UUID):
+                char_id = uuid.UUID(char_id)
+            self._recalculate_character_centroid_cur(cur, char_id)
+
+    def get_face_samples(
+        self, character_id: uuid.UUID,
+    ) -> list[CharacterFaceSampleRecord]:
+        """Return all face samples for a character, ordered by created_at."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT {self._FACE_SAMPLE_COLS} FROM character_face_samples "
+                "WHERE character_id = %s ORDER BY created_at;",
+                (str(character_id),),
+            )
+            return [self._row_to_face_sample(row) for row in cur.fetchall()]
+
+    def recalculate_character_centroid(self, character_id: uuid.UUID) -> None:
+        """Recompute characters.face_embedding as the mean of its face samples."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            self._recalculate_character_centroid_cur(cur, character_id)
+
+    def _recalculate_character_centroid_cur(self, cur, character_id: uuid.UUID) -> None:
+        """Recalculate centroid using an open cursor (keeps single-transaction semantics)."""
+        cur.execute(
+            "SELECT face_embedding FROM character_face_samples WHERE character_id = %s;",
+            (str(character_id),),
+        )
+        rows = cur.fetchall()
+        if not rows:
+            cur.execute(
+                "UPDATE characters SET face_embedding = NULL, updated_at = NOW() "
+                "WHERE id = %s;",
+                (str(character_id),),
+            )
+            return
+        stacked = np.stack([np.asarray(r[0], dtype=np.float32) for r in rows])
+        centroid = stacked.mean(axis=0).astype(np.float32)
+        cur.execute(
+            "UPDATE characters SET face_embedding = %s, updated_at = NOW() WHERE id = %s;",
+            (centroid, str(character_id)),
+        )
