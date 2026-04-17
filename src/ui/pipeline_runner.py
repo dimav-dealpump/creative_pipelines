@@ -306,11 +306,13 @@ class PipelineRunner:
         segments: list[ScriptSegment],
         style_config: StyleConfig,
         shot_plan: ShotPlan | None = None,
+        character_id: UUID | None = None,
     ) -> SelectionResult:
         """Select matching assets for each script segment."""
         return self.asset_selector.select(
             segments, style_config, self.database, self.embedding_service,
             shot_plan=shot_plan,
+            character_id=character_id,
         )
 
     # ------------------------------------------------------------------
@@ -432,6 +434,7 @@ class PipelineRunner:
         selection: SelectionResult | None = None
         shot_plan = None
 
+        character_id = brief.character_id if brief.character_consistency else None
         while True:
             _progress("Planning shots", None)
             shot_plan = self.plan_shots(current_processed, current_vo)
@@ -441,6 +444,7 @@ class PipelineRunner:
                     current_processed.segments,
                     current_processed.style_config,
                     shot_plan=shot_plan,
+                    character_id=character_id,
                 )
             except ZeroClipsError as e:
                 logger.warning("ZeroClipsError on segment %s: %s", e.segment_id, e)
@@ -453,6 +457,7 @@ class PipelineRunner:
                         current_processed.segments,
                         current_processed.style_config,
                         shot_plan=None,
+                        character_id=character_id,
                     )
                     shot_plan = None
                     try:
@@ -472,6 +477,7 @@ class PipelineRunner:
                         current_processed.segments,
                         current_processed.style_config,
                         shot_plan=None,
+                        character_id=character_id,
                     )
                     shot_plan = None
                     try:
@@ -542,7 +548,10 @@ class PipelineRunner:
             return self._attempt_aligned_selection(
                 processed, voiceover_result, brief, progress_callback=progress_callback
             )
-        selection = self.select_assets(processed.segments, processed.style_config)
+        character_id = brief.character_id if brief.character_consistency else None
+        selection = self.select_assets(
+            processed.segments, processed.style_config, character_id=character_id,
+        )
         return selection, voiceover_result, processed, None
 
     def replace_clip_in_selection(

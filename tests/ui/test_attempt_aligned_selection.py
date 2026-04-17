@@ -160,7 +160,10 @@ class TestRunAlignedSelectionWiring:
         processed.segments = []
         processed.style_config = MagicMock()
 
-        selection, vo, proc, shot_plan = runner.run_aligned_selection(processed, "vo_in", "brief")
+        brief = MagicMock()
+        brief.character_id = None
+        brief.character_consistency = False
+        selection, vo, proc, shot_plan = runner.run_aligned_selection(processed, "vo_in", brief)
         runner._attempt_aligned_selection.assert_not_called()
         runner.select_assets.assert_called_once()
         assert selection == "fast_sel"

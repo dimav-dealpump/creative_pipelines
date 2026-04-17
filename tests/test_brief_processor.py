@@ -828,3 +828,87 @@ class TestVisualSearchQueriesRange:
             if "visual_search_queries" in rec.message
         ]
         assert query_warnings == []
+
+
+class TestCharacterConsistencyFields:
+    def test_creative_brief_defaults_no_character(self):
+        brief = _make_brief()
+        assert brief.character_id is None
+        assert brief.character_consistency is False
+
+    def test_creative_brief_with_character(self):
+        from uuid import uuid4
+        cid = uuid4()
+        brief = _make_brief(character_id=cid, character_consistency=True)
+        assert brief.character_id == cid
+        assert brief.character_consistency is True
+
+    def test_creative_brief_consistency_without_id_raises(self):
+        with pytest.raises(ValueError, match="character_consistency=True requires character_id"):
+            _make_brief(character_consistency=True)
+
+    def test_creative_brief_character_id_alone_is_allowed(self):
+        from uuid import uuid4
+        brief = _make_brief(character_id=uuid4())
+        assert brief.character_id is not None
+        assert brief.character_consistency is False
+
+    def test_script_segment_default_requires_character_false(self):
+        seg = ScriptSegment(
+            segment_text="t", segment_type="hook", target_duration=2.0,
+            visual_search_queries=["q"], visual_style_hint="",
+        )
+        assert seg.requires_character is False
+
+    def test_script_segment_requires_character_true(self):
+        seg = ScriptSegment(
+            segment_text="t", segment_type="hook", target_duration=2.0,
+            visual_search_queries=["q"], visual_style_hint="",
+            requires_character=True,
+        )
+        assert seg.requires_character is True
+
+    def test_parse_response_requires_character_true(self):
+        response = {
+            "full_script": "t",
+            "segments": [{
+                "segment_text": "t", "segment_type": "hook",
+                "target_duration": 30.0,
+                "visual_search_queries": ["a", "b"], "visual_style_hint": "h",
+                "requires_character": True,
+            }],
+        }
+        provider = _make_mock_provider(response)
+        processor = BriefProcessor(provider=provider)
+        result = processor.process(_make_brief())
+        assert result.segments[0].requires_character is True
+
+    def test_parse_response_requires_character_false(self):
+        response = {
+            "full_script": "t",
+            "segments": [{
+                "segment_text": "t", "segment_type": "hook",
+                "target_duration": 30.0,
+                "visual_search_queries": ["a", "b"], "visual_style_hint": "h",
+                "requires_character": False,
+            }],
+        }
+        provider = _make_mock_provider(response)
+        processor = BriefProcessor(provider=provider)
+        result = processor.process(_make_brief())
+        assert result.segments[0].requires_character is False
+
+    def test_parse_response_requires_character_default_false(self):
+        response = {
+            "full_script": "t",
+            "segments": [{
+                "segment_text": "t", "segment_type": "hook",
+                "target_duration": 30.0,
+                "visual_search_queries": ["a", "b"], "visual_style_hint": "h",
+                # no requires_character key
+            }],
+        }
+        provider = _make_mock_provider(response)
+        processor = BriefProcessor(provider=provider)
+        result = processor.process(_make_brief())
+        assert result.segments[0].requires_character is False

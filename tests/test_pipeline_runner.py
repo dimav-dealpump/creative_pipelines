@@ -143,6 +143,7 @@ class TestDelegation:
         mocks["selector"].select.assert_called_once_with(
             segments, style, runner.database, runner.embedding_service,
             shot_plan=None,
+            character_id=None,
         )
 
     def test_select_assets_forwards_shot_plan(self):
@@ -155,6 +156,7 @@ class TestDelegation:
         mocks["selector"].select.assert_called_once_with(
             segments, style, runner.database, runner.embedding_service,
             shot_plan=plan,
+            character_id=None,
         )
 
     def test_list_assets_delegates(self):

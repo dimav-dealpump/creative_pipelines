@@ -200,7 +200,8 @@ def test_select_all_shot_plan_plumbs_style_anchor_first_clip(monkeypatch):
     captured_style_anchors: list = []
 
     def fake_select_for_shot_plan(*, segment, shots, database, embedding_service,
-                                  style_anchor, style_consistency, selected_asset_ids, tags=None):
+                                  style_anchor, style_consistency, selected_asset_ids, tags=None,
+                                  character_id=None):
         captured_style_anchors.append(style_anchor)
         from src.assets.database import AssetRecord
         from uuid import uuid4 as _uuid4
@@ -629,3 +630,319 @@ def test_requery_fills_gap_with_narration_targeted_clip():
     assert sa.assets[1].id == a2_id
     total = sum(t.duration_sec for t in sa.clip_trim_specs)
     assert abs(total - 4.0) < 0.01
+
+
+# --------------------------------------------------------------------------- #
+# Character consistency — Phase 3 (pass-through + fallback) tests             #
+# --------------------------------------------------------------------------- #
+
+
+def _character_test_db(assets, captured_calls):
+    """MagicMock DB whose search_by_content records each kwargs invocation."""
+    fake_db = MagicMock()
+
+    def _search(**kw):
+        captured_calls.append(kw)
+        return list(assets)
+
+    fake_db.search_by_content.side_effect = _search
+    fake_db.get_keyframes_for_assets.return_value = {}
+    return fake_db
+
+
+def _character_test_setup(requires_character: bool, character_id):
+    """Build a 2s shot-plan segment + identity query embedding for character tests."""
+    import uuid
+
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+    asset_emb = np.zeros(1152, dtype=np.float32)
+    asset_emb[0] = 1.0
+
+    assets = [_fake_asset_with_embedding(uuid.uuid4(), asset_emb, dur=2.0) for _ in range(3)]
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
+
+    seg = ScriptSegment(
+        segment_text="test", segment_type="hook", target_duration=2.0,
+        visual_search_queries=["q"], visual_style_hint="",
+        requires_character=requires_character,
+    )
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
+        Shot(index=0, start_sec=0.0, end_sec=2.0, narration_excerpt="t", visual_queries=["q"]),
+    ]})
+    return seg, plan, assets, fake_emb
+
+
+def test_character_id_passed_when_requires_character_true():
+    """Shot-plan path: character_id flows to search_by_content when segment requires it."""
+    import uuid
+    cid = uuid.uuid4()
+    seg, plan, assets, fake_emb = _character_test_setup(requires_character=True, character_id=cid)
+    captured: list[dict] = []
+    fake_db = _character_test_db(assets, captured)
+
+    selector = AssetSelector(top_k_per_query=24)
+    selector.select(
+        segments=[seg], database=fake_db, embedding_service=fake_emb,
+        style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+        shot_plan=plan,
+        character_id=cid,
+    )
+
+    assert captured, "search_by_content should have been called at least once"
+    assert all(c.get("character_id") == cid for c in captured), (
+        f"Every search_by_content call should include character_id={cid}; got {captured}"
+    )
+
+
+def test_character_id_not_passed_when_requires_character_false():
+    """requires_character=False segment: character_id is None even when brief sets one."""
+    import uuid
+    cid = uuid.uuid4()
+    seg, plan, assets, fake_emb = _character_test_setup(requires_character=False, character_id=cid)
+    captured: list[dict] = []
+    fake_db = _character_test_db(assets, captured)
+
+    selector = AssetSelector(top_k_per_query=24)
+    selector.select(
+        segments=[seg], database=fake_db, embedding_service=fake_emb,
+        style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+        shot_plan=plan,
+        character_id=cid,
+    )
+
+    assert captured
+    assert all(c.get("character_id") is None for c in captured), (
+        f"requires_character=False segment must not pass character_id; got {captured}"
+    )
+
+
+def test_character_id_not_passed_when_brief_has_no_character():
+    """No character on brief: even requires_character=True segments query unfiltered."""
+    seg, plan, assets, fake_emb = _character_test_setup(requires_character=True, character_id=None)
+    captured: list[dict] = []
+    fake_db = _character_test_db(assets, captured)
+
+    selector = AssetSelector(top_k_per_query=24)
+    selector.select(
+        segments=[seg], database=fake_db, embedding_service=fake_emb,
+        style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+        shot_plan=plan,
+        character_id=None,
+    )
+
+    assert captured
+    assert all(c.get("character_id") is None for c in captured)
+
+
+def test_character_id_threaded_through_segment_path():
+    """Per-segment path (no shot_plan): character_id reaches search_by_content."""
+    import uuid
+    cid = uuid.uuid4()
+
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+    asset_emb = np.zeros(1152, dtype=np.float32)
+    asset_emb[0] = 1.0
+    assets = [_fake_asset_with_embedding(uuid.uuid4(), asset_emb, dur=5.0) for _ in range(3)]
+
+    captured: list[dict] = []
+    fake_db = _character_test_db(assets, captured)
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
+
+    seg = ScriptSegment(
+        segment_text="t", segment_type="hook", target_duration=2.0,
+        visual_search_queries=["q"], visual_style_hint="",
+        requires_character=True,
+    )
+
+    selector = AssetSelector(top_k_per_query=24)
+    selector.select(
+        segments=[seg], database=fake_db, embedding_service=fake_emb,
+        style_config=StyleConfig(consistency=0.0, anchor_mode="first_clip", reference_path=None),
+        character_id=cid,
+    )
+
+    assert captured
+    assert all(c.get("character_id") == cid for c in captured), (
+        f"per-segment path should propagate character_id; got {captured}"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Character filter fallback                                                   #
+# --------------------------------------------------------------------------- #
+
+
+def test_character_filter_fallback_on_few_candidates(caplog):
+    """When character filter returns <MIN_CHARACTER_CANDIDATES, fall back to generic + warn."""
+    import logging
+    import uuid
+    from src.pipeline.asset_selector import MIN_CHARACTER_CANDIDATES
+
+    cid = uuid.uuid4()
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+    asset_emb = np.zeros(1152, dtype=np.float32)
+    asset_emb[0] = 1.0
+
+    one_filtered = _fake_asset_with_embedding(uuid.uuid4(), asset_emb, dur=3.0)
+    many_generic = [_fake_asset_with_embedding(uuid.uuid4(), asset_emb, dur=3.0) for _ in range(5)]
+
+    captured: list[dict] = []
+
+    def _search(**kw):
+        captured.append(kw)
+        if kw.get("character_id") is not None:
+            return [one_filtered]  # below MIN_CHARACTER_CANDIDATES
+        return list(many_generic)
+
+    fake_db = MagicMock()
+    fake_db.search_by_content.side_effect = _search
+    fake_db.get_keyframes_for_assets.return_value = {}
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
+
+    seg = ScriptSegment(
+        segment_text="t", segment_type="hook", target_duration=2.0,
+        visual_search_queries=["q"], visual_style_hint="",
+        requires_character=True,
+    )
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
+        Shot(index=0, start_sec=0.0, end_sec=2.0, narration_excerpt="t", visual_queries=["q"]),
+    ]})
+
+    assert MIN_CHARACTER_CANDIDATES > 1  # sanity for the test design
+
+    selector = AssetSelector(top_k_per_query=24)
+    with caplog.at_level(logging.WARNING):
+        result = selector.select(
+            segments=[seg], database=fake_db, embedding_service=fake_emb,
+            style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+            shot_plan=plan,
+            character_id=cid,
+        )
+
+    # Two calls: filtered (returned 1) then fallback unfiltered
+    char_calls = [c for c in captured if c.get("character_id") is not None]
+    none_calls = [c for c in captured if c.get("character_id") is None]
+    assert char_calls, "Should have queried with character_id first"
+    assert none_calls, "Should have re-queried without character_id after fallback"
+    assert any("falling back to generic" in r.message.lower() for r in caplog.records), (
+        f"Expected character fallback warning; got {[r.message for r in caplog.records]}"
+    )
+    sa = result.segment_assets[0]
+    assert sa.assets, "Fallback should still produce assets"
+
+
+def test_character_filter_fallback_on_low_score(caplog):
+    """When character candidates have low content similarity, fall back."""
+    import logging
+    import uuid
+
+    cid = uuid.uuid4()
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+    # Orthogonal embedding for filtered candidates → score = 0
+    bad_emb = np.zeros(1152, dtype=np.float32)
+    bad_emb[1] = 1.0
+    good_emb = np.zeros(1152, dtype=np.float32)
+    good_emb[0] = 1.0
+
+    filtered_low_score = [_fake_asset_with_embedding(uuid.uuid4(), bad_emb, dur=3.0) for _ in range(5)]
+    generic_good = [_fake_asset_with_embedding(uuid.uuid4(), good_emb, dur=3.0) for _ in range(5)]
+
+    captured: list[dict] = []
+
+    def _search(**kw):
+        captured.append(kw)
+        if kw.get("character_id") is not None:
+            return list(filtered_low_score)
+        return list(generic_good)
+
+    fake_db = MagicMock()
+    fake_db.search_by_content.side_effect = _search
+    fake_db.get_keyframes_for_assets.return_value = {}
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
+
+    seg = ScriptSegment(
+        segment_text="t", segment_type="hook", target_duration=2.0,
+        visual_search_queries=["q"], visual_style_hint="",
+        requires_character=True,
+    )
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
+        Shot(index=0, start_sec=0.0, end_sec=2.0, narration_excerpt="t", visual_queries=["q"]),
+    ]})
+
+    selector = AssetSelector(top_k_per_query=24)
+    with caplog.at_level(logging.WARNING):
+        selector.select(
+            segments=[seg], database=fake_db, embedding_service=fake_emb,
+            style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+            shot_plan=plan,
+            character_id=cid,
+        )
+
+    none_calls = [c for c in captured if c.get("character_id") is None]
+    assert none_calls, "Low-score case should trigger fallback to unfiltered query"
+    assert any("falling back to generic" in r.message.lower() for r in caplog.records)
+
+
+def test_character_filter_no_fallback_when_sufficient(caplog):
+    """When character filter returns enough good candidates, no fallback + no warning."""
+    import logging
+    import uuid
+
+    cid = uuid.uuid4()
+    query_emb = np.zeros(1152, dtype=np.float32)
+    query_emb[0] = 1.0
+    asset_emb = np.zeros(1152, dtype=np.float32)
+    asset_emb[0] = 1.0
+    enough_good = [_fake_asset_with_embedding(uuid.uuid4(), asset_emb, dur=3.0) for _ in range(5)]
+
+    captured: list[dict] = []
+
+    def _search(**kw):
+        captured.append(kw)
+        return list(enough_good)
+
+    fake_db = MagicMock()
+    fake_db.search_by_content.side_effect = _search
+    fake_db.get_keyframes_for_assets.return_value = {}
+
+    fake_emb = MagicMock()
+    fake_emb.embed_text.return_value = query_emb
+    fake_emb.embed_texts.side_effect = lambda qs: [query_emb] * len(qs)
+
+    seg = ScriptSegment(
+        segment_text="t", segment_type="hook", target_duration=2.0,
+        visual_search_queries=["q"], visual_style_hint="",
+        requires_character=True,
+    )
+    plan = ShotPlan(shots_by_segment={seg.segment_id: [
+        Shot(index=0, start_sec=0.0, end_sec=2.0, narration_excerpt="t", visual_queries=["q"]),
+    ]})
+
+    selector = AssetSelector(top_k_per_query=24)
+    with caplog.at_level(logging.WARNING):
+        selector.select(
+            segments=[seg], database=fake_db, embedding_service=fake_emb,
+            style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
+            shot_plan=plan,
+            character_id=cid,
+        )
+
+    none_calls = [c for c in captured if c.get("character_id") is None]
+    assert not none_calls, f"Should not have fallen back; calls={captured}"
+    assert not any("falling back to generic" in r.message.lower() for r in caplog.records)

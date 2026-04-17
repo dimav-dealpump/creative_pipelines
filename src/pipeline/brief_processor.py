@@ -5,7 +5,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from src.captions.ass_generator import CaptionStyle
 from src.pipeline.llm_provider import LLMProvider, create_llm_provider
@@ -125,6 +125,8 @@ class CreativeBrief:
     output_path: Path = Path("output/final.mp4")
     tags: list[str] = field(default_factory=list)
     target_cut_duration: float | None = None
+    character_id: UUID | None = None
+    character_consistency: bool = False
 
     def __post_init__(self) -> None:
         if not self.brief_text and not self.hook_text:
@@ -174,6 +176,10 @@ class CreativeBrief:
                     f"target_cut_duration must be between 0.3 and 5.0 seconds, "
                     f"got {self.target_cut_duration}"
                 )
+        if self.character_consistency and self.character_id is None:
+            raise ValueError(
+                "character_consistency=True requires character_id to be set"
+            )
 
 
 @dataclass
@@ -185,6 +191,7 @@ class ScriptSegment:
     visual_search_queries: list[str]
     visual_style_hint: str
     segment_id: str = field(default_factory=lambda: str(uuid4()))
+    requires_character: bool = False
 
 
 @dataclass
@@ -360,6 +367,7 @@ class BriefProcessor:
                 target_duration=float(seg["target_duration"]),
                 visual_search_queries=queries,
                 visual_style_hint=style_hint,
+                requires_character=bool(seg.get("requires_character", False)),
             ))
 
         total = sum(s.target_duration for s in segments)
