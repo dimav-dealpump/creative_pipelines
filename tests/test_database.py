@@ -1788,3 +1788,120 @@ def test_insert_asset_stores_nullable_caption_fields(db):
     assert fetched_cap.caption_text == "a young woman walks through a park"
     assert fetched_cap.caption_embedding is not None
     assert fetched_cap.caption_embedding.shape == (1152,)
+
+
+# ---------------------------------------------------------------------------
+# Caption search methods (Task 5)
+# ---------------------------------------------------------------------------
+
+
+@requires_db
+def test_search_by_caption_text_skips_null_caption_rows(db):
+    """Invariant #3: rows with NULL caption_embedding are invisible to caption search."""
+    with_cap = AssetRecord(
+        file_path=f"/tmp/with_{uuid.uuid4().hex}.mp4",
+        filename="with.mp4",
+        duration_seconds=2.0,
+        content_embedding=np.zeros(1152, dtype=np.float32),
+        style_embedding=np.zeros(149, dtype=np.float32),
+        caption_text="park walk",
+        caption_embedding=np.ones(1152, dtype=np.float32) * 0.1,
+    )
+    without_cap = AssetRecord(
+        file_path=f"/tmp/without_{uuid.uuid4().hex}.mp4",
+        filename="without.mp4",
+        duration_seconds=2.0,
+        content_embedding=np.zeros(1152, dtype=np.float32),
+        style_embedding=np.zeros(149, dtype=np.float32),
+    )
+    db.insert_asset(with_cap)
+    db.insert_asset(without_cap)
+
+    query = np.ones(1152, dtype=np.float32) * 0.1
+    results = db.search_by_caption_text(query, limit=10)
+    result_files = {r.filename for r in results}
+    assert "with.mp4" in result_files
+    assert "without.mp4" not in result_files
+
+
+@requires_db
+def test_search_by_caption_text_respects_tag_filter(db):
+    cap_a = AssetRecord(
+        file_path=f"/tmp/tag_a_{uuid.uuid4().hex}.mp4",
+        filename="a.mp4",
+        duration_seconds=2.0,
+        content_embedding=np.zeros(1152, dtype=np.float32),
+        style_embedding=np.zeros(149, dtype=np.float32),
+        caption_embedding=np.ones(1152, dtype=np.float32) * 0.1,
+        caption_text="a",
+        tags=["fashion"],
+    )
+    cap_b = AssetRecord(
+        file_path=f"/tmp/tag_b_{uuid.uuid4().hex}.mp4",
+        filename="b.mp4",
+        duration_seconds=2.0,
+        content_embedding=np.zeros(1152, dtype=np.float32),
+        style_embedding=np.zeros(149, dtype=np.float32),
+        caption_embedding=np.ones(1152, dtype=np.float32) * 0.1,
+        caption_text="b",
+        tags=["sports"],
+    )
+    db.insert_asset(cap_a)
+    db.insert_asset(cap_b)
+
+    query = np.ones(1152, dtype=np.float32) * 0.1
+    results = db.search_by_caption_text(query, limit=10, filters={"tags": ["fashion"]})
+    names = {r.filename for r in results}
+    assert names == {"a.mp4"}
+
+
+@requires_db
+def test_search_by_caption_text_with_scores_returns_cosine(db):
+    # Embed with a vector that yields a non-trivial cosine similarity.
+    v = np.zeros(1152, dtype=np.float32)
+    v[0] = 1.0
+    rec = AssetRecord(
+        file_path=f"/tmp/score_{uuid.uuid4().hex}.mp4",
+        filename="score.mp4",
+        duration_seconds=2.0,
+        content_embedding=np.zeros(1152, dtype=np.float32),
+        style_embedding=np.zeros(149, dtype=np.float32),
+        caption_embedding=v,
+        caption_text="x",
+    )
+    db.insert_asset(rec)
+
+    results = db.search_by_caption_text_with_scores(v, limit=10)
+    assert len(results) >= 1
+    asset, score = results[0]
+    assert asset.filename == "score.mp4"
+    assert 0.0 <= score <= 1.0
+    # Self-cosine is 1.0 (within float tolerance)
+    assert abs(score - 1.0) < 1e-4
+
+
+@requires_db
+def test_find_assets_without_captions_returns_only_null_rows(db):
+    with_cap = AssetRecord(
+        file_path=f"/tmp/fa_with_{uuid.uuid4().hex}.mp4",
+        filename="fa_with.mp4",
+        duration_seconds=2.0,
+        content_embedding=np.zeros(1152, dtype=np.float32),
+        style_embedding=np.zeros(149, dtype=np.float32),
+        caption_text="present",
+        caption_embedding=np.ones(1152, dtype=np.float32) * 0.1,
+    )
+    without_cap = AssetRecord(
+        file_path=f"/tmp/fa_without_{uuid.uuid4().hex}.mp4",
+        filename="fa_without.mp4",
+        duration_seconds=2.0,
+        content_embedding=np.zeros(1152, dtype=np.float32),
+        style_embedding=np.zeros(149, dtype=np.float32),
+    )
+    db.insert_asset(with_cap)
+    db.insert_asset(without_cap)
+
+    candidates = db.find_assets_without_captions()
+    names = {path.rsplit("/", 1)[-1] for _, path in candidates}
+    assert "fa_without.mp4" in names
+    assert "fa_with.mp4" not in names
