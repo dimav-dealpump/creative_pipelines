@@ -1379,6 +1379,10 @@ def main() -> None:
         cmd_test_ffmpeg()
     elif args.command == "generate":
         cmd_generate(args)
+    elif args.command == "backfill-keyframes":
+        cmd_backfill_keyframes(args)
+    elif args.command == "backfill-faces":
+        cmd_backfill_faces(args)
     elif args.command == "assets":
         if args.assets_command == "stats":
             cmd_assets_stats()

@@ -616,3 +616,21 @@ class TestTagsParsing:
         parser = build_parser()
         args = parser.parse_args(["generate", "--brief", "test brief"])
         assert args.tags is None
+
+
+class TestMainDispatch:
+    """main() must route top-level subcommands to their handler."""
+
+    @patch("src.cli.cmd_backfill_faces")
+    def test_main_dispatches_backfill_faces(self, mock_cmd):
+        from src.cli import main
+        with patch("sys.argv", ["src.cli", "backfill-faces"]):
+            main()
+        mock_cmd.assert_called_once()
+
+    @patch("src.cli.cmd_backfill_keyframes")
+    def test_main_dispatches_backfill_keyframes(self, mock_cmd):
+        from src.cli import main
+        with patch("sys.argv", ["src.cli", "backfill-keyframes"]):
+            main()
+        mock_cmd.assert_called_once()

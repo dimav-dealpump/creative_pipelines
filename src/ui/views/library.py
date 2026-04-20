@@ -421,10 +421,51 @@ def _render_character_detail(runner: PipelineRunner, char_id_str: str, chars_wit
     if not asset_pairs:
         st.caption("No clips linked.")
     else:
+        st.caption(
+            f"{len(asset_pairs)} clip(s), highest-confidence first. "
+            "Expand to preview; use Unassign to remove a misclustered clip."
+        )
         for asset, conf in asset_pairs[:50]:
-            st.write(f"- `{asset.filename}` — confidence {conf:.2f}")
+            tags_display = ", ".join(asset.tags) if asset.tags else "none"
+            header = (
+                f"{asset.filename} — conf {conf:.2f} — "
+                f"{asset.duration_seconds or 0:.1f}s — [{tags_display}]"
+            )
+            with st.expander(header, expanded=False):
+                video_path = Path(asset.file_path)
+                if video_path.exists():
+                    st.video(str(video_path))
+                else:
+                    st.warning(f"File not found on disk: {asset.file_path}")
+
+                col_a, col_b = st.columns(2)
+                with col_a:
+                    st.write(f"**Confidence:** {conf:.3f}")
+                    st.write(f"**Scene type:** {asset.scene_type or 'N/A'}")
+                    st.write(f"**Duration:** {asset.duration_seconds or 0:.2f}s")
+                    st.write(
+                        f"**Resolution:** {asset.resolution_w}x{asset.resolution_h}"
+                    )
+                with col_b:
+                    st.write(f"**Source video:** {asset.source_video_id or 'N/A'}")
+                    if asset.start_sec is not None:
+                        st.write(
+                            f"**Timestamps:** {asset.start_sec:.2f}s – "
+                            f"{asset.end_sec:.2f}s"
+                        )
+                    st.write(f"**Tags:** {tags_display}")
+                    st.write(f"**Asset id:** `{asset.id}`")
+
+                if st.button(
+                    "Unassign from this character",
+                    key=f"char_detail_unassign_{char_id}_{asset.id}",
+                ):
+                    runner.database.unlink_asset_from_character(asset.id, char_id)
+                    st.success(f"Unassigned {asset.filename} from {char.name}.")
+                    st.rerun()
+
         if len(asset_pairs) > 50:
-            st.caption(f"… and {len(asset_pairs) - 50} more.")
+            st.caption(f"… and {len(asset_pairs) - 50} more (not shown).")
 
     # Face samples count (thumbnails deferred)
     samples = runner.database.get_face_samples(char_id)
