@@ -403,7 +403,7 @@ class TestProcessVerbatim:
         assert "annotating" in system_prompt_sent.lower() or "annotate" in system_prompt_sent.lower()
         assert "scriptwriter" not in system_prompt_sent.lower()
 
-    def test_user_message_includes_only_nonempty_fields(self):
+    def test_user_message_labels_all_fields_even_when_empty(self):
         response = {
             "segments": [
                 {
@@ -468,3 +468,53 @@ class TestProcessVerbatim:
         assert processed.platform_specs.width == 1080
         # TikTok preset uses safe_zone_pct=0.85
         assert processed.platform_specs.safe_zone_pct == 0.85
+
+    def test_missing_segments_key_raises(self):
+        provider = _mock_provider({"something_else": []})
+        processor = BriefProcessor(provider=provider)
+        brief = CreativeBrief(verbatim=True, hook_text="Hi")
+        with pytest.raises(ValueError, match="missing 'segments' field"):
+            processor._process_verbatim(brief)
+
+    def test_missing_expected_segment_raises(self):
+        # User provided hook + cta; LLM returns only hook
+        response = {
+            "segments": [
+                {
+                    "segment_text": "Hi",
+                    "segment_type": "hook",
+                    "visual_search_queries": ["a", "b"],
+                    "visual_style_hint": "x",
+                    "requires_character": False,
+                }
+            ]
+        }
+        processor = BriefProcessor(provider=_mock_provider(response))
+        brief = CreativeBrief(verbatim=True, hook_text="Hi", cta_text="Act now")
+        with pytest.raises(ValueError, match="missing segment_type='cta'"):
+            processor._process_verbatim(brief)
+
+    def test_empty_visual_search_queries_raises(self):
+        response = {
+            "segments": [
+                {
+                    "segment_text": "Hi",
+                    "segment_type": "hook",
+                    "visual_search_queries": [],
+                    "visual_style_hint": "x",
+                    "requires_character": False,
+                }
+            ]
+        }
+        processor = BriefProcessor(provider=_mock_provider(response))
+        brief = CreativeBrief(verbatim=True, hook_text="Hi")
+        with pytest.raises(ValueError, match="empty visual_search_queries"):
+            processor._process_verbatim(brief)
+
+    def test_missing_prompt_raises_file_not_found(self):
+        provider = _mock_provider({})
+        processor = BriefProcessor(provider=provider)
+        processor._system_prompt_verbatim = None  # simulate missing prompt
+        brief = CreativeBrief(verbatim=True, hook_text="Hi")
+        with pytest.raises(FileNotFoundError, match="Verbatim prompt not found"):
+            processor._process_verbatim(brief)
