@@ -570,3 +570,54 @@ class TestProcessRouting:
         system_prompt = provider.call.call_args[0][0]
         # V3 prompt opens with scriptwriter persona
         assert "scriptwriter" in system_prompt.lower()
+
+
+class TestVerbatimEndToEnd:
+    def test_public_api_verbatim_full_path(self):
+        """From CreativeBrief(verbatim=True) through BriefProcessor.process()
+        to a ProcessedBrief — no internal method calls, pure public API."""
+        response = {
+            "segments": [
+                {
+                    "segment_text": "[excited] Hey there friend",
+                    "segment_type": "hook",
+                    "visual_search_queries": ["woman smiling", "phone closeup"],
+                    "visual_style_hint": "bright natural",
+                    "requires_character": True,
+                },
+                {
+                    "segment_text": "Download the app today [laughs]",
+                    "segment_type": "cta",
+                    "visual_search_queries": ["app icon", "download button"],
+                    "visual_style_hint": "clean UI",
+                    "requires_character": False,
+                },
+            ]
+        }
+        provider = _mock_provider(response, cost=0.0007)
+        processor = BriefProcessor(provider=provider)
+        brief = CreativeBrief(
+            verbatim=True,
+            hook_text="Hey there friend",
+            cta_text="Download the app today",
+            creative_direction="warm UGC feel",
+            platform="meta",
+            tts_model="eleven_v3",
+        )
+
+        processed = processor.process(brief)
+
+        assert processed.processing_cost == 0.0007
+        assert len(processed.segments) == 2
+        assert processed.segments[0].segment_type == "hook"
+        assert processed.segments[0].segment_text == "[excited] Hey there friend"
+        assert processed.segments[1].segment_type == "cta"
+        assert "Download" in processed.segments[1].segment_text
+        assert processed.full_script == (
+            "[excited] Hey there friend Download the app today [laughs]"
+        )
+        # Every segment has required fields populated
+        for s in processed.segments:
+            assert s.target_duration > 0
+            assert 2 <= len(s.visual_search_queries) <= 10
+            assert s.visual_style_hint
