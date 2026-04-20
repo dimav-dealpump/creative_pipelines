@@ -455,6 +455,9 @@ class BriefProcessor:
 
     def process(self, brief: CreativeBrief) -> ProcessedBrief:
         """Transform a creative brief into a processed brief with timed segments."""
+        if brief.verbatim:
+            return self._process_verbatim(brief)
+
         # Select prompt based on TTS model
         if brief.tts_model == "eleven_v3" and self._system_prompt_v3:
             style_key = brief.voice_style if brief.voice_style in VOICE_STYLE_GUIDANCE else "auto"

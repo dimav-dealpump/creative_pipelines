@@ -518,3 +518,55 @@ class TestProcessVerbatim:
         brief = CreativeBrief(verbatim=True, hook_text="Hi")
         with pytest.raises(FileNotFoundError, match="Verbatim prompt not found"):
             processor._process_verbatim(brief)
+
+
+class TestProcessRouting:
+    def test_verbatim_flag_routes_to_verbatim_branch(self):
+        response = {
+            "segments": [
+                {
+                    "segment_text": "Hi",
+                    "segment_type": "hook",
+                    "visual_search_queries": ["a", "b"],
+                    "visual_style_hint": "x",
+                    "requires_character": False,
+                }
+            ]
+        }
+        provider = _mock_provider(response)
+        processor = BriefProcessor(provider=provider)
+        brief = CreativeBrief(verbatim=True, hook_text="Hi")
+        processor.process(brief)
+        system_prompt = provider.call.call_args[0][0]
+        assert "annotating" in system_prompt.lower() or "annotate" in system_prompt.lower()
+
+    def test_non_verbatim_still_uses_v3_prompt(self):
+        # Regression guard — existing behavior untouched.
+        response = {
+            "full_script": "[excited] Hi there! Download now.",
+            "segments": [
+                {
+                    "segment_text": "[excited] Hi there!",
+                    "segment_type": "hook",
+                    "target_duration": 2.0,
+                    "visual_search_queries": ["a", "b"],
+                    "visual_style_hint": "x",
+                    "requires_character": False,
+                },
+                {
+                    "segment_text": "Download now.",
+                    "segment_type": "cta",
+                    "target_duration": 2.0,
+                    "visual_search_queries": ["a", "b"],
+                    "visual_style_hint": "x",
+                    "requires_character": False,
+                },
+            ],
+        }
+        provider = _mock_provider(response)
+        processor = BriefProcessor(provider=provider)
+        brief = CreativeBrief(verbatim=False, brief_text="some brief")
+        processor.process(brief)
+        system_prompt = provider.call.call_args[0][0]
+        # V3 prompt opens with scriptwriter persona
+        assert "scriptwriter" in system_prompt.lower()
