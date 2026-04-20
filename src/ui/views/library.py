@@ -4,10 +4,12 @@ from __future__ import annotations
 import logging
 import shutil
 import tempfile
+from io import BytesIO
 from pathlib import Path
 
 import streamlit as st
 
+from src.config import settings as _settings
 from src.ui.pipeline_runner import PipelineRunner
 
 logger = logging.getLogger(__name__)
@@ -15,6 +17,51 @@ logger = logging.getLogger(__name__)
 
 def _get_runner() -> PipelineRunner:
     return st.session_state["pipeline_runner"]
+
+
+def _resolve_asset_video_path(file_path: str, filename: str) -> Path | None:
+    """Resolve a stored asset file_path to an existing on-disk path, or None.
+
+    Ingest stores ``file_path`` using whatever ``settings.assets_dir`` was set to
+    at ingest time — ``./assets`` (relative) for local runs or ``/app/assets``
+    (absolute) inside the container. A Streamlit container whose CWD differs
+    from the ingest CWD would get FileNotFound on relative entries, so try a
+    few candidates anchored on the currently-configured assets_dir before
+    giving up.
+    """
+    p = Path(file_path)
+    if p.is_absolute() and p.exists():
+        return p.resolve()
+
+    assets_dir = Path(_settings.assets_dir).resolve()
+    candidates = [
+        assets_dir.parent / file_path,      # e.g. /app + "assets/scenes/x.mp4"
+        Path.cwd() / file_path,             # relative to current working dir
+        assets_dir / "scenes" / filename,   # last-resort filename lookup
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate.resolve()
+    return None
+
+
+@st.cache_data(show_spinner=False)
+def _thumbnail_png_bytes(path_str: str, mtime: float) -> bytes | None:
+    """Extract first-frame PNG bytes for a video, cached by (path, mtime).
+
+    Returns None on any extraction failure so the grid can render a placeholder.
+    """
+    from src.assets.embeddings import extract_frames
+    try:
+        frames = extract_frames(Path(path_str), num_frames=1)
+        if not frames:
+            return None
+        buf = BytesIO()
+        frames[0].save(buf, format="PNG")
+        return buf.getvalue()
+    except Exception as exc:
+        logger.warning("Thumbnail extraction failed for %s: %s", path_str, exc)
+        return None
 
 
 def _list_characters_with_counts(runner: PipelineRunner):
@@ -77,9 +124,11 @@ def _render_scene_clips_tab() -> None:
         )
         with st.expander(header):
             if search_query:
-                video_path = Path(asset.file_path)
-                if video_path.exists():
-                    st.video(str(video_path))
+                resolved = _resolve_asset_video_path(asset.file_path, asset.filename)
+                if resolved:
+                    st.video(str(resolved))
+                else:
+                    st.warning(f"File missing on disk: {asset.file_path}")
             col_a, col_b = st.columns(2)
             with col_a:
                 st.write(f"**Scene type:** {asset.scene_type or 'N/A'}")
@@ -415,7 +464,7 @@ def _render_character_detail(runner: PipelineRunner, char_id_str: str, chars_wit
         st.success("Saved.")
         st.rerun()
 
-    # Linked clips
+    # Linked clips — thumbnail grid with click-to-play + per-clip Unassign.
     st.markdown("**Linked clips**")
     asset_pairs = runner.database.get_assets_for_character(char_id)
     if not asset_pairs:
@@ -423,46 +472,84 @@ def _render_character_detail(runner: PipelineRunner, char_id_str: str, chars_wit
     else:
         st.caption(
             f"{len(asset_pairs)} clip(s), highest-confidence first. "
-            "Expand to preview; use Unassign to remove a misclustered clip."
+            "Click ▶ Play to preview full video; Unassign removes a misclustered clip."
         )
-        for asset, conf in asset_pairs[:50]:
-            tags_display = ", ".join(asset.tags) if asset.tags else "none"
-            header = (
-                f"{asset.filename} — conf {conf:.2f} — "
-                f"{asset.duration_seconds or 0:.1f}s — [{tags_display}]"
+
+        # Inline preview for the currently-selected clip.
+        play_key = f"_play_asset_{char_id}"
+        playing_id = st.session_state.get(play_key)
+        if playing_id:
+            playing = next(
+                (a for (a, _) in asset_pairs if str(a.id) == playing_id), None,
             )
-            with st.expander(header, expanded=False):
-                video_path = Path(asset.file_path)
-                if video_path.exists():
-                    st.video(str(video_path))
-                else:
-                    st.warning(f"File not found on disk: {asset.file_path}")
-
-                col_a, col_b = st.columns(2)
-                with col_a:
-                    st.write(f"**Confidence:** {conf:.3f}")
-                    st.write(f"**Scene type:** {asset.scene_type or 'N/A'}")
-                    st.write(f"**Duration:** {asset.duration_seconds or 0:.2f}s")
-                    st.write(
-                        f"**Resolution:** {asset.resolution_w}x{asset.resolution_h}"
-                    )
-                with col_b:
-                    st.write(f"**Source video:** {asset.source_video_id or 'N/A'}")
-                    if asset.start_sec is not None:
-                        st.write(
-                            f"**Timestamps:** {asset.start_sec:.2f}s – "
-                            f"{asset.end_sec:.2f}s"
+            if playing is not None:
+                resolved = _resolve_asset_video_path(playing.file_path, playing.filename)
+                if resolved:
+                    st.video(str(resolved))
+                    c_info, c_close = st.columns([5, 1])
+                    with c_info:
+                        st.caption(
+                            f"{playing.filename} — "
+                            f"{playing.duration_seconds or 0:.2f}s — "
+                            f"{(playing.start_sec or 0):.1f}s–{(playing.end_sec or 0):.1f}s"
                         )
-                    st.write(f"**Tags:** {tags_display}")
-                    st.write(f"**Asset id:** `{asset.id}`")
+                    with c_close:
+                        if st.button("Close", key=f"close_preview_{char_id}"):
+                            st.session_state.pop(play_key, None)
+                            st.rerun()
+                else:
+                    st.warning(f"File missing on disk: {playing.file_path}")
 
-                if st.button(
-                    "Unassign from this character",
-                    key=f"char_detail_unassign_{char_id}_{asset.id}",
-                ):
-                    runner.database.unlink_asset_from_character(asset.id, char_id)
-                    st.success(f"Unassigned {asset.filename} from {char.name}.")
-                    st.rerun()
+        # Thumbnail grid — 3 columns.
+        shown = asset_pairs[:50]
+        cols_per_row = 3
+        for row_start in range(0, len(shown), cols_per_row):
+            cols = st.columns(cols_per_row)
+            for col, (asset, conf) in zip(
+                cols, shown[row_start : row_start + cols_per_row]
+            ):
+                with col:
+                    resolved = _resolve_asset_video_path(asset.file_path, asset.filename)
+                    if resolved:
+                        thumb = _thumbnail_png_bytes(
+                            str(resolved), resolved.stat().st_mtime
+                        )
+                        if thumb:
+                            st.image(thumb, use_container_width=True)
+                        else:
+                            st.caption("(no thumbnail)")
+                    else:
+                        st.caption("⚠ file missing on disk")
+
+                    display_name = (
+                        asset.filename[:28] + "…"
+                        if len(asset.filename) > 28 else asset.filename
+                    )
+                    st.caption(
+                        f"**{display_name}**  \n"
+                        f"conf {conf:.2f} • {asset.duration_seconds or 0:.1f}s"
+                    )
+                    bc1, bc2 = st.columns(2)
+                    with bc1:
+                        if st.button(
+                            "▶ Play",
+                            key=f"play_{char_id}_{asset.id}",
+                            disabled=(resolved is None),
+                            use_container_width=True,
+                        ):
+                            st.session_state[play_key] = str(asset.id)
+                            st.rerun()
+                    with bc2:
+                        if st.button(
+                            "Unassign",
+                            key=f"char_detail_unassign_{char_id}_{asset.id}",
+                            use_container_width=True,
+                        ):
+                            runner.database.unlink_asset_from_character(asset.id, char_id)
+                            if st.session_state.get(play_key) == str(asset.id):
+                                st.session_state.pop(play_key, None)
+                            st.success(f"Unassigned {asset.filename}.")
+                            st.rerun()
 
         if len(asset_pairs) > 50:
             st.caption(f"… and {len(asset_pairs) - 50} more (not shown).")
