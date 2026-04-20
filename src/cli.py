@@ -1093,7 +1093,10 @@ def cmd_ingest_reingest(args: argparse.Namespace) -> None:
     try:
         database.migrate()
         embedding_service = EmbeddingService()
-        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+        ingestor = AssetIngestor(
+            database, embedding_service, settings.assets_dir,
+            captioner=_make_captioner(),
+        )
 
         try:
             result = ingestor.reingest_source(
@@ -1386,6 +1389,7 @@ def cmd_drive_reingest(args: argparse.Namespace) -> None:
         ingestor = AssetIngestor(
             db=connector.db, embedding_service=embedding_service,
             assets_dir=settings.assets_dir, drive_connector=connector,
+            captioner=_make_captioner(),
         )
         result = ingestor.reingest_from_drive(source_id, scene_threshold=args.threshold)
         print(f"Re-ingested from Drive: source {result.source_video_id}")
