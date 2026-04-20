@@ -238,17 +238,41 @@ class AssetSelector:
             effective_limit = max(limit, cuts_needed * self.candidates_per_query)
 
         def _query(use_character_id: UUID | None) -> dict[UUID, AssetRecord]:
+            from src.config import settings
+            from src.pipeline.hybrid_retrieval import reciprocal_rank_fusion
+
             acc: dict[UUID, AssetRecord] = {}
             for q_emb in query_embeddings:
-                kwargs: dict = {
+                visual_kwargs: dict = {
                     "embedding": q_emb,
                     "limit": effective_limit,
                     "filters": filters,
                 }
                 if use_character_id is not None:
-                    kwargs["character_id"] = use_character_id
-                results = database.search_by_content(**kwargs)
-                for asset in results:
+                    visual_kwargs["character_id"] = use_character_id
+                visual = database.search_by_content(**visual_kwargs)
+
+                # Hybrid branch: only when enabled, and only when caption search is
+                # available. Character filter NOT applied to caption search for this
+                # iteration (spec §8.1 deliberate scope limit).
+                caption: list = []
+                if settings.enable_caption_retrieval and use_character_id is None:
+                    try:
+                        caption = database.search_by_caption_text(
+                            embedding=q_emb, limit=effective_limit, filters=filters,
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            "caption retrieval failed, falling back to visual-only: %s",
+                            e,
+                        )
+                        caption = []
+
+                fused = reciprocal_rank_fusion(
+                    visual, caption, k=settings.caption_retrieval_k,
+                )[:effective_limit]
+
+                for asset in fused:
                     if asset.id is not None and asset.id not in acc:
                         acc[asset.id] = asset
             return acc

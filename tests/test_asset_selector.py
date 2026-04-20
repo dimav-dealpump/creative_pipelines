@@ -1375,3 +1375,149 @@ class TestCutDurationInvariants:
 def test_top_k_per_query_widens_candidate_pool():
     selector = AssetSelector(top_k_per_query=24)
     assert selector.top_k_per_query == 24
+
+
+# ---- Stub DBs for RRF integration tests ----
+import pytest
+
+
+@pytest.fixture
+def stub_db_with_visual_only():
+    """DB where all assets have caption_embedding=None → caption search returns []."""
+    from src.assets.database import AssetRecord
+    import numpy as np, uuid
+
+    class _Stub:
+        def __init__(self):
+            self._assets = [
+                AssetRecord(
+                    file_path=f"/p{i}", filename=f"f{i}", id=uuid.uuid4(),
+                    duration_seconds=2.0,
+                    content_embedding=np.ones(1152, dtype=np.float32) * (1.0 - i * 0.1),
+                    style_embedding=np.zeros(149, dtype=np.float32),
+                )
+                for i in range(5)
+            ]
+        def search_by_content(self, embedding, limit, filters=None, character_id=None,
+                              min_character_confidence=0.4):
+            return self._assets[:limit]
+        def search_by_caption_text(self, embedding, limit, filters=None):
+            return []
+        def get_keyframes_for_assets(self, asset_ids):
+            return {}
+
+    return _Stub()
+
+
+@pytest.fixture
+def stub_db_hybrid():
+    """DB where caption search promotes a specific asset."""
+    from src.assets.database import AssetRecord
+    import numpy as np, uuid
+
+    class _Stub:
+        def __init__(self):
+            self._visual = [
+                AssetRecord(file_path=f"/v{i}", filename=f"v{i}", id=uuid.uuid4(),
+                            duration_seconds=2.0,
+                            content_embedding=np.ones(1152, dtype=np.float32),
+                            style_embedding=np.zeros(149, dtype=np.float32))
+                for i in range(3)
+            ]
+            self.boosted_id = self._visual[1].id
+            # v1 at rank-1 in caption, v0 demoted to rank-3 → v1 wins RRF tiebreak
+            self._caption = [self._visual[1], self._visual[2], self._visual[0]]
+        def search_by_content(self, embedding, limit, filters=None, character_id=None,
+                              min_character_confidence=0.4):
+            return self._visual[:limit]
+        def search_by_caption_text(self, embedding, limit, filters=None):
+            return self._caption[:limit]
+        def get_keyframes_for_assets(self, asset_ids):
+            return {}
+
+    return _Stub()
+
+
+@pytest.fixture
+def stub_db_caption_raises():
+    """DB whose caption search raises — visual-only fallback must engage."""
+    from src.assets.database import AssetRecord
+    import numpy as np, uuid
+
+    class _Stub:
+        def __init__(self):
+            self._visual = [
+                AssetRecord(file_path=f"/v{i}", filename=f"v{i}", id=uuid.uuid4(),
+                            duration_seconds=2.0,
+                            content_embedding=np.ones(1152, dtype=np.float32),
+                            style_embedding=np.zeros(149, dtype=np.float32))
+                for i in range(3)
+            ]
+        def search_by_content(self, embedding, limit, filters=None, character_id=None,
+                              min_character_confidence=0.4):
+            return self._visual[:limit]
+        def search_by_caption_text(self, embedding, limit, filters=None):
+            raise RuntimeError("caption search broken")
+        def get_keyframes_for_assets(self, asset_ids):
+            return {}
+
+    return _Stub()
+
+
+def test_fetch_candidates_unchanged_when_all_captions_null(stub_db_with_visual_only):
+    import numpy as np
+    from src.pipeline.asset_selector import AssetSelector
+
+    selector = AssetSelector()
+    q = np.ones(1152, dtype=np.float32)
+    candidates_hybrid, _ = selector._fetch_candidates(
+        query_embeddings=[q], database=stub_db_with_visual_only, limit=5,
+    )
+
+    visual_only_results = stub_db_with_visual_only.search_by_content(q, limit=5)
+    assert list(candidates_hybrid.keys()) == [a.id for a in visual_only_results]
+
+
+def test_fetch_candidates_uses_rrf_when_captions_present(stub_db_hybrid):
+    import numpy as np
+    from src.pipeline.asset_selector import AssetSelector
+
+    selector = AssetSelector()
+    q = np.ones(1152, dtype=np.float32)
+    candidates, _ = selector._fetch_candidates(
+        query_embeddings=[q], database=stub_db_hybrid, limit=5,
+    )
+
+    first_id = next(iter(candidates))
+    assert first_id == stub_db_hybrid.boosted_id
+
+
+def test_fetch_candidates_falls_back_to_visual_when_caption_search_raises(
+    stub_db_caption_raises, caplog,
+):
+    import numpy as np
+    from src.pipeline.asset_selector import AssetSelector
+
+    selector = AssetSelector()
+    q = np.ones(1152, dtype=np.float32)
+    candidates, _ = selector._fetch_candidates(
+        query_embeddings=[q], database=stub_db_caption_raises, limit=5,
+    )
+    assert len(candidates) > 0
+    assert any("caption retrieval failed" in rec.message.lower() for rec in caplog.records)
+
+
+def test_fetch_candidates_respects_kill_switch(stub_db_hybrid, monkeypatch):
+    import numpy as np
+    from src.config import settings
+    from src.pipeline.asset_selector import AssetSelector
+
+    monkeypatch.setattr(settings, "enable_caption_retrieval", False)
+
+    selector = AssetSelector()
+    q = np.ones(1152, dtype=np.float32)
+    candidates, _ = selector._fetch_candidates(
+        query_embeddings=[q], database=stub_db_hybrid, limit=5,
+    )
+    visual_only = stub_db_hybrid.search_by_content(q, limit=5)
+    assert next(iter(candidates)) == visual_only[0].id
