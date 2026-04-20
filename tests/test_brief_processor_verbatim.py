@@ -84,3 +84,100 @@ class TestCreativeBriefVerbatimValidation:
         brief = CreativeBrief(verbatim=True, cta_text="cta text")
         assert brief.verbatim is True
         assert brief.cta_text == "cta text"
+
+
+class TestVerifyVerbatim:
+    def setup_method(self):
+        provider = MagicMock()
+        provider.call.return_value = ({}, 0.0)
+        self.processor = BriefProcessor(provider=provider)
+
+    def test_accepts_identical_text(self):
+        self.processor._verify_verbatim("Hello world", "Hello world", "hook")
+
+    def test_accepts_tag_insertion(self):
+        self.processor._verify_verbatim(
+            "Hello world",
+            "[excited] Hello world [laughs]",
+            "hook",
+        )
+
+    def test_accepts_mid_sentence_tag(self):
+        self.processor._verify_verbatim(
+            "Hello beautiful world",
+            "Hello [warmly] beautiful world",
+            "body",
+        )
+
+    def test_accepts_whitespace_normalization(self):
+        # LLM collapsed double space into single
+        self.processor._verify_verbatim(
+            "Hello  world",
+            "Hello world",
+            "hook",
+        )
+
+    def test_accepts_case_normalization(self):
+        # Comparison is case-insensitive; tags never change casing of words.
+        self.processor._verify_verbatim(
+            "Hello World",
+            "hello world",
+            "hook",
+        )
+
+    def test_rejects_word_swap(self):
+        with pytest.raises(VerbatimDriftError) as exc:
+            self.processor._verify_verbatim(
+                "Shop now",
+                "Buy now",
+                "cta",
+            )
+        assert exc.value.segment_type == "cta"
+
+    def test_rejects_added_word(self):
+        with pytest.raises(VerbatimDriftError):
+            self.processor._verify_verbatim(
+                "I love this",
+                "I really love this",
+                "body",
+            )
+
+    def test_rejects_removed_word(self):
+        with pytest.raises(VerbatimDriftError):
+            self.processor._verify_verbatim(
+                "I love the color",
+                "I love color",
+                "body",
+            )
+
+    def test_rejects_punctuation_change(self):
+        with pytest.raises(VerbatimDriftError):
+            self.processor._verify_verbatim(
+                "Really?",
+                "Really.",
+                "hook",
+            )
+
+    def test_ignores_only_bracketed_tags(self):
+        # Parentheticals must NOT be stripped — if the user wrote
+        # "(limited time)", the LLM leaving it in is fine; stripping it
+        # would count as a removed word.
+        self.processor._verify_verbatim(
+            "Shop (limited time) now",
+            "Shop [excited] (limited time) now",
+            "cta",
+        )
+
+    def test_rejects_parenthetical_stripped(self):
+        with pytest.raises(VerbatimDriftError):
+            self.processor._verify_verbatim(
+                "Shop (limited time) now",
+                "Shop [excited] now",
+                "cta",
+            )
+
+
+class TestVerbatimWpmConstant:
+    def test_verbatim_wpm_is_2_5(self):
+        from src.pipeline.brief_processor import VERBATIM_WPM
+        assert VERBATIM_WPM == 2.5

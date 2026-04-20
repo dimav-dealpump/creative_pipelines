@@ -15,6 +15,12 @@ VALID_SEGMENT_TYPES = ("hook", "body", "cta")
 VALID_PLATFORMS = ("meta", "tiktok", "youtube_shorts")
 VALID_ANCHOR_MODES = ("first_clip", "reference_clip", "average")
 
+# Verbatim mode: words-per-second placeholder for target_duration.
+# Matches the ~2.5-2.6 wps measured in cut-rhythm validation against
+# the Amazon UGC reference. stage2 overwrites this with measured VO
+# duration, so this is informational until TTS runs.
+VERBATIM_WPM = 2.5
+
 logger = logging.getLogger(__name__)
 
 
@@ -299,6 +305,33 @@ class BriefProcessor:
             elif msg["role"] == "user":
                 user_prompt = msg["content"]
         return self.provider.call(system_prompt, user_prompt)
+
+    @staticmethod
+    def _verify_verbatim(user_text: str, annotated_text: str, segment_type: str) -> None:
+        """Assert LLM didn't alter spoken words.
+
+        Normalization (applied to both sides):
+          1. Strip bracketed audio tags: [..] -> ""
+          2. Collapse runs of whitespace to single space
+          3. Strip leading/trailing whitespace
+          4. Lowercase
+
+        Punctuation and parentheticals are preserved in comparison.
+        Raises VerbatimDriftError on any drift.
+        """
+        import re
+
+        def _normalize(text: str) -> str:
+            stripped = re.sub(r"\[[^\]]*\]", "", text)
+            collapsed = re.sub(r"\s+", " ", stripped)
+            return collapsed.strip().lower()
+
+        if _normalize(user_text) != _normalize(annotated_text):
+            raise VerbatimDriftError(
+                user_text=user_text,
+                annotated_text=annotated_text,
+                segment_type=segment_type,
+            )
 
     def process(self, brief: CreativeBrief) -> ProcessedBrief:
         """Transform a creative brief into a processed brief with timed segments."""
