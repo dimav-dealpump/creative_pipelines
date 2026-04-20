@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     vision_judge_on_error: Literal["fail", "fallback"] = "fallback"
     judge_review_threshold: float = 0.65
     rewrite_soft_threshold: float | None = None  # None = disabled; soft-failure rewrite gate
-    # Dense-caption hybrid retrieval (see docs/adr/012-caption-hybrid-retrieval.md)
+    # Dense-caption hybrid retrieval (see docs/adr/013-caption-hybrid-retrieval.md)
     enable_caption_retrieval: bool = True  # kill-switch; False → visual-only fallback
     caption_retrieval_k: int = 60  # RRF constant (Cormack et al. 2009 default)
     asset_captioner_model: str = "gemini-2.5-flash"  # model name for AssetCaptioner

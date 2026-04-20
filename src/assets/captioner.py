@@ -5,7 +5,7 @@ historical library). Produces a 1–2 sentence natural-language caption
 describing subject + action + mood. The caption is then embedded with the
 SigLIP 2 text tower and stored alongside the existing content_embedding.
 
-See docs/adr/012-caption-hybrid-retrieval.md.
+See docs/adr/013-caption-hybrid-retrieval.md.
 """
 from __future__ import annotations
 

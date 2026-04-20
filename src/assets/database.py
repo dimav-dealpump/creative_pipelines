@@ -401,7 +401,7 @@ class AssetDatabase:
                 logger.info(
                     "Skipping keyframe IVFFlat index (%d rows, need >= 1000).", kf_count
                 )
-            # Additive migration: caption columns (docs/adr/012-caption-hybrid-retrieval.md)
+            # Additive migration: caption columns (docs/adr/013-caption-hybrid-retrieval.md)
             # Both nullable; index created only after backfill has populated enough rows.
             cur.execute(
                 "ALTER TABLE assets ADD COLUMN IF NOT EXISTS caption_text TEXT;"
