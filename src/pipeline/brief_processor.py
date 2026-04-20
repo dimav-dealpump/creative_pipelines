@@ -346,6 +346,113 @@ class BriefProcessor:
                 segment_type=segment_type,
             )
 
+    def _process_verbatim(self, brief: CreativeBrief) -> ProcessedBrief:
+        """Annotate user-supplied hook/body/cta with V3 tags + queries.
+
+        LLM must NOT change any spoken word. Guardrail enforces this per
+        segment via _verify_verbatim. target_duration is a word-count/WPM
+        estimate; stage2 overwrites it with measured VO duration.
+        """
+        if self._system_prompt_verbatim is None:
+            raise FileNotFoundError(
+                f"Verbatim prompt not found: {_PROMPT_VERBATIM_PATH}. "
+                "Ensure prompts/brief_processor_verbatim.md exists."
+            )
+
+        style_key = brief.voice_style if brief.voice_style in VOICE_STYLE_GUIDANCE else "auto"
+        guidance = VOICE_STYLE_GUIDANCE[style_key]
+        system_prompt = self._system_prompt_verbatim.replace("{voice_style_guidance}", guidance)
+
+        user_msg = (
+            f"Hook: {brief.hook_text}\n"
+            f"Body: {brief.body_text}\n"
+            f"CTA: {brief.cta_text}\n"
+            f"Creative direction: {brief.creative_direction}\n"
+            f"Platform: {brief.platform}\n\n"
+            "Use each non-empty segment exactly as written above. Add V3 audio "
+            "tags inside each segment and derive visual_search_queries. Do not "
+            "change any spoken word."
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_msg},
+        ]
+        raw, cost = self._call_llm(messages)
+
+        expected_texts: dict[str, str] = {}
+        if brief.hook_text:
+            expected_texts["hook"] = brief.hook_text
+        if brief.body_text:
+            expected_texts["body"] = brief.body_text
+        if brief.cta_text:
+            expected_texts["cta"] = brief.cta_text
+
+        if "segments" not in raw:
+            raise ValueError(
+                f"Verbatim response missing 'segments' field. Got: {list(raw.keys())}"
+            )
+
+        # Build a lookup: segment_type -> returned segment
+        returned_by_type: dict[str, dict] = {}
+        for seg in raw["segments"]:
+            seg_type = seg.get("segment_type", "")
+            if seg_type in VALID_SEGMENT_TYPES:
+                returned_by_type[seg_type] = seg
+
+        # Iterate in canonical order hook -> body -> cta, skipping empty input fields
+        segments: list[ScriptSegment] = []
+        for seg_type in VALID_SEGMENT_TYPES:
+            if seg_type not in expected_texts:
+                continue
+            if seg_type not in returned_by_type:
+                raise ValueError(
+                    f"Verbatim response missing segment_type='{seg_type}'. "
+                    f"Expected segments: {sorted(expected_texts.keys())}"
+                )
+            seg = returned_by_type[seg_type]
+            annotated_text = seg.get("segment_text", "")
+            self._verify_verbatim(
+                user_text=expected_texts[seg_type],
+                annotated_text=annotated_text,
+                segment_type=seg_type,
+            )
+
+            queries = seg.get("visual_search_queries", [])
+            if not queries:
+                raise ValueError(
+                    f"Verbatim segment '{seg_type}' has empty visual_search_queries"
+                )
+
+            # Word count is based on the USER's text, not the annotated text —
+            # tags are not spoken, and stripping brackets from annotated is
+            # equivalent by construction (we just verified).
+            word_count = len(expected_texts[seg_type].split())
+            target_duration = max(word_count / VERBATIM_WPM, 0.1)
+
+            segments.append(ScriptSegment(
+                segment_text=annotated_text,
+                segment_type=seg_type,  # type: ignore[arg-type]
+                target_duration=target_duration,
+                visual_search_queries=queries,
+                visual_style_hint=seg.get("visual_style_hint", ""),
+                requires_character=bool(seg.get("requires_character", False)),
+            ))
+
+        full_script = " ".join(s.segment_text for s in segments)
+
+        return ProcessedBrief(
+            full_script=full_script,
+            segments=segments,
+            platform_specs=PlatformSpecs.for_platform(brief.platform),
+            style_config=StyleConfig(
+                consistency=brief.style_consistency,
+                anchor_mode=brief.style_anchor_mode,
+                reference_path=brief.style_reference_path,
+                tags=brief.tags,
+            ),
+            processing_cost=cost,
+        )
+
     def process(self, brief: CreativeBrief) -> ProcessedBrief:
         """Transform a creative brief into a processed brief with timed segments."""
         # Select prompt based on TTS model
