@@ -168,7 +168,8 @@ graph TD
   4. **`get_keyframes_for_assets(asset_ids)`** — Helper: batch-fetches keyframe embeddings for a set of assets from `asset_keyframes` table. Used for re-ranking precision.
   5. **Character-filtered search** — `search_by_content`, `search_by_content_with_scores`, and `search_two_stage` accept `character_id: UUID | None` and `min_character_confidence: float = 0.4`. When set, the query JOINs `asset_characters` and restricts to clips linked to that character with confidence ≥ threshold (see [ADR-012](adr/012-character-consistency.md)).
 - **Character CRUD:** `insert_character`, `get_character`, `list_characters`, `update_character`, `delete_character`, `link_asset_to_character` (UPSERT — preserves higher confidence on conflict), `unlink_asset_from_character`, `get_characters_for_asset`, `get_assets_for_character`, `insert_face_sample` (auto-recalcs centroid), `delete_face_sample` (auto-recalcs centroid), `get_face_samples`, `recalculate_character_centroid`, `merge_characters(source_id, target_id)` (atomic: reassigns links + samples, keeps higher confidence on overlap, recalcs centroid, deletes source; returns target's new clip count).
-- **Find unprocessed assets:** `find_assets_without_keyframes()` (for `backfill-keyframes`) and `find_assets_without_character_links()` (for `backfill-faces`).
+- **Find unprocessed assets:** `find_assets_without_keyframes()` (for `backfill-keyframes`), `find_assets_without_character_links()` (for `backfill-faces`), and `find_assets_without_captions()` (for `backfill-captions`).
+- **Caption columns** (ADR-013): `caption_text TEXT` and `caption_embedding vector(1152)` added for dense-caption hybrid retrieval. Both nullable. IVFFlat index `idx_caption_emb` created when ≥200 captioned rows.
 - **Indexes:** IVFFlat with `vector_cosine_ops` — `idx_content_emb` (lists=20) and `idx_style_emb` (lists=10). IVFFlat indexes are **deferred** until the table has ≥200 rows (IVFFlat cannot be created on empty tables). `migrate()` checks row count and skips index creation on fresh installs; queries fall back to sequential scan until indexes exist. Functional index `idx_file_hash` on `source_videos (metadata->>'file_hash')` for dedup lookups.
 - **Implementation notes:** Numpy arrays are passed directly to psycopg2 (no `.tolist()`) — `register_vector` provides native numpy→pgvector adapters. Row mappers return pgvector's numpy arrays as-is (no redundant copy). Query vectors in `search_two_stage` are L2-normalized before dot-product re-ranking.
 - **Dependencies:** psycopg2-binary, pgvector, PostgreSQL with pgvector extension.
@@ -195,10 +196,23 @@ graph TD
   - `IngestResult` — Dataclass: `source_video_id`, `asset_ids`, `scene_count`, `skipped`.
 - **Storage model:** Originals in `ASSETS_DIR/originals/{uuid}_{filename}.mp4`, scene clips in `ASSETS_DIR/scenes/{source_video_id}_scene_{index:03d}.mp4`. All scene clips re-encoded to 1080x1920, 30fps, libx264, aac. Videos without audio get a silent track injected during re-encoding.
 - **Auto-tagging:** Uses first 3 of 5 pre-computed keyframe embeddings (no separate frame extraction), computes cosine similarity against 15 predefined scene descriptions (product_closeup, lifestyle_outdoor, etc.), returns top-3 with avg similarity > 0.15. Description embeddings are cached after first computation.
+- **Caption generation** (opt-in via `AssetCaptioner`, see ADR-013): 3 keyframes → Gemini 2.5 Flash → 1–2 sentence caption → SigLIP text embed → stored alongside content/style embeddings. Failure is logged; row inserts with NULL captions (ingest never aborts).
 - **Dependencies:** PySceneDetect (ContentDetector), ffmpeg (subprocess), tqdm.
 - **Known limitations / future work:**
   - **Scene boundary precision:** `_split_and_reencode` uses `-ss` before `-i` (input seeking, keyframe-based) for speed. For scenes where a cut falls mid-GOP, a few frames from the adjacent scene may leak. For frame-exact splits, use `-ss` after `-i` (slower, decode-based). Current approach is the standard fast path and the re-encode trims precisely with `-t`.
   - **Shared ffprobe utility:** `_ffprobe_metadata` in ingest.py and `_probe_duration` in embeddings.py both call ffprobe with overlapping logic. Could be unified into a shared utility, but they serve different needs (ingest needs full metadata, embeddings only needs duration).
+
+### assets/captioner (dense-caption retrieval)
+
+- **Path:** `src/assets/captioner.py`
+- **Status:** Implemented (opt-in via `settings.enable_caption_retrieval`, default True)
+- **Purpose:** Generate a 1–2 sentence natural-language caption from 3 asset keyframes via Gemini 2.5 Flash. Caption is SigLIP-text-embedded and stored alongside the existing content/style embeddings so AssetSelector can run hybrid visual+caption retrieval (see ADR-013).
+- **Key classes:**
+  - `AssetCaptioner` — `caption_asset(keyframes: list[PIL.Image], metadata: dict) -> str`. Uses `gemini-2.5-flash` at `temperature=0.0`. Wraps `gemini_retry.call_with_retry`. Thread-safe `total_cost_usd` accumulation.
+- **Cost:** ~$0.0002 per asset at Gemini 2.5 Flash pricing.
+- **Config:** `settings.asset_captioner_model` (default `"gemini-2.5-flash"`). `settings.enable_caption_retrieval` (bool, default True). `settings.caption_retrieval_k` (int, RRF constant default 60).
+- **Backfill:** `python -m src.cli assets backfill-captions [--limit N] [--batch-size B] [--dry-run]` populates captions for historical assets. NULL-only; never overwrites existing values.
+- **Dependencies:** `google-genai`, PIL, existing `gemini_retry` helper.
 
 ### assets/drive
 
@@ -330,6 +344,7 @@ graph TD
 - **Scoring formula:** Content and style share a budget (default 0.8), split by `style_config.consistency`. Duration fit (0.1) and variety penalty (0.1, -0.7 penalty for reused assets). Composite = weighted sum, always sums to 1.0. Content score uses max-keyframe similarity when available (via `_score_candidate()` calling `get_keyframes_for_assets()`), falls back to aggregate for assets without keyframes.
 - **Tag filtering:** Optional pre-filter via `style_config.tags`. When tags are provided, `_fetch_candidates()` searches with tag filter first. If fewer than `MIN_TAG_CANDIDATES` (10) unique candidates are found, falls back to unfiltered search. Tags are OR-matched (asset matches if it has **any** of the provided tags). No tags = no filter (backward compatible).
 - **Character filtering:** When `brief.character_consistency=True` and `brief.character_id` is set, the runner threads `character_id` into `AssetSelector.select()`. Per-segment / per-shot dispatch applies the filter only on segments where `seg.requires_character=True` (set by the LLM); generic segments query unfiltered. Threshold-gated fallback (above) ensures the pipeline produces good visuals even when the chosen character has no on-topic clips. See [ADR-012](adr/012-character-consistency.md).
+- **Hybrid caption retrieval** (ADR-013): when `enable_caption_retrieval=True` and asset captions are populated, `_fetch_candidates` runs a second search via `database.search_by_caption_text` in addition to the visual SigLIP search, then fuses the two ranked lists via `reciprocal_rank_fusion(k=60)`. Visual-only fallback on exception or kill-switch. Zero behavior change when captions are NULL across the library (caption search returns empty, RRF reduces to visual ranking). Character-filtered queries skip caption search (deliberate scope limit).
 - **Anchor modes:**
   - `first_clip` — Hook segment selected first (content-only). Top asset's style embedding becomes the anchor for all remaining segments. Falls back to first segment if no hook type. Logs warning if hook asset lacks style embedding.
   - `reference_clip` — Style anchor computed from an external reference video via `EmbeddingService.compute_style_vector()`. Validates path exists.
