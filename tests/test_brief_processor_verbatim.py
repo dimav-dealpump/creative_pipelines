@@ -212,3 +212,12 @@ class TestVerbatimPromptFile:
         assert "segment_text" in text
         assert "visual_search_queries" in text
         assert "segment_type" in text
+
+
+class TestBriefProcessorLoadsVerbatimPrompt:
+    def test_init_loads_verbatim_prompt(self):
+        provider = MagicMock()
+        processor = BriefProcessor(provider=provider)
+        assert processor._system_prompt_verbatim is not None
+        assert "{voice_style_guidance}" in processor._system_prompt_verbatim
+        assert "verbatim" in processor._system_prompt_verbatim.lower()

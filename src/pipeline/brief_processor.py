@@ -39,6 +39,7 @@ class VerbatimDriftError(ValueError):
 
 _PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "brief_processor.md"
 _PROMPT_V3_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "brief_processor_v3.md"
+_PROMPT_VERBATIM_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "brief_processor_verbatim.md"
 
 VOICE_STYLE_GUIDANCE: dict[str, str] = {
     "auto": (
@@ -293,6 +294,18 @@ class BriefProcessor:
             logger.warning("V3 prompt not found at %s; V3 requests will use base prompt", _PROMPT_V3_PATH)
         elif "{voice_style_guidance}" not in self._system_prompt_v3:
             logger.warning("V3 prompt missing {voice_style_guidance} placeholder")
+        self._system_prompt_verbatim = (
+            _PROMPT_VERBATIM_PATH.read_text(encoding="utf-8")
+            if _PROMPT_VERBATIM_PATH.exists()
+            else None
+        )
+        if self._system_prompt_verbatim is None:
+            logger.warning(
+                "Verbatim prompt not found at %s; verbatim requests will fail",
+                _PROMPT_VERBATIM_PATH,
+            )
+        elif "{voice_style_guidance}" not in self._system_prompt_verbatim:
+            logger.warning("Verbatim prompt missing {voice_style_guidance} placeholder")
 
     def _call_llm(self, messages: list[dict]) -> tuple[dict, float]:
         """Call LLM via provider and return parsed JSON response with cost."""
