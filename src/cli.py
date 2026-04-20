@@ -402,6 +402,16 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_reingest_parser.add_argument("--threshold", type=float, default=27.0, help="New scene detection threshold (default: %(default)s).")
     ingest_reingest_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
 
+    # assets backfill-captions
+    backfill_cap = assets_sub.add_parser(
+        "backfill-captions",
+        help="Backfill LLM captions for assets that have none",
+    )
+    backfill_cap.add_argument("--limit", type=int, default=None, help="Cap the number of assets processed")
+    backfill_cap.add_argument("--batch-size", type=int, default=50)
+    backfill_cap.add_argument("--dry-run", action="store_true", help="Report count + est. cost, no LLM calls")
+    backfill_cap.set_defaults(func=_cmd_assets_backfill_captions)
+
     # assets tags add
     tags_parser = assets_sub.add_parser("tags", help="Manage asset tags.")
     tags_sub = tags_parser.add_subparsers(dest="tags_command", metavar="SUBCOMMAND")
@@ -858,6 +868,46 @@ def cmd_assets_stats() -> None:
         print("Top tags: (none)")
 
 
+def _cmd_assets_backfill_captions(args: argparse.Namespace) -> int:
+    """Backfill LLM captions for assets that have none."""
+    from pathlib import Path
+    from google import genai
+
+    from src.assets.captioner import AssetCaptioner
+    from src.assets.database import AssetDatabase
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    if not getattr(settings, "gemini_api_key", ""):
+        print("ERROR: GEMINI_API_KEY is required for caption backfill.")
+        return 2
+
+    db = AssetDatabase(settings.database_url)
+    db.migrate()
+    embedding_service = EmbeddingService()
+    client = genai.Client(api_key=settings.gemini_api_key)
+    captioner = AssetCaptioner(
+        genai_client=client,
+        prompt_path="prompts/asset_captioner.md",
+        model=getattr(settings, "asset_captioner_model", "gemini-2.5-flash"),
+    )
+
+    ingestor = AssetIngestor(
+        db=db,
+        embedding_service=embedding_service,
+        assets_dir=settings.assets_dir,
+        captioner=captioner,
+    )
+    filled = ingestor.backfill_captions(
+        limit=args.limit,
+        batch_size=args.batch_size,
+        dry_run=args.dry_run,
+    )
+    print(f"Filled {filled} assets; total captioner cost = ${captioner.total_cost_usd:.4f}")
+    return 0
+
+
 def cmd_ingest_file(args: argparse.Namespace) -> None:
     """Ingest a single video file."""
     if args.verbose:
@@ -877,7 +927,10 @@ def cmd_ingest_file(args: argparse.Namespace) -> None:
     try:
         database.migrate()
         embedding_service = EmbeddingService()
-        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+        ingestor = AssetIngestor(
+            database, embedding_service, settings.assets_dir,
+            captioner=_make_captioner(),
+        )
 
         try:
             result = ingestor.ingest_file(
@@ -994,7 +1047,10 @@ def cmd_ingest_directory(args: argparse.Namespace) -> None:
     try:
         database.migrate()
         embedding_service = EmbeddingService()
-        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+        ingestor = AssetIngestor(
+            database, embedding_service, settings.assets_dir,
+            captioner=_make_captioner(),
+        )
 
         try:
             results = ingestor.ingest_directory(
@@ -1041,7 +1097,10 @@ def cmd_ingest_precut(args: argparse.Namespace) -> None:
     try:
         database.migrate()
         embedding_service = EmbeddingService()
-        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+        ingestor = AssetIngestor(
+            database, embedding_service, settings.assets_dir,
+            captioner=_make_captioner(),
+        )
 
         try:
             asset_ids = ingestor.ingest_precut_clips(
@@ -1084,7 +1143,10 @@ def cmd_ingest_reingest(args: argparse.Namespace) -> None:
     try:
         database.migrate()
         embedding_service = EmbeddingService()
-        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+        ingestor = AssetIngestor(
+            database, embedding_service, settings.assets_dir,
+            captioner=_make_captioner(),
+        )
 
         try:
             result = ingestor.reingest_source(
@@ -1183,6 +1245,32 @@ def _make_face_detector():
         return None
 
 
+def _make_captioner():
+    """Construct AssetCaptioner when caption retrieval is enabled, else None."""
+    from src.config import settings as _settings
+
+    if not getattr(_settings, "enable_caption_retrieval", False):
+        return None
+    api_key = getattr(_settings, "gemini_api_key", "")
+    if not api_key:
+        return None
+    try:
+        from src.assets.captioner import AssetCaptioner
+        from google import genai
+        client = genai.Client(api_key=api_key)
+        return AssetCaptioner(
+            genai_client=client,
+            prompt_path="prompts/asset_captioner.md",
+            model=getattr(_settings, "asset_captioner_model", "gemini-2.5-flash"),
+        )
+    except Exception:
+        import logging as _logging
+        _logging.getLogger(__name__).exception(
+            "AssetCaptioner init failed — continuing without caption generation"
+        )
+        return None
+
+
 def cmd_drive_auth() -> None:
     """Authenticate with Google Drive via OAuth2."""
     connector, database = _get_drive_connector()
@@ -1266,6 +1354,7 @@ def cmd_drive_ingest(args: argparse.Namespace) -> None:
             db=connector.db, embedding_service=embedding_service,
             assets_dir=settings.assets_dir, drive_connector=connector,
             face_detector=_make_face_detector(),
+            captioner=_make_captioner(),
         )
         result = ingestor.ingest_from_drive(
             args.file, scene_type=args.scene_type, tags=args.tags,
@@ -1306,6 +1395,7 @@ def cmd_drive_ingest_folder(args: argparse.Namespace) -> None:
             db=connector.db, embedding_service=embedding_service,
             assets_dir=settings.assets_dir, drive_connector=connector,
             face_detector=_make_face_detector(),
+            captioner=_make_captioner(),
         )
         results = ingestor.ingest_drive_folder(
             folder_id=args.folder, recursive=args.recursive,
@@ -1349,6 +1439,7 @@ def cmd_drive_reingest(args: argparse.Namespace) -> None:
         ingestor = AssetIngestor(
             db=connector.db, embedding_service=embedding_service,
             assets_dir=settings.assets_dir, drive_connector=connector,
+            captioner=_make_captioner(),
         )
         result = ingestor.reingest_from_drive(source_id, scene_threshold=args.threshold)
         print(f"Re-ingested from Drive: source {result.source_video_id}")
@@ -1397,6 +1488,8 @@ def main() -> None:
                 cmd_ingest_precut(args)
             elif args.ingest_command == "reingest":
                 cmd_ingest_reingest(args)
+        elif args.assets_command == "backfill-captions":
+            _cmd_assets_backfill_captions(args)
         elif args.assets_command == "tags":
             if args.tags_command == "add":
                 cmd_tags_add(args)

@@ -819,3 +819,140 @@ class TestDriveIngestion:
         results = ingestor.ingest_drive_folder(folder_id="f1", recursive=False)
         assert len(results) == 2
         assert len(call_log) == 3
+
+
+# ---------------------------------------------------------------------------
+# Task 7: captioner splice tests
+# ---------------------------------------------------------------------------
+
+def _make_stub_embeddings():
+    """Return a MagicMock embedding service whose embed_asset_full returns a
+    well-formed AssetEmbeddings (prevents AttributeError in the scene loop)."""
+    from src.assets.embeddings import AssetEmbeddings
+
+    mock_embed = MagicMock()
+    content_emb = np.zeros(1152, dtype=np.float32)
+    content_emb[0] = 1.0
+    style_emb = np.zeros(149, dtype=np.float32)
+    style_emb[0] = 1.0
+    kf_emb = np.zeros(1152, dtype=np.float32)
+    kf_emb[0] = 1.0
+    kf_style = np.zeros(149, dtype=np.float32)
+    kf_style[0] = 1.0
+    mock_embed.embed_asset_full.return_value = AssetEmbeddings(
+        content_embedding=content_emb,
+        style_embedding=style_emb,
+        keyframe_embeddings=[kf_emb, kf_emb, kf_emb],
+        keyframe_style_embeddings=[kf_style, kf_style, kf_style],
+        keyframe_timestamps=[0.5, 1.5, 2.5],
+    )
+    # embed_text is called by _caption_and_embed to embed the caption string
+    caption_emb = np.zeros(1152, dtype=np.float32)
+    caption_emb[1] = 1.0
+    mock_embed.embed_text.return_value = caption_emb
+    return mock_embed
+
+
+def _run_ingest_file_with_captioner(tmp_path, captioner):
+    """Helper: run ingest_file with a given captioner and return (ingestor, mock_db, result)."""
+    from src.assets.ingest import AssetIngestor
+    from unittest.mock import patch
+
+    mock_db = MagicMock()
+    source_id = uuid.uuid4()
+    asset_id = uuid.uuid4()
+    mock_db.insert_source_video.return_value = source_id
+    mock_db.insert_asset.return_value = asset_id
+    mock_db.find_source_by_hash.return_value = None
+    mock_db.list_characters.return_value = []
+
+    mock_embed = _make_stub_embeddings()
+
+    # Stub PIL frames returned by extract_frames inside the captioner splice
+    fake_pil_frames = [MagicMock(), MagicMock(), MagicMock()]
+
+    assets_dir = tmp_path / "assets"
+    ingestor = AssetIngestor(
+        db=mock_db,
+        embedding_service=mock_embed,
+        assets_dir=assets_dir,
+        captioner=captioner,
+    )
+
+    video = tmp_path / "t.mp4"
+    video.write_bytes(b"fake")
+
+    with (
+        patch("src.assets.ingest._ffprobe_metadata") as mock_probe,
+        patch("src.assets.ingest._detect_scenes") as mock_scenes,
+        patch("src.assets.ingest._split_and_reencode"),
+        patch("src.assets.embeddings.extract_frames", return_value=fake_pil_frames),
+        patch.object(ingestor, "auto_tag", return_value=[]),
+    ):
+        mock_probe.return_value = {
+            "duration_seconds": 5.0,
+            "resolution_w": 1920,
+            "resolution_h": 1080,
+            "fps": 30.0,
+            "file_size_bytes": 1000000,
+        }
+        mock_scenes.return_value = [(0.0, 5.0)]
+        result = ingestor.ingest_file(video)
+
+    return ingestor, mock_db, mock_embed, result
+
+
+def test_ingest_file_calls_captioner_for_each_scene(tmp_path):
+    """When a captioner is injected, each scene's AssetRecord carries
+    caption_text + caption_embedding."""
+    captioner = MagicMock()
+    captioner.caption_asset.return_value = "a person walks in a park"
+    captioner.total_cost_usd = 0.0
+
+    _, mock_db, mock_embed, result = _run_ingest_file_with_captioner(tmp_path, captioner)
+
+    # Captioner called once per scene
+    assert captioner.caption_asset.call_count == len(result.asset_ids)
+
+    # The AssetRecord passed to insert_asset must carry caption fields
+    calls = mock_db.insert_asset.call_args_list
+    assert len(calls) == len(result.asset_ids)
+    for call in calls:
+        record = call[0][0]
+        assert record.caption_text == "a person walks in a park"
+        assert record.caption_embedding is not None
+        # embed_text must have been called to produce the caption embedding
+    assert mock_embed.embed_text.call_count == len(result.asset_ids)
+
+
+def test_ingest_file_leaves_captions_null_when_no_captioner(tmp_path):
+    """Invariant #2: missing captioner is graceful; assets insert with NULL captions."""
+    _, mock_db, _, result = _run_ingest_file_with_captioner(tmp_path, captioner=None)
+
+    assert len(result.asset_ids) > 0
+    for call in mock_db.insert_asset.call_args_list:
+        record = call[0][0]
+        assert record.caption_text is None
+        assert record.caption_embedding is None
+
+
+def test_ingest_file_continues_when_captioner_raises(tmp_path, caplog):
+    """Invariant #2: a captioner failure does NOT abort ingest; row inserts with
+    NULL captions and the failure is logged."""
+    import logging
+
+    captioner = MagicMock()
+    captioner.caption_asset.side_effect = RuntimeError("gemini down")
+    captioner.total_cost_usd = 0.0
+
+    with caplog.at_level(logging.ERROR, logger="src.assets.ingest"):
+        _, mock_db, _, result = _run_ingest_file_with_captioner(tmp_path, captioner)
+
+    assert len(result.asset_ids) > 0
+    for call in mock_db.insert_asset.call_args_list:
+        record = call[0][0]
+        assert record.caption_text is None
+
+    # The failure must be logged (ERROR level, containing "captioner failed")
+    matching = [r for r in caplog.records if "captioner failed" in r.message.lower()]
+    assert matching, f"Expected 'captioner failed' log; got: {[r.message for r in caplog.records]}"

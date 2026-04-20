@@ -100,6 +100,8 @@ class AssetRecord:
     source: str | None = None
     created_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    caption_text: str | None = None
+    caption_embedding: np.ndarray | None = None
     # Joined data (populated by queries that join source_videos)
     source_video: SourceVideoRecord | None = None
 
@@ -241,7 +243,8 @@ class AssetDatabase:
     _ASSET_COLS = (
         "id, file_path, filename, source_video_id, scene_index, start_sec, end_sec, "
         "duration_seconds, resolution_w, resolution_h, fps, file_size_bytes, "
-        "content_embedding, style_embedding, scene_type, tags, source, created_at, metadata"
+        "content_embedding, style_embedding, scene_type, tags, source, created_at, metadata, "
+        "caption_text, caption_embedding"
     )
 
     _GENERATED_VIDEO_COLS = (
@@ -397,6 +400,29 @@ class AssetDatabase:
             else:
                 logger.info(
                     "Skipping keyframe IVFFlat index (%d rows, need >= 1000).", kf_count
+                )
+            # Additive migration: caption columns (docs/adr/013-caption-hybrid-retrieval.md)
+            # Both nullable; index created only after backfill has populated enough rows.
+            cur.execute(
+                "ALTER TABLE assets ADD COLUMN IF NOT EXISTS caption_text TEXT;"
+            )
+            cur.execute(
+                "ALTER TABLE assets ADD COLUMN IF NOT EXISTS caption_embedding vector(1152);"
+            )
+            cur.execute(
+                "SELECT COUNT(*) FROM assets WHERE caption_embedding IS NOT NULL;"
+            )
+            caption_rows = cur.fetchone()[0]
+            if caption_rows >= 200:
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_caption_emb
+                    ON assets USING ivfflat (caption_embedding vector_cosine_ops)
+                    WITH (lists = 20);
+                """)
+            else:
+                logger.info(
+                    "Skipping caption IVFFlat index (%d rows with captions, need >= 200). "
+                    "Queries use sequential scan until then.", caption_rows,
                 )
             # Additive migration: add Drive columns if they don't exist
             _drive_columns = [
@@ -589,6 +615,8 @@ class AssetDatabase:
             source=row[16],
             created_at=row[17],
             metadata=row[18] or {},
+            caption_text=row[19],
+            caption_embedding=row[20],
         )
 
     # -----------------------------------------------------------------------
@@ -726,8 +754,9 @@ class AssetDatabase:
                 INSERT INTO assets
                     (file_path, filename, source_video_id, scene_index, start_sec, end_sec,
                      duration_seconds, resolution_w, resolution_h, fps, file_size_bytes,
-                     content_embedding, style_embedding, scene_type, tags, source, metadata)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                     content_embedding, style_embedding, scene_type, tags, source, metadata,
+                     caption_text, caption_embedding)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id;
                 """,
                 (
@@ -748,6 +777,8 @@ class AssetDatabase:
                     asset.tags,
                     asset.source,
                     json.dumps(asset.metadata),
+                    asset.caption_text,
+                    asset.caption_embedding,
                 ),
             )
             row = cur.fetchone()
@@ -820,6 +851,27 @@ class AssetDatabase:
                 (tags, [str(aid) for aid in asset_ids]),
             )
             return cur.rowcount
+
+    def update_asset_captions(
+        self,
+        asset_id: uuid.UUID,
+        caption_text: str,
+        caption_embedding: np.ndarray,
+    ) -> bool:
+        """Persist caption_text + caption_embedding for one asset.
+
+        Guarded by `WHERE caption_text IS NULL` so this method will never
+        overwrite a pre-existing caption. Returns True if a row was updated,
+        False if the asset already had a caption (nothing to do).
+        """
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE assets SET caption_text = %s, caption_embedding = %s "
+                "WHERE id = %s AND caption_text IS NULL;",
+                (caption_text, caption_embedding, str(asset_id)),
+            )
+            return cur.rowcount > 0
 
     def add_tags_by_source(self, source_video_id: uuid.UUID, tags: list[str]) -> int:
         """Add tags to all assets from a given source video. Returns count updated."""
@@ -1097,11 +1149,136 @@ class AssetDatabase:
             cur.execute(sql, all_params)
             results = []
             for row in cur.fetchall():
-                # row has _ASSET_COLS (19 columns) + score (1 column) = 20 total
-                asset = self._row_to_asset(row[:19])
-                score = float(row[19])
+                # row has _ASSET_COLS (21 columns) + score (1 column) = 22 total
+                asset = self._row_to_asset(row[:21])
+                score = float(row[21])
                 results.append((asset, score))
             return results
+
+    def search_by_caption_text(
+        self,
+        embedding: np.ndarray,
+        limit: int = 10,
+        filters: dict[str, Any] | None = None,
+    ) -> list[AssetRecord]:
+        """Search assets by caption_embedding similarity (cosine distance).
+
+        Mirrors search_by_content but:
+          - queries caption_embedding column
+          - hard-filters WHERE caption_embedding IS NOT NULL (so rows pre-backfill
+            are invisible to caption search — visual search still finds them)
+
+        Filters supported: same as search_by_content (scene_type, tags,
+        min_duration, max_duration). character_id filter deliberately omitted
+        for this iteration; reopen if character-aware caption search is needed.
+        """
+        where_clauses = ["assets.caption_embedding IS NOT NULL"]
+        params: list[Any] = []
+
+        if filters:
+            if "scene_type" in filters:
+                where_clauses.append("assets.scene_type = %s")
+                params.append(filters["scene_type"])
+            if "tags" in filters:
+                where_clauses.append("assets.tags && %s")
+                params.append(filters["tags"])
+            if "min_duration" in filters:
+                where_clauses.append("assets.duration_seconds >= %s")
+                params.append(filters["min_duration"])
+            if "max_duration" in filters:
+                where_clauses.append("assets.duration_seconds <= %s")
+                params.append(filters["max_duration"])
+
+        where_sql = " AND ".join(where_clauses)
+        params.extend([embedding, limit])
+
+        cols = ", ".join(f"assets.{c}" for c in self._ASSET_COLS.split(", "))
+        sql = (
+            f"SELECT {cols} FROM assets "
+            f"WHERE {where_sql} "
+            "ORDER BY assets.caption_embedding <=> %s ASC "
+            "LIMIT %s;"
+        )
+
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(sql, params)
+            return [self._row_to_asset(row) for row in cur.fetchall()]
+
+    def search_by_caption_text_with_scores(
+        self,
+        embedding: np.ndarray,
+        limit: int = 10,
+        filters: dict[str, Any] | None = None,
+    ) -> list[tuple[AssetRecord, float]]:
+        """Search by caption_embedding, returning (asset, 1 - cosine_distance) pairs.
+
+        Score range [0, 1]; 1.0 = identical direction. Results ordered
+        descending by score.
+        """
+        where_clauses = ["assets.caption_embedding IS NOT NULL"]
+        params: list[Any] = []
+
+        if filters:
+            if "scene_type" in filters:
+                where_clauses.append("assets.scene_type = %s")
+                params.append(filters["scene_type"])
+            if "tags" in filters:
+                where_clauses.append("assets.tags && %s")
+                params.append(filters["tags"])
+            if "min_duration" in filters:
+                where_clauses.append("assets.duration_seconds >= %s")
+                params.append(filters["min_duration"])
+            if "max_duration" in filters:
+                where_clauses.append("assets.duration_seconds <= %s")
+                params.append(filters["max_duration"])
+
+        where_sql = " AND ".join(where_clauses)
+
+        # Param order must match SQL placeholder order:
+        # SELECT %s (score embedding), WHERE %s... (filters),
+        # ORDER BY %s (embedding), LIMIT %s
+        all_params: list[Any] = [embedding] + params + [embedding, limit]
+
+        cols = ", ".join(f"assets.{c}" for c in self._ASSET_COLS.split(", "))
+        sql = (
+            f"SELECT {cols}, 1 - (assets.caption_embedding <=> %s) AS score "
+            f"FROM assets "
+            f"WHERE {where_sql} "
+            "ORDER BY assets.caption_embedding <=> %s ASC "
+            "LIMIT %s;"
+        )
+
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(sql, all_params)
+            results: list[tuple[AssetRecord, float]] = []
+            for row in cur.fetchall():
+                # row has _ASSET_COLS (21 columns) + score (1 column) = 22 total
+                asset = self._row_to_asset(row[:21])
+                score = float(row[21])
+                results.append((asset, score))
+            return results
+
+    def find_assets_without_captions(self) -> list[tuple[uuid.UUID, str]]:
+        """Return (asset_id, file_path) for assets that have no caption yet.
+
+        Scans WHERE caption_text IS NULL AND caption_embedding IS NULL.
+        Ordered by created_at ascending so backfill runs are stable and
+        interruption-safe (resume by starting over; already-filled rows
+        are skipped).
+        """
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT id, file_path FROM assets "
+                "WHERE caption_text IS NULL AND caption_embedding IS NULL "
+                "ORDER BY created_at ASC;"
+            )
+            return [
+                (uuid.UUID(row[0]) if not isinstance(row[0], uuid.UUID) else row[0], row[1])
+                for row in cur.fetchall()
+            ]
 
     def search_by_style(
         self,
@@ -1535,7 +1712,7 @@ class AssetDatabase:
                 (str(character_id), min_confidence),
             )
             return [
-                (self._row_to_asset(row[:19]), float(row[19]))
+                (self._row_to_asset(row[:21]), float(row[21]))
                 for row in cur.fetchall()
             ]
 

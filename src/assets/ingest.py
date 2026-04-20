@@ -31,6 +31,7 @@ from src.assets.database import (
 from src.assets.embeddings import EmbeddingService
 
 if TYPE_CHECKING:
+    from src.assets.captioner import AssetCaptioner
     from src.assets.drive import DriveConnector, DriveVideoInfo
     from src.assets.face_detector import FaceDetector
 
@@ -251,6 +252,7 @@ class AssetIngestor:
         assets_dir: Path | str,
         drive_connector: DriveConnector | None = None,
         face_detector: FaceDetector | None = None,
+        captioner: "AssetCaptioner | None" = None,
     ) -> None:
         self.db = db
         self.embedding_service = embedding_service
@@ -262,6 +264,7 @@ class AssetIngestor:
         self._desc_embeddings: dict[str, np.ndarray] | None = None
         self.drive = drive_connector
         self.face_detector = face_detector
+        self.captioner = captioner
 
     def _get_desc_embeddings(self) -> dict[str, np.ndarray]:
         """Lazily compute and cache description embeddings for auto-tagging."""
@@ -371,6 +374,31 @@ class AssetIngestor:
                 "Created Unknown Character %s from %d unmatched face(s)",
                 char_id, len(indices),
             )
+
+    def _caption_and_embed(
+        self,
+        keyframes_pil: list,
+        metadata: dict,
+    ) -> "tuple[str | None, np.ndarray | None]":
+        """Run captioner + embed_text on the resulting caption.
+
+        Returns (None, None) if captioner is unset OR if the captioner
+        raises OR if embed_text raises. Failures are logged, not raised,
+        so ingest never aborts over a caption miss (Invariant #2).
+        """
+        if self.captioner is None:
+            return None, None
+        try:
+            caption_text = self.captioner.caption_asset(keyframes_pil, metadata)
+        except Exception:
+            logger.exception("captioner failed for asset at metadata=%s", metadata)
+            return None, None
+        try:
+            caption_embedding = self.embedding_service.embed_text(caption_text)
+        except Exception:
+            logger.exception("embed_text failed for caption %r", caption_text)
+            return None, None
+        return caption_text, caption_embedding
 
     def auto_tag(
         self,
@@ -498,6 +526,20 @@ class AssetIngestor:
             auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings[:3])
             all_tags = list(set((tags or []) + auto_tags))
 
+            # Dense-caption generation (opt-in via injected captioner; no-op when None).
+            caption_text, caption_embedding = None, None
+            if self.captioner is not None:
+                from src.assets.embeddings import extract_frames
+                cap_frames = extract_frames(scene_path, num_frames=3)
+                caption_text, caption_embedding = self._caption_and_embed(
+                    cap_frames,
+                    metadata={
+                        "scene_type": scene_type,
+                        "tags": all_tags,
+                        "duration_sec": scene_meta["duration_seconds"],
+                    },
+                )
+
             # Create asset record with aggregate embeddings
             asset_record = AssetRecord(
                 file_path=str(scene_path),
@@ -516,6 +558,8 @@ class AssetIngestor:
                 scene_type=scene_type,
                 tags=all_tags,
                 source=source,
+                caption_text=caption_text,
+                caption_embedding=caption_embedding,
             )
             asset_id = self.db.insert_asset(asset_record)
 
@@ -659,6 +703,20 @@ class AssetIngestor:
                 auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings[:3])
                 all_tags = list(set((tags or []) + auto_tags))
 
+                # Dense-caption generation (opt-in via injected captioner; no-op when None).
+                caption_text, caption_embedding = None, None
+                if self.captioner is not None:
+                    from src.assets.embeddings import extract_frames
+                    cap_frames = extract_frames(scene_path, num_frames=3)
+                    caption_text, caption_embedding = self._caption_and_embed(
+                        cap_frames,
+                        metadata={
+                            "scene_type": scene_type,
+                            "tags": all_tags,
+                            "duration_sec": scene_meta["duration_seconds"],
+                        },
+                    )
+
                 asset_record = AssetRecord(
                     file_path=str(scene_path), filename=scene_filename,
                     source_video_id=source_video_id, scene_index=i,
@@ -669,6 +727,8 @@ class AssetIngestor:
                     content_embedding=embeddings.content_embedding,
                     style_embedding=embeddings.style_embedding,
                     scene_type=scene_type, tags=all_tags, source=source,
+                    caption_text=caption_text,
+                    caption_embedding=caption_embedding,
                 )
                 asset_id = self.db.insert_asset(asset_record)
 
@@ -890,6 +950,20 @@ class AssetIngestor:
                 auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings[:3])
                 all_tags = list(set((tags or []) + auto_tags))
 
+                # Dense-caption generation (opt-in via injected captioner; no-op when None).
+                caption_text, caption_embedding = None, None
+                if self.captioner is not None:
+                    from src.assets.embeddings import extract_frames
+                    cap_frames = extract_frames(scene_path, num_frames=3)
+                    caption_text, caption_embedding = self._caption_and_embed(
+                        cap_frames,
+                        metadata={
+                            "scene_type": None,
+                            "tags": all_tags,
+                            "duration_sec": scene_meta["duration_seconds"],
+                        },
+                    )
+
                 asset_record = AssetRecord(
                     file_path=str(scene_path),
                     filename=scene_filename,
@@ -906,6 +980,8 @@ class AssetIngestor:
                     style_embedding=embeddings.style_embedding,
                     tags=all_tags,
                     source=source,
+                    caption_text=caption_text,
+                    caption_embedding=caption_embedding,
                 )
                 asset_id = self.db.insert_asset(asset_record)
 
@@ -1006,6 +1082,102 @@ class AssetIngestor:
 
         logger.info("Backfilled %d/%d assets", count, len(assets_to_backfill))
         return count
+
+    def _backfill_extract_frames(
+        self,
+        asset_id: "uuid.UUID",
+        file_path: str,
+        n: int = 3,
+    ) -> list:
+        """Extract n PIL keyframes from an asset's clip for captioning.
+
+        Uses the existing extract_frames helper from embeddings.py so behavior
+        matches ingest-time captioning. Tests override this method to avoid
+        hitting ffmpeg.
+        """
+        from src.assets.embeddings import extract_frames
+        return extract_frames(Path(file_path), num_frames=n)
+
+    def backfill_captions(
+        self,
+        limit: int | None = None,
+        batch_size: int = 50,
+        dry_run: bool = False,
+    ) -> int:
+        """Backfill captions for assets where both caption fields are NULL.
+
+        Args:
+            limit: if set, only process the first N candidate assets.
+            batch_size: progress-bar granularity; no transactional meaning.
+            dry_run: print count + estimated cost, do not call the LLM, do not UPDATE.
+
+        Returns:
+            Number of assets successfully filled.
+
+        Contract:
+            Never overwrites an existing caption (Invariant #1). The underlying
+            UPDATE is guarded by `WHERE caption_text IS NULL`.
+        """
+        from tqdm import tqdm
+
+        if self.captioner is None:
+            raise RuntimeError(
+                "backfill_captions requires a captioner on the AssetIngestor; "
+                "ensure enable_caption_retrieval + gemini_api_key are set."
+            )
+
+        candidates = self.db.find_assets_without_captions()
+        if limit is not None:
+            candidates = candidates[:limit]
+
+        if not candidates:
+            logger.info("No assets need caption backfill")
+            return 0
+
+        if dry_run:
+            logger.info(
+                "[dry-run] Would caption %d assets (est. cost ~$%.3f at $0.0002/asset)",
+                len(candidates), len(candidates) * 0.0002,
+            )
+            return 0
+
+        logger.info("Backfilling captions for %d assets", len(candidates))
+        filled = 0
+        for batch_start in range(0, len(candidates), batch_size):
+            batch = candidates[batch_start:batch_start + batch_size]
+            for asset_id, file_path in tqdm(batch, desc=f"Captions {batch_start}+"):
+                try:
+                    rec = self.db.get_by_id(asset_id)
+                    if rec is None:
+                        continue
+                    frames = self._backfill_extract_frames(asset_id, file_path, n=3)
+                    caption_text = self.captioner.caption_asset(
+                        frames,
+                        metadata={
+                            "scene_type": rec.scene_type,
+                            "tags": rec.tags or [],
+                            "duration_sec": rec.duration_seconds,
+                        },
+                    )
+                    caption_embedding = self.embedding_service.embed_text(caption_text)
+                    updated = self.db.update_asset_captions(
+                        asset_id, caption_text, caption_embedding,
+                    )
+                    if updated:
+                        filled += 1
+                except Exception:
+                    logger.exception("Caption backfill failed for asset %s", asset_id)
+
+            logger.info(
+                "Backfill batch done; filled=%d total so far; captioner cost=$%.4f",
+                filled, self.captioner.total_cost_usd,
+            )
+
+        logger.info(
+            "Caption backfill complete: %d/%d filled. Total captioner cost=$%.4f",
+            filled, len(candidates), self.captioner.total_cost_usd,
+        )
+        return filled
 
     def backfill_faces(self) -> dict:
         """Run face detection on all assets that have no character link yet.

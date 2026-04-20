@@ -601,7 +601,9 @@ def test_production_scale_13_shots_no_cumulative_drift():
     ]
     plan = ShotPlan(shots_by_segment={seg.segment_id: shots})
 
-    selector = AssetSelector(top_k_per_query=24)
+    # top_k_per_query must be >= n_shots*2 so the RRF [:limit] slice doesn't
+    # silently drop clips needed for tail-filling later shots.
+    selector = AssetSelector(top_k_per_query=30)
     result = selector.select(
         segments=[seg], database=fake_db, embedding_service=fake_emb,
         style_config=StyleConfig(consistency=0.0, anchor_mode="none", reference_path=None),
@@ -1076,3 +1078,27 @@ def test_character_filter_no_fallback_when_sufficient(caplog):
     assert not none_calls, f"Should not have fallen back; calls={captured}"
     assert not any("falling back to generic" in r.message.lower() for r in caplog.records)
     assert result.segment_assets[0].fallback_used is False
+
+
+def test_prepare_shot_data_uses_fetch_candidates_with_caption_search_available(
+    monkeypatch,
+):
+    """ALIGNED tier calls _fetch_candidates, which goes through the hybrid path."""
+    from unittest.mock import MagicMock
+    from src.pipeline.asset_selector import AssetSelector
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "enable_caption_retrieval", True)
+
+    db = MagicMock()
+    db.search_by_content.return_value = []
+    db.search_by_caption_text.return_value = []
+    db.get_keyframes_for_assets.return_value = {}
+
+    selector = AssetSelector()
+    import numpy as np
+    q = np.ones(1152, dtype=np.float32)
+    selector._fetch_candidates(
+        query_embeddings=[q], database=db, limit=5,
+    )
+    assert db.search_by_caption_text.call_count >= 1

@@ -247,11 +247,27 @@ class PipelineRunner:
                 logger.exception(
                     "FaceDetector init failed — continuing without face detection"
                 )
+        captioner = None
+        if settings.enable_caption_retrieval and settings.gemini_api_key:
+            try:
+                from src.assets.captioner import AssetCaptioner
+                from google import genai
+                client = genai.Client(api_key=settings.gemini_api_key)
+                captioner = AssetCaptioner(
+                    genai_client=client,
+                    prompt_path="prompts/asset_captioner.md",
+                    model=settings.asset_captioner_model,
+                )
+            except Exception:
+                logger.exception(
+                    "AssetCaptioner init failed — continuing without caption generation"
+                )
         self.ingestor = AssetIngestor(
             db=self.database,
             embedding_service=self.embedding_service,
             assets_dir=settings.assets_dir,
             face_detector=face_detector,
+            captioner=captioner,
         )
         # Phase 2d: cumulative cost from narration-rewrite LLM calls across a run
         self.total_rewrite_cost_usd: float = 0.0
