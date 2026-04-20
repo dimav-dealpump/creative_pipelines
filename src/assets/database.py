@@ -852,6 +852,27 @@ class AssetDatabase:
             )
             return cur.rowcount
 
+    def update_asset_captions(
+        self,
+        asset_id: uuid.UUID,
+        caption_text: str,
+        caption_embedding: np.ndarray,
+    ) -> bool:
+        """Persist caption_text + caption_embedding for one asset.
+
+        Guarded by `WHERE caption_text IS NULL` so this method will never
+        overwrite a pre-existing caption. Returns True if a row was updated,
+        False if the asset already had a caption (nothing to do).
+        """
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE assets SET caption_text = %s, caption_embedding = %s "
+                "WHERE id = %s AND caption_text IS NULL;",
+                (caption_text, caption_embedding, str(asset_id)),
+            )
+            return cur.rowcount > 0
+
     def add_tags_by_source(self, source_video_id: uuid.UUID, tags: list[str]) -> int:
         """Add tags to all assets from a given source video. Returns count updated."""
         if not tags:

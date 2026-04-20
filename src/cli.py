@@ -402,6 +402,16 @@ def build_parser() -> argparse.ArgumentParser:
     ingest_reingest_parser.add_argument("--threshold", type=float, default=27.0, help="New scene detection threshold (default: %(default)s).")
     ingest_reingest_parser.add_argument("--verbose", action="store_true", default=False, help="Enable verbose logging.")
 
+    # assets backfill-captions
+    backfill_cap = assets_sub.add_parser(
+        "backfill-captions",
+        help="Backfill LLM captions for assets that have none",
+    )
+    backfill_cap.add_argument("--limit", type=int, default=None, help="Cap the number of assets processed")
+    backfill_cap.add_argument("--batch-size", type=int, default=50)
+    backfill_cap.add_argument("--dry-run", action="store_true", help="Report count + est. cost, no LLM calls")
+    backfill_cap.set_defaults(func=_cmd_assets_backfill_captions)
+
     # assets tags add
     tags_parser = assets_sub.add_parser("tags", help="Manage asset tags.")
     tags_sub = tags_parser.add_subparsers(dest="tags_command", metavar="SUBCOMMAND")
@@ -856,6 +866,46 @@ def cmd_assets_stats() -> None:
         print(f"Top tags: {tags_str}")
     else:
         print("Top tags: (none)")
+
+
+def _cmd_assets_backfill_captions(args: argparse.Namespace) -> int:
+    """Backfill LLM captions for assets that have none."""
+    from pathlib import Path
+    from google import genai
+
+    from src.assets.captioner import AssetCaptioner
+    from src.assets.database import AssetDatabase
+    from src.assets.embeddings import EmbeddingService
+    from src.assets.ingest import AssetIngestor
+    from src.config import settings
+
+    if not getattr(settings, "gemini_api_key", ""):
+        print("ERROR: GEMINI_API_KEY is required for caption backfill.")
+        return 2
+
+    db = AssetDatabase(settings.database_url)
+    db.migrate()
+    embedding_service = EmbeddingService()
+    client = genai.Client(api_key=settings.gemini_api_key)
+    captioner = AssetCaptioner(
+        genai_client=client,
+        prompt_path="prompts/asset_captioner.md",
+        model=getattr(settings, "asset_captioner_model", "gemini-2.5-flash"),
+    )
+
+    ingestor = AssetIngestor(
+        db=db,
+        embedding_service=embedding_service,
+        assets_dir=settings.assets_dir,
+        captioner=captioner,
+    )
+    filled = ingestor.backfill_captions(
+        limit=args.limit,
+        batch_size=args.batch_size,
+        dry_run=args.dry_run,
+    )
+    print(f"Filled {filled} assets; total captioner cost = ${captioner.total_cost_usd:.4f}")
+    return 0
 
 
 def cmd_ingest_file(args: argparse.Namespace) -> None:
@@ -1434,6 +1484,8 @@ def main() -> None:
                 cmd_ingest_precut(args)
             elif args.ingest_command == "reingest":
                 cmd_ingest_reingest(args)
+        elif args.assets_command == "backfill-captions":
+            _cmd_assets_backfill_captions(args)
         elif args.assets_command == "tags":
             if args.tags_command == "add":
                 cmd_tags_add(args)

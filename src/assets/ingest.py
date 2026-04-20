@@ -1083,6 +1083,102 @@ class AssetIngestor:
         logger.info("Backfilled %d/%d assets", count, len(assets_to_backfill))
         return count
 
+    def _backfill_extract_frames(
+        self,
+        asset_id: "uuid.UUID",
+        file_path: str,
+        n: int = 3,
+    ) -> list:
+        """Extract n PIL keyframes from an asset's clip for captioning.
+
+        Uses the existing extract_frames helper from embeddings.py so behavior
+        matches ingest-time captioning. Tests override this method to avoid
+        hitting ffmpeg.
+        """
+        from src.assets.embeddings import extract_frames
+        return extract_frames(Path(file_path), num_frames=n)
+
+    def backfill_captions(
+        self,
+        limit: int | None = None,
+        batch_size: int = 50,
+        dry_run: bool = False,
+    ) -> int:
+        """Backfill captions for assets where both caption fields are NULL.
+
+        Args:
+            limit: if set, only process the first N candidate assets.
+            batch_size: progress-bar granularity; no transactional meaning.
+            dry_run: print count + estimated cost, do not call the LLM, do not UPDATE.
+
+        Returns:
+            Number of assets successfully filled.
+
+        Contract:
+            Never overwrites an existing caption (Invariant #1). The underlying
+            UPDATE is guarded by `WHERE caption_text IS NULL`.
+        """
+        from tqdm import tqdm
+
+        if self.captioner is None:
+            raise RuntimeError(
+                "backfill_captions requires a captioner on the AssetIngestor; "
+                "ensure enable_caption_retrieval + gemini_api_key are set."
+            )
+
+        candidates = self.db.find_assets_without_captions()
+        if limit is not None:
+            candidates = candidates[:limit]
+
+        if not candidates:
+            logger.info("No assets need caption backfill")
+            return 0
+
+        if dry_run:
+            logger.info(
+                "[dry-run] Would caption %d assets (est. cost ~$%.3f at $0.0002/asset)",
+                len(candidates), len(candidates) * 0.0002,
+            )
+            return 0
+
+        logger.info("Backfilling captions for %d assets", len(candidates))
+        filled = 0
+        for batch_start in range(0, len(candidates), batch_size):
+            batch = candidates[batch_start:batch_start + batch_size]
+            for asset_id, file_path in tqdm(batch, desc=f"Captions {batch_start}+"):
+                try:
+                    rec = self.db.get_by_id(asset_id)
+                    if rec is None:
+                        continue
+                    frames = self._backfill_extract_frames(asset_id, file_path, n=3)
+                    caption_text = self.captioner.caption_asset(
+                        frames,
+                        metadata={
+                            "scene_type": rec.scene_type,
+                            "tags": rec.tags or [],
+                            "duration_sec": rec.duration_seconds,
+                        },
+                    )
+                    caption_embedding = self.embedding_service.embed_text(caption_text)
+                    updated = self.db.update_asset_captions(
+                        asset_id, caption_text, caption_embedding,
+                    )
+                    if updated:
+                        filled += 1
+                except Exception:
+                    logger.exception("Caption backfill failed for asset %s", asset_id)
+
+            logger.info(
+                "Backfill batch done; filled=%d total so far; captioner cost=$%.4f",
+                filled, self.captioner.total_cost_usd,
+            )
+
+        logger.info(
+            "Caption backfill complete: %d/%d filled. Total captioner cost=$%.4f",
+            filled, len(candidates), self.captioner.total_cost_usd,
+        )
+        return filled
+
     def backfill_faces(self) -> dict:
         """Run face detection on all assets that have no character link yet.
 
