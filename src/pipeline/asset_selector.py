@@ -317,11 +317,31 @@ class AssetSelector:
             fallback_filters: dict | None = None
             if self.max_asset_duration > 0:
                 fallback_filters = {"max_duration": self.max_asset_duration}
+            # Honor hybrid retrieval on the fallback path too — same pattern as _query,
+            # just with the unfiltered filter set. Without this, a sparse-tag brief
+            # silently reverts to visual-only even when enable_caption_retrieval=True.
+            from src.config import settings
+            from src.pipeline.hybrid_retrieval import reciprocal_rank_fusion
             for q_emb in query_embeddings:
-                results = database.search_by_content(
+                visual = database.search_by_content(
                     embedding=q_emb, limit=effective_limit, filters=fallback_filters,
                 )
-                for asset in results:
+                caption_fb: list = []
+                if settings.enable_caption_retrieval and character_id is None:
+                    try:
+                        caption_fb = database.search_by_caption_text(
+                            embedding=q_emb, limit=effective_limit, filters=fallback_filters,
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            "caption retrieval failed during tag fallback, using visual-only: %s",
+                            e,
+                        )
+                        caption_fb = []
+                fused = reciprocal_rank_fusion(
+                    visual, caption_fb, k=settings.caption_retrieval_k,
+                )[:effective_limit]
+                for asset in fused:
                     if asset.id is not None and asset.id not in candidates:
                         candidates[asset.id] = asset
 

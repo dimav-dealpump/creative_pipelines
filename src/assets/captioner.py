@@ -100,7 +100,7 @@ class AssetCaptioner:
 
         data = json.loads(resp.text)
         caption = data.get("caption") if isinstance(data, dict) else None
-        if not caption or not isinstance(caption, str):
+        if not isinstance(caption, str) or not caption.strip():
             raise json.JSONDecodeError(
                 "response missing 'caption' string field", resp.text or "", 0,
             )

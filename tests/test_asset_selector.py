@@ -1521,3 +1521,46 @@ def test_fetch_candidates_respects_kill_switch(stub_db_hybrid, monkeypatch):
     )
     visual_only = stub_db_hybrid.search_by_content(q, limit=5)
     assert next(iter(candidates)) == visual_only[0].id
+
+
+def test_fetch_candidates_tag_fallback_still_uses_caption_search():
+    """Regression pin: the tag-fallback path must honor hybrid retrieval.
+
+    When tags return < MIN_TAG_CANDIDATES visual hits, the fallback re-queries
+    without tags. That fallback must also consult caption search — otherwise
+    sparse-tag briefs silently revert to visual-only even with the feature on.
+    """
+    from unittest.mock import MagicMock
+    import numpy as np
+    import uuid
+    from src.assets.database import AssetRecord
+    from src.pipeline.asset_selector import AssetSelector
+
+    # Mock DB that returns only 3 visual assets (< MIN_TAG_CANDIDATES=10)
+    # regardless of filter, so the tag-fallback branch fires.
+    visual_assets = [
+        AssetRecord(
+            file_path=f"/v{i}", filename=f"v{i}", id=uuid.uuid4(),
+            duration_seconds=2.0,
+            content_embedding=np.ones(1152, dtype=np.float32),
+            style_embedding=np.zeros(149, dtype=np.float32),
+        )
+        for i in range(3)
+    ]
+    db = MagicMock()
+    db.search_by_content.return_value = visual_assets
+    db.search_by_caption_text.return_value = []  # empty is fine; we only care it's called
+
+    selector = AssetSelector()
+    q = np.ones(1152, dtype=np.float32)
+    selector._fetch_candidates(
+        query_embeddings=[q], database=db, limit=5, tags=["fashion"],
+    )
+
+    # Two call phases: (1) initial tag-filtered search; (2) tag-fallback re-query.
+    # Both phases must consult caption search when the feature is enabled.
+    # Minimum 2 total calls (one for each phase with a single q_emb).
+    assert db.search_by_caption_text.call_count >= 2, (
+        f"Tag fallback did not call search_by_caption_text "
+        f"(only {db.search_by_caption_text.call_count} call(s))"
+    )

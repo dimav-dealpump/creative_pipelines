@@ -59,6 +59,25 @@ def test_caption_asset_raises_on_malformed_json(tmp_path):
         )
 
 
+def test_caption_asset_rejects_whitespace_only_caption(tmp_path):
+    """Whitespace-only captions must raise, not embed as empty string."""
+    from src.assets.captioner import AssetCaptioner
+
+    prompt_path = tmp_path / "prompt.md"
+    prompt_path.write_text("caption please")
+
+    client = _make_client('{"caption": "   "}')
+    captioner = AssetCaptioner(
+        genai_client=client, prompt_path=str(prompt_path), model="gemini-2.5-flash",
+    )
+
+    with pytest.raises(json.JSONDecodeError):
+        captioner.caption_asset(
+            keyframes=[_make_image()],
+            metadata={"scene_type": None, "tags": [], "duration_sec": 1.0},
+        )
+
+
 def test_caption_asset_accumulates_cost(tmp_path):
     from src.assets.captioner import AssetCaptioner
 
