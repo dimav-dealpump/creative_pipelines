@@ -346,6 +346,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Target average cut length in seconds (e.g. 1.0 for fast UGC, 2.5 for calm). "
              "Default: off (plays full clips). Valid range: 0.3-5.0.",
     )
+    gen_parser.add_argument(
+        "--verbatim",
+        action="store_true",
+        default=False,
+        help="Use --hook/--body/--cta as the spoken script (no LLM rewrite). "
+             "Requires --tts-model eleven_v3. LLM adds V3 audio tags and "
+             "visual search queries but does not change any spoken word.",
+    )
 
     # -- assets subcommand ---------------------------------------------------
     assets_parser = subparsers.add_parser("assets", help="Asset library management.")
@@ -753,6 +761,7 @@ def cmd_generate(args: argparse.Namespace) -> None:
             music_trim_start=args.music_trim_start,
             music_trim_end=args.music_trim_end,
             target_cut_duration=args.cut_rhythm,
+            verbatim=args.verbatim,
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)

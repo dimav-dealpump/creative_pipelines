@@ -63,6 +63,7 @@ def _save_step1_form() -> None:
     """Persist step 1 widget values."""
     st.session_state["_form"] = {
         "brief_mode": st.session_state.get("brief_mode", "Structured"),
+        "verbatim_mode": st.session_state.get("verbatim_mode", False),
         "hook_text": st.session_state.get("hook_text", ""),
         "body_text": st.session_state.get("body_text", ""),
         "cta_text": st.session_state.get("cta_text", ""),
@@ -437,6 +438,8 @@ def _build_brief() -> CreativeBrief:
         kwargs["character_consistency"] = True
         kwargs["character_id"] = st.session_state["selected_character_id"]
 
+    kwargs["verbatim"] = bool(st.session_state.get("verbatim_mode", False))
+
     return CreativeBrief(**kwargs)
 
 
@@ -537,7 +540,24 @@ def _render_step1() -> None:
     mode_idx = modes.index(default_mode) if default_mode in modes else 0
     st.radio("Input mode", modes, index=mode_idx, key="brief_mode", horizontal=True)
 
-    if st.session_state.get("brief_mode") == "Free-form":
+    verbatim_on = st.checkbox(
+        "Verbatim script (keep my words exactly)",
+        value=bool(st.session_state.get("verbatim_mode", False)),
+        key="verbatim_mode",
+        help=(
+            "Use hook/body/CTA text exactly as written. The LLM adds V3 "
+            "audio tags and visual search queries but does not change any "
+            "spoken word. Requires V3 TTS model."
+        ),
+    )
+    if verbatim_on and st.session_state.get("brief_mode") == "Free-form":
+        st.info(
+            "Verbatim mode uses structured hook/body/CTA inputs. "
+            "Switching to Structured mode."
+        )
+        st.session_state["brief_mode"] = "Structured"
+
+    if st.session_state.get("brief_mode") == "Free-form" and not st.session_state.get("verbatim_mode", False):
         st.text_area(
             "Brief text",
             value=_form_val("brief_freeform"),
@@ -546,18 +566,21 @@ def _render_step1() -> None:
             height=150,
         )
     else:
+        _vm = bool(st.session_state.get("verbatim_mode", False))
         st.text_input(
             "Hook", value=_form_val("hook_text"),
-            placeholder="Grab attention in 3 seconds", key="hook_text",
+            placeholder=("Exact hook text" if _vm else "Grab attention in 3 seconds"),
+            key="hook_text",
         )
         st.text_area(
             "Body", value=_form_val("body_text"),
-            placeholder="Main message, benefits, proof points",
+            placeholder=("Exact body text" if _vm else "Main message, benefits, proof points"),
             key="body_text", height=100,
         )
         st.text_input(
             "CTA", value=_form_val("cta_text"),
-            placeholder="Shop now / Learn more / Download", key="cta_text",
+            placeholder=("Exact CTA text" if _vm else "Shop now / Learn more / Download"),
+            key="cta_text",
         )
 
     st.text_area(

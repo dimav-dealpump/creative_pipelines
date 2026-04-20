@@ -2,7 +2,7 @@
 
 ## Pipeline Features
 
-- [ ] Add "verbatim mode" for brief processor — use the input text as-is for voiceover (skip LLM rewrite), but still add ElevenLabs V3 audio tags/emotion markers and generate visual_search_queries for asset selection. Use case: when the user already has a polished script and just wants it spoken with emotion + matched to visuals.
+- [x] **Verbatim mode for brief processor (2026-04-20)** — opt-in `CreativeBrief.verbatim=True` preserves user words exactly while LLM adds V3 audio tags + `visual_search_queries`. Post-hoc drift check hard-fails on any word or punctuation change. CLI `--verbatim` flag + Streamlit checkbox. Design: `docs/superpowers/specs/2026-04-20-verbatim-brief-mode-design.md`.
 
 ## Validated
 
