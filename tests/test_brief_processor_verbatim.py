@@ -181,3 +181,34 @@ class TestVerbatimWpmConstant:
     def test_verbatim_wpm_is_2_5(self):
         from src.pipeline.brief_processor import VERBATIM_WPM
         assert VERBATIM_WPM == 2.5
+
+
+class TestVerbatimPromptFile:
+    def test_prompt_file_exists(self):
+        from pathlib import Path
+        from src.pipeline import brief_processor as bp_module
+        prompt_path = Path(bp_module.__file__).resolve().parent.parent.parent / "prompts" / "brief_processor_verbatim.md"
+        assert prompt_path.exists(), f"missing verbatim prompt at {prompt_path}"
+
+    def test_prompt_has_voice_style_placeholder(self):
+        from pathlib import Path
+        from src.pipeline import brief_processor as bp_module
+        prompt_path = Path(bp_module.__file__).resolve().parent.parent.parent / "prompts" / "brief_processor_verbatim.md"
+        assert "{voice_style_guidance}" in prompt_path.read_text(encoding="utf-8")
+
+    def test_prompt_instructs_no_word_changes(self):
+        from pathlib import Path
+        from src.pipeline import brief_processor as bp_module
+        prompt_path = Path(bp_module.__file__).resolve().parent.parent.parent / "prompts" / "brief_processor_verbatim.md"
+        text = prompt_path.read_text(encoding="utf-8").lower()
+        assert "do not change" in text or "never change" in text
+        assert "verbatim" in text
+
+    def test_prompt_documents_output_schema(self):
+        from pathlib import Path
+        from src.pipeline import brief_processor as bp_module
+        prompt_path = Path(bp_module.__file__).resolve().parent.parent.parent / "prompts" / "brief_processor_verbatim.md"
+        text = prompt_path.read_text(encoding="utf-8")
+        assert "segment_text" in text
+        assert "visual_search_queries" in text
+        assert "segment_type" in text
