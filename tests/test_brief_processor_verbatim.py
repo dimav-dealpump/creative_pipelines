@@ -85,6 +85,21 @@ class TestCreativeBriefVerbatimValidation:
         assert brief.verbatim is True
         assert brief.cta_text == "cta text"
 
+    def test_verbatim_true_rejects_user_text_with_square_brackets(self):
+        """User-supplied [brackets] would be stripped by drift normalizer
+        and allow silent LLM modification inside. Reject at construction."""
+        with pytest.raises(ValueError, match="square brackets"):
+            CreativeBrief(verbatim=True, hook_text="Shop [SKU-123] now")
+        with pytest.raises(ValueError, match="square brackets"):
+            CreativeBrief(verbatim=True, body_text="Text with ] stray bracket")
+        with pytest.raises(ValueError, match="square brackets"):
+            CreativeBrief(verbatim=True, cta_text="Act [now]")
+
+    def test_verbatim_true_allows_parentheses_in_user_text(self):
+        """Parentheses are spoken words — allowed."""
+        brief = CreativeBrief(verbatim=True, hook_text="Shop (limited time) now")
+        assert brief.verbatim is True
+
 
 class TestVerifyVerbatim:
     def setup_method(self):

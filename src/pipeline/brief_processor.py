@@ -164,6 +164,17 @@ class CreativeBrief:
                 raise ValueError(
                     "verbatim mode requires tts_model='eleven_v3' (audio tags need V3)"
                 )
+            for _field_name, _field_val in (
+                ("hook_text", self.hook_text),
+                ("body_text", self.body_text),
+                ("cta_text", self.cta_text),
+            ):
+                if "[" in _field_val or "]" in _field_val:
+                    raise ValueError(
+                        f"verbatim mode rejects square brackets in {_field_name} "
+                        f"(they would be stripped by drift detection — use parentheses "
+                        f"or rewrite). Got: {_field_val!r}"
+                    )
         if not self.brief_text and not (self.hook_text or self.body_text or self.cta_text):
             raise ValueError("Provide either brief_text or hook_text/body_text/cta_text")
         if self.duration_target <= 0:
