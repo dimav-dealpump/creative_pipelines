@@ -490,6 +490,22 @@ def build_parser() -> argparse.ArgumentParser:
     backfill_faces_parser.add_argument("-v", "--verbose", action="store_true")
     backfill_faces_parser.set_defaults(func=cmd_backfill_faces)
 
+    # -- prune-orphaned subcommand -------------------------------------------
+    prune_parser = subparsers.add_parser(
+        "prune-orphaned",
+        help=(
+            "Delete DB rows for assets and source_videos whose files are "
+            "missing on disk. Dry-run by default; pass --execute to delete."
+        ),
+    )
+    prune_parser.add_argument(
+        "--execute",
+        action="store_true",
+        help="Actually delete orphaned rows (default is dry-run).",
+    )
+    prune_parser.add_argument("-v", "--verbose", action="store_true")
+    prune_parser.set_defaults(func=cmd_prune_orphaned)
+
     return parser
 
 
@@ -1028,6 +1044,69 @@ def cmd_backfill_faces(args: argparse.Namespace) -> None:
             pass
 
 
+def cmd_prune_orphaned(args: argparse.Namespace) -> None:
+    """Delete DB rows whose on-disk files are missing. Dry-run by default."""
+    if args.verbose:
+        logging.basicConfig(level=logging.INFO)
+
+    from src.assets.database import AssetDatabase
+    from src.assets.paths import resolve_asset_video_path
+    from src.config import settings
+
+    database = AssetDatabase(settings.database_url)
+    try:
+        database.migrate()
+        assets_dir = settings.assets_dir
+
+        asset_refs = database.list_all_asset_refs()
+        orphan_assets = [
+            (row_id, file_path)
+            for (row_id, file_path, filename) in asset_refs
+            if resolve_asset_video_path(file_path, filename, assets_dir) is None
+        ]
+
+        sv_refs = database.list_all_source_video_refs()
+        orphan_svs = [
+            (row_id, file_path)
+            for (row_id, file_path, filename) in sv_refs
+            if resolve_asset_video_path(file_path, filename, assets_dir) is None
+        ]
+
+        print(
+            f"Orphaned assets (scene file missing): "
+            f"{len(orphan_assets)} / {len(asset_refs)}"
+        )
+        for _, p in orphan_assets[:5]:
+            print(f"  - {p}")
+        if len(orphan_assets) > 5:
+            print(f"  ... and {len(orphan_assets) - 5} more")
+
+        print(
+            f"Orphaned source_videos (original missing): "
+            f"{len(orphan_svs)} / {len(sv_refs)}"
+        )
+        for _, p in orphan_svs[:5]:
+            print(f"  - {p}")
+        if len(orphan_svs) > 5:
+            print(f"  ... and {len(orphan_svs) - 5} more")
+
+        if not args.execute:
+            print("\nDRY RUN (default). Re-run with --execute to delete these rows.")
+            return
+
+        deleted_assets = database.delete_assets_bulk([a[0] for a in orphan_assets])
+        deleted_svs = database.delete_source_videos_bulk([s[0] for s in orphan_svs])
+        print(
+            f"\nDeleted: {deleted_assets} asset rows, "
+            f"{deleted_svs} source_video rows."
+        )
+    finally:
+        try:
+            database.close()
+        except Exception:
+            pass
+
+
 def cmd_ingest_directory(args: argparse.Namespace) -> None:
     """Ingest all video files in a directory."""
     if args.verbose:
@@ -1474,6 +1553,8 @@ def main() -> None:
         cmd_backfill_keyframes(args)
     elif args.command == "backfill-faces":
         cmd_backfill_faces(args)
+    elif args.command == "prune-orphaned":
+        cmd_prune_orphaned(args)
     elif args.command == "assets":
         if args.assets_command == "stats":
             cmd_assets_stats()

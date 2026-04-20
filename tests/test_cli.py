@@ -634,3 +634,85 @@ class TestMainDispatch:
         with patch("sys.argv", ["src.cli", "backfill-keyframes"]):
             main()
         mock_cmd.assert_called_once()
+
+    @patch("src.cli.cmd_prune_orphaned")
+    def test_main_dispatches_prune_orphaned(self, mock_cmd):
+        from src.cli import main
+        with patch("sys.argv", ["src.cli", "prune-orphaned"]):
+            main()
+        mock_cmd.assert_called_once()
+
+
+class TestPruneOrphanedDryRun:
+    """prune-orphaned must report orphans and, by default, not mutate."""
+
+    @patch("src.assets.database.AssetDatabase")
+    def test_dry_run_reports_orphans_and_does_not_delete(
+        self, mock_db_cls, tmp_path, capsys,
+    ):
+        import uuid as _uuid
+        # Assets dir with ONE real scene file; DB will claim two assets.
+        assets_dir = tmp_path / "assets"
+        (assets_dir / "scenes").mkdir(parents=True)
+        real_scene = assets_dir / "scenes" / "real_scene_000.mp4"
+        real_scene.write_bytes(b"x")
+
+        real_id = _uuid.uuid4()
+        ghost_id = _uuid.uuid4()
+        sv_ghost_id = _uuid.uuid4()
+
+        mock_db = MagicMock()
+        mock_db_cls.return_value = mock_db
+        mock_db.list_all_asset_refs.return_value = [
+            (real_id, "assets/scenes/real_scene_000.mp4", "real_scene_000.mp4"),
+            (ghost_id, "assets/scenes/ghost_scene_000.mp4", "ghost_scene_000.mp4"),
+        ]
+        mock_db.list_all_source_video_refs.return_value = [
+            (sv_ghost_id, "assets/originals/gone.mp4", "gone.mp4"),
+        ]
+
+        from src.cli import cmd_prune_orphaned
+        from src.config import settings
+        parser = build_parser()
+        args = parser.parse_args(["prune-orphaned"])
+
+        with patch.object(settings, "assets_dir", str(assets_dir)):
+            cmd_prune_orphaned(args)
+
+        out = capsys.readouterr().out
+        assert "1" in out and "ghost_scene_000.mp4" in out
+        assert "gone.mp4" in out
+        assert "DRY RUN" in out
+        mock_db.delete_assets_bulk.assert_not_called()
+        mock_db.delete_source_videos_bulk.assert_not_called()
+
+    @patch("src.assets.database.AssetDatabase")
+    def test_execute_deletes_orphan_ids(self, mock_db_cls, tmp_path, capsys):
+        import uuid as _uuid
+        assets_dir = tmp_path / "assets"
+        (assets_dir / "scenes").mkdir(parents=True)
+
+        ghost_id = _uuid.uuid4()
+        sv_ghost_id = _uuid.uuid4()
+
+        mock_db = MagicMock()
+        mock_db_cls.return_value = mock_db
+        mock_db.list_all_asset_refs.return_value = [
+            (ghost_id, "assets/scenes/ghost.mp4", "ghost.mp4"),
+        ]
+        mock_db.list_all_source_video_refs.return_value = [
+            (sv_ghost_id, "assets/originals/gone.mp4", "gone.mp4"),
+        ]
+        mock_db.delete_assets_bulk.return_value = 1
+        mock_db.delete_source_videos_bulk.return_value = 1
+
+        from src.cli import cmd_prune_orphaned
+        from src.config import settings
+        parser = build_parser()
+        args = parser.parse_args(["prune-orphaned", "--execute"])
+
+        with patch.object(settings, "assets_dir", str(assets_dir)):
+            cmd_prune_orphaned(args)
+
+        mock_db.delete_assets_bulk.assert_called_once_with([ghost_id])
+        mock_db.delete_source_videos_bulk.assert_called_once_with([sv_ghost_id])

@@ -20,29 +20,9 @@ def _get_runner() -> PipelineRunner:
 
 
 def _resolve_asset_video_path(file_path: str, filename: str) -> Path | None:
-    """Resolve a stored asset file_path to an existing on-disk path, or None.
-
-    Ingest stores ``file_path`` using whatever ``settings.assets_dir`` was set to
-    at ingest time — ``./assets`` (relative) for local runs or ``/app/assets``
-    (absolute) inside the container. A Streamlit container whose CWD differs
-    from the ingest CWD would get FileNotFound on relative entries, so try a
-    few candidates anchored on the currently-configured assets_dir before
-    giving up.
-    """
-    p = Path(file_path)
-    if p.is_absolute() and p.exists():
-        return p.resolve()
-
-    assets_dir = Path(_settings.assets_dir).resolve()
-    candidates = [
-        assets_dir.parent / file_path,      # e.g. /app + "assets/scenes/x.mp4"
-        Path.cwd() / file_path,             # relative to current working dir
-        assets_dir / "scenes" / filename,   # last-resort filename lookup
-    ]
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate.resolve()
-    return None
+    """Resolve a stored asset file_path using the current settings.assets_dir."""
+    from src.assets.paths import resolve_asset_video_path
+    return resolve_asset_video_path(file_path, filename, _settings.assets_dir)
 
 
 @st.cache_data(show_spinner=False)

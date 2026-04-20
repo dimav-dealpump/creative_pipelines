@@ -899,6 +899,52 @@ class AssetDatabase:
                     clip_path.unlink()
                 cur.execute("DELETE FROM assets WHERE id = %s;", (str(asset_id),))
 
+    def list_all_asset_refs(self) -> list[tuple[uuid.UUID, str, str]]:
+        """Return (id, file_path, filename) for every asset — lightweight scan for prune."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT id, file_path, filename FROM assets;")
+            return [(row[0], row[1], row[2]) for row in cur.fetchall()]
+
+    def list_all_source_video_refs(self) -> list[tuple[uuid.UUID, str, str]]:
+        """Return (id, file_path, filename) for every source video."""
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT id, file_path, filename FROM source_videos;")
+            return [(row[0], row[1], row[2]) for row in cur.fetchall()]
+
+    def delete_assets_bulk(self, asset_ids: list[uuid.UUID]) -> int:
+        """Delete many asset rows in a single statement. Returns rowcount.
+
+        Cascades to asset_keyframes and asset_characters. Does not touch files
+        on disk — this helper is intended for pruning rows whose files are
+        already missing.
+        """
+        if not asset_ids:
+            return 0
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM assets WHERE id = ANY(%s::uuid[]);",
+                ([str(i) for i in asset_ids],),
+            )
+            return cur.rowcount
+
+    def delete_source_videos_bulk(self, source_video_ids: list[uuid.UUID]) -> int:
+        """Delete many source_video rows in a single statement. Returns rowcount.
+
+        assets.source_video_id is ON DELETE SET NULL, so scene rows are kept.
+        """
+        if not source_video_ids:
+            return 0
+        with self._conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "DELETE FROM source_videos WHERE id = ANY(%s::uuid[]);",
+                ([str(i) for i in source_video_ids],),
+            )
+            return cur.rowcount
+
     def list_assets(self, page: int = 1, page_size: int = 20) -> list[AssetRecord]:
         """Return assets paginated, ordered by created_at descending."""
         offset = (page - 1) * page_size
