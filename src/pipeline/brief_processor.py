@@ -141,8 +141,22 @@ class CreativeBrief:
     target_cut_duration: float | None = None
     character_id: UUID | None = None
     character_consistency: bool = False
+    verbatim: bool = False
 
     def __post_init__(self) -> None:
+        if self.verbatim:
+            if self.brief_text:
+                raise ValueError(
+                    "verbatim mode uses hook_text/body_text/cta_text, not brief_text"
+                )
+            if not (self.hook_text or self.body_text or self.cta_text):
+                raise ValueError(
+                    "verbatim mode requires at least one of hook_text/body_text/cta_text"
+                )
+            if self.tts_model != "eleven_v3":
+                raise ValueError(
+                    "verbatim mode requires tts_model='eleven_v3' (audio tags need V3)"
+                )
         if not self.brief_text and not self.hook_text:
             raise ValueError("Provide either brief_text or hook_text/body_text/cta_text")
         if self.duration_target <= 0:
