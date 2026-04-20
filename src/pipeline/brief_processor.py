@@ -17,6 +17,20 @@ VALID_ANCHOR_MODES = ("first_clip", "reference_clip", "average")
 
 logger = logging.getLogger(__name__)
 
+
+class VerbatimDriftError(ValueError):
+    """LLM altered the user's spoken words in verbatim mode."""
+
+    def __init__(self, user_text: str, annotated_text: str, segment_type: str) -> None:
+        self.user_text = user_text
+        self.annotated_text = annotated_text
+        self.segment_type = segment_type
+        super().__init__(
+            f"Verbatim drift in {segment_type} segment: "
+            f"expected {user_text!r}, got {annotated_text!r} after normalization"
+        )
+
+
 _PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "brief_processor.md"
 _PROMPT_V3_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "brief_processor_v3.md"
 
