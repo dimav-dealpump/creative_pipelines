@@ -74,3 +74,13 @@ class TestCreativeBriefVerbatimValidation:
             tts_model="eleven_multilingual_v2",
         )
         assert brief.tts_model == "eleven_multilingual_v2"
+
+    def test_verbatim_true_with_body_only_accepted(self):
+        brief = CreativeBrief(verbatim=True, body_text="body text")
+        assert brief.verbatim is True
+        assert brief.body_text == "body text"
+
+    def test_verbatim_true_with_cta_only_accepted(self):
+        brief = CreativeBrief(verbatim=True, cta_text="cta text")
+        assert brief.verbatim is True
+        assert brief.cta_text == "cta text"
