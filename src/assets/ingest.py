@@ -31,6 +31,7 @@ from src.assets.database import (
 from src.assets.embeddings import EmbeddingService
 
 if TYPE_CHECKING:
+    from src.assets.captioner import AssetCaptioner
     from src.assets.drive import DriveConnector, DriveVideoInfo
     from src.assets.face_detector import FaceDetector
 
@@ -251,6 +252,7 @@ class AssetIngestor:
         assets_dir: Path | str,
         drive_connector: DriveConnector | None = None,
         face_detector: FaceDetector | None = None,
+        captioner: "AssetCaptioner | None" = None,
     ) -> None:
         self.db = db
         self.embedding_service = embedding_service
@@ -262,6 +264,7 @@ class AssetIngestor:
         self._desc_embeddings: dict[str, np.ndarray] | None = None
         self.drive = drive_connector
         self.face_detector = face_detector
+        self.captioner = captioner
 
     def _get_desc_embeddings(self) -> dict[str, np.ndarray]:
         """Lazily compute and cache description embeddings for auto-tagging."""
@@ -371,6 +374,31 @@ class AssetIngestor:
                 "Created Unknown Character %s from %d unmatched face(s)",
                 char_id, len(indices),
             )
+
+    def _caption_and_embed(
+        self,
+        keyframes_pil: list,
+        metadata: dict,
+    ) -> "tuple[str | None, np.ndarray | None]":
+        """Run captioner + embed_text on the resulting caption.
+
+        Returns (None, None) if captioner is unset OR if the captioner
+        raises OR if embed_text raises. Failures are logged, not raised,
+        so ingest never aborts over a caption miss (Invariant #2).
+        """
+        if self.captioner is None:
+            return None, None
+        try:
+            caption_text = self.captioner.caption_asset(keyframes_pil, metadata)
+        except Exception:
+            logger.exception("captioner failed for asset at metadata=%s", metadata)
+            return None, None
+        try:
+            caption_embedding = self.embedding_service.embed_text(caption_text)
+        except Exception:
+            logger.exception("embed_text failed for caption %r", caption_text)
+            return None, None
+        return caption_text, caption_embedding
 
     def auto_tag(
         self,
@@ -498,6 +526,20 @@ class AssetIngestor:
             auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings[:3])
             all_tags = list(set((tags or []) + auto_tags))
 
+            # Dense-caption generation (opt-in via injected captioner; no-op when None).
+            caption_text, caption_embedding = None, None
+            if self.captioner is not None:
+                from src.assets.embeddings import extract_frames
+                cap_frames = extract_frames(scene_path, num_frames=3)
+                caption_text, caption_embedding = self._caption_and_embed(
+                    cap_frames,
+                    metadata={
+                        "scene_type": scene_type,
+                        "tags": all_tags,
+                        "duration_sec": scene_meta["duration_seconds"],
+                    },
+                )
+
             # Create asset record with aggregate embeddings
             asset_record = AssetRecord(
                 file_path=str(scene_path),
@@ -516,6 +558,8 @@ class AssetIngestor:
                 scene_type=scene_type,
                 tags=all_tags,
                 source=source,
+                caption_text=caption_text,
+                caption_embedding=caption_embedding,
             )
             asset_id = self.db.insert_asset(asset_record)
 
@@ -659,6 +703,20 @@ class AssetIngestor:
                 auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings[:3])
                 all_tags = list(set((tags or []) + auto_tags))
 
+                # Dense-caption generation (opt-in via injected captioner; no-op when None).
+                caption_text, caption_embedding = None, None
+                if self.captioner is not None:
+                    from src.assets.embeddings import extract_frames
+                    cap_frames = extract_frames(scene_path, num_frames=3)
+                    caption_text, caption_embedding = self._caption_and_embed(
+                        cap_frames,
+                        metadata={
+                            "scene_type": scene_type,
+                            "tags": all_tags,
+                            "duration_sec": scene_meta["duration_seconds"],
+                        },
+                    )
+
                 asset_record = AssetRecord(
                     file_path=str(scene_path), filename=scene_filename,
                     source_video_id=source_video_id, scene_index=i,
@@ -669,6 +727,8 @@ class AssetIngestor:
                     content_embedding=embeddings.content_embedding,
                     style_embedding=embeddings.style_embedding,
                     scene_type=scene_type, tags=all_tags, source=source,
+                    caption_text=caption_text,
+                    caption_embedding=caption_embedding,
                 )
                 asset_id = self.db.insert_asset(asset_record)
 
@@ -890,6 +950,20 @@ class AssetIngestor:
                 auto_tags = self.auto_tag(frame_embeddings=embeddings.keyframe_embeddings[:3])
                 all_tags = list(set((tags or []) + auto_tags))
 
+                # Dense-caption generation (opt-in via injected captioner; no-op when None).
+                caption_text, caption_embedding = None, None
+                if self.captioner is not None:
+                    from src.assets.embeddings import extract_frames
+                    cap_frames = extract_frames(scene_path, num_frames=3)
+                    caption_text, caption_embedding = self._caption_and_embed(
+                        cap_frames,
+                        metadata={
+                            "scene_type": None,
+                            "tags": all_tags,
+                            "duration_sec": scene_meta["duration_seconds"],
+                        },
+                    )
+
                 asset_record = AssetRecord(
                     file_path=str(scene_path),
                     filename=scene_filename,
@@ -906,6 +980,8 @@ class AssetIngestor:
                     style_embedding=embeddings.style_embedding,
                     tags=all_tags,
                     source=source,
+                    caption_text=caption_text,
+                    caption_embedding=caption_embedding,
                 )
                 asset_id = self.db.insert_asset(asset_record)
 

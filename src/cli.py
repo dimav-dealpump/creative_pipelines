@@ -877,7 +877,10 @@ def cmd_ingest_file(args: argparse.Namespace) -> None:
     try:
         database.migrate()
         embedding_service = EmbeddingService()
-        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+        ingestor = AssetIngestor(
+            database, embedding_service, settings.assets_dir,
+            captioner=_make_captioner(),
+        )
 
         try:
             result = ingestor.ingest_file(
@@ -994,7 +997,10 @@ def cmd_ingest_directory(args: argparse.Namespace) -> None:
     try:
         database.migrate()
         embedding_service = EmbeddingService()
-        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+        ingestor = AssetIngestor(
+            database, embedding_service, settings.assets_dir,
+            captioner=_make_captioner(),
+        )
 
         try:
             results = ingestor.ingest_directory(
@@ -1041,7 +1047,10 @@ def cmd_ingest_precut(args: argparse.Namespace) -> None:
     try:
         database.migrate()
         embedding_service = EmbeddingService()
-        ingestor = AssetIngestor(database, embedding_service, settings.assets_dir)
+        ingestor = AssetIngestor(
+            database, embedding_service, settings.assets_dir,
+            captioner=_make_captioner(),
+        )
 
         try:
             asset_ids = ingestor.ingest_precut_clips(
@@ -1183,6 +1192,32 @@ def _make_face_detector():
         return None
 
 
+def _make_captioner():
+    """Construct AssetCaptioner when caption retrieval is enabled, else None."""
+    from src.config import settings as _settings
+
+    if not getattr(_settings, "enable_caption_retrieval", False):
+        return None
+    api_key = getattr(_settings, "gemini_api_key", "")
+    if not api_key:
+        return None
+    try:
+        from src.assets.captioner import AssetCaptioner
+        from google import genai
+        client = genai.Client(api_key=api_key)
+        return AssetCaptioner(
+            genai_client=client,
+            prompt_path="prompts/asset_captioner.md",
+            model=getattr(_settings, "asset_captioner_model", "gemini-2.5-flash"),
+        )
+    except Exception:
+        import logging as _logging
+        _logging.getLogger(__name__).exception(
+            "AssetCaptioner init failed — continuing without caption generation"
+        )
+        return None
+
+
 def cmd_drive_auth() -> None:
     """Authenticate with Google Drive via OAuth2."""
     connector, database = _get_drive_connector()
@@ -1266,6 +1301,7 @@ def cmd_drive_ingest(args: argparse.Namespace) -> None:
             db=connector.db, embedding_service=embedding_service,
             assets_dir=settings.assets_dir, drive_connector=connector,
             face_detector=_make_face_detector(),
+            captioner=_make_captioner(),
         )
         result = ingestor.ingest_from_drive(
             args.file, scene_type=args.scene_type, tags=args.tags,
@@ -1306,6 +1342,7 @@ def cmd_drive_ingest_folder(args: argparse.Namespace) -> None:
             db=connector.db, embedding_service=embedding_service,
             assets_dir=settings.assets_dir, drive_connector=connector,
             face_detector=_make_face_detector(),
+            captioner=_make_captioner(),
         )
         results = ingestor.ingest_drive_folder(
             folder_id=args.folder, recursive=args.recursive,
