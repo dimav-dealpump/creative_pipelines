@@ -108,18 +108,26 @@ def _save_step2_form() -> None:
     segments = st.session_state.get("processed_brief")
     if not segments:
         return
+    char_on = bool(
+        st.session_state.get("character_consistency")
+        and st.session_state.get("selected_character_id")
+    )
     saved = []
     for i in range(len(segments.segments)):
-        saved.append({
+        entry = {
             "text": st.session_state.get(f"seg_text_{i}", ""),
             "queries": st.session_state.get(f"seg_queries_{i}", ""),
             "duration": st.session_state.get(f"seg_duration_{i}", 5.0),
             "style_hint": st.session_state.get(f"seg_style_{i}", ""),
-            "requires_character": st.session_state.get(
+        }
+        # Only persist requires_character while character mode is on. When off,
+        # _seg_form_val falls back to the LLM pre-fill on seg.requires_character.
+        if char_on:
+            entry["requires_character"] = st.session_state.get(
                 f"seg_requires_char_{i}",
                 segments.segments[i].requires_character,
-            ),
-        })
+            )
+        saved.append(entry)
     st.session_state["_form_segments"] = saved
 
 
@@ -887,9 +895,15 @@ def _render_step2() -> None:
                 value=_seg_form_val(i, "style_hint", seg.visual_style_hint),
                 key=f"seg_style_{i}",
             )
+            # Streamlit ignores `value=` once a key exists in session_state,
+            # so pre-clear the key when character mode is off. This makes the
+            # displayed checkbox match runtime (character retrieval is skipped
+            # unless the user opted in via Step 1).
+            if not char_consistency_on:
+                st.session_state[f"seg_requires_char_{i}"] = False
             requires_character = st.checkbox(
                 "Use character footage for this segment",
-                value=bool(saved_req_char),
+                value=bool(saved_req_char) and char_consistency_on,
                 key=f"seg_requires_char_{i}",
                 help=(
                     "When character consistency is enabled in Step 1, the chosen "
@@ -904,7 +918,7 @@ def _render_step2() -> None:
                 "duration": duration,
                 "style_hint": style_hint,
                 "type": seg.segment_type,
-                "requires_character": requires_character,
+                "requires_character": requires_character and char_consistency_on,
             })
 
     # Full script preview
