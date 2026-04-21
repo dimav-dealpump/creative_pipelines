@@ -149,6 +149,7 @@ class CreativeBrief:
     character_id: UUID | None = None
     character_consistency: bool = False
     verbatim: bool = False
+    script_aware_rewrite: bool = False  # pre-TTS rewrite of segments with weak library coverage
 
     def __post_init__(self) -> None:
         if self.verbatim:
