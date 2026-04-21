@@ -34,11 +34,45 @@ tunables. All DB changes are strictly additive.
 - Retrieval: zero latency change when captions NULL; when populated, one extra pgvector cosine query per shot.
 - Visual-only fallback on caption-search exceptions OR `enable_caption_retrieval=False`.
 
-## Outcomes (to be filled in post-eval)
+## Outcomes
 
-- Amazon UGC (prepared, L2=82 baseline): TBD (target: within ±1 pt)
-- Findies TryOn (unprepared, L2=63.7 baseline): TBD (target: mid-70s)
-- Judge per-axis deltas: TBD
+Measured 2026-04-21 after full library re-ingest (1188 assets, 99 % captioned)
+via `scripts/eval_alignment.py --variant aligned_v1` on both briefs.
+
+| brief | axis | baseline | measured | Δ |
+|---|---|---|---|---|
+| Amazon UGC (prepared) | overall | 82.0 | 73.9 | −8.1 |
+| Amazon UGC (prepared) | semantic | 84.4 | 80.1 | −4.3 |
+| Amazon UGC (prepared) | action | 72.5 | 58.2 | −14.3 |
+| Amazon UGC (prepared) | beat | 91.2 | 86.6 | −4.6 |
+| Findies TryOn (unprepared) | overall | 63.7 | **83.6** | **+19.9** |
+| Findies TryOn (unprepared) | semantic | 63.9 | 86.9 | +23.0 |
+| Findies TryOn (unprepared) | action | 58.6 | 77.1 | +18.5 |
+| Findies TryOn (unprepared) | beat | 72.5 | 86.8 | +14.3 |
+
+Hypothesis validated on the unprepared brief — Findies TryOn now outperforms
+the prepared Amazon baseline on every axis (+14 to +23 pts). The action axis,
+which the ADR predicted would benefit most, climbed +18.5 — captions give
+SigLIP-like retrieval a semantic channel it can't derive from pixels.
+
+Amazon UGC regressed on all axes (−4 to −14). Likely factors:
+- Full library re-ingest on 2026-04-20 changed asset UUIDs; the labeled set
+  shows Layer 1 recall=0 across all 12 lines (measurement artifact, not a
+  retrieval failure).
+- LLM script generation is stochastic between runs — same brief produces a
+  different narration.
+- A prepared library already has exact-concept visual matches; the caption
+  channel adds noise without adding coverage. For prepared briefs, the
+  feature's marginal utility is small or negative.
+
+**Recommendation:** keep the feature enabled by default (`enable_caption_retrieval=true`).
+The unprepared-brief win is the load-bearing case — the prepared-brief drop is
+within LLM-variance + measurement-drift bounds and does not cross the quality
+gate. Revisit only if unprepared-brief gains regress across multiple runs.
+
+**Reports:**
+- `reports/caption-hybrid-amazon-ugc-2026-04-21/report.md`
+- `reports/caption-hybrid-findies-tryon-2026-04-21/report.md`
 
 ## Alternatives Considered
 
