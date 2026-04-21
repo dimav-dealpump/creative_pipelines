@@ -84,3 +84,28 @@ def test_evaluate_coverage_sorts_weakest_first():
 def test_evaluate_coverage_at_threshold_passes():
     sa = _FakeSA(_FakeSegment("edge"), [0.55])
     assert evaluate_coverage([sa], threshold=0.55) == []
+
+
+from pathlib import Path
+
+
+def test_script_aware_prompt_file_exists():
+    assert Path("prompts/script_aware_rewrite.md").is_file()
+
+
+def test_script_aware_prompt_has_required_placeholders():
+    content = Path("prompts/script_aware_rewrite.md").read_text()
+    for placeholder in (
+        "{original_segment}",
+        "{segment_type}",
+        "{top_k_captions}",
+        "{style_guidance}",
+        "{character_hint}",
+    ):
+        assert placeholder in content, f"missing placeholder {placeholder}"
+
+
+def test_script_aware_prompt_demands_query_drift():
+    content = Path("prompts/script_aware_rewrite.md").read_text().lower()
+    assert "visual_search_queries" in content
+    assert "must differ" in content or "cannot be identical" in content or "new queries" in content
