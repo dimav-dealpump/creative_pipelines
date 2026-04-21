@@ -3,6 +3,7 @@
 ## Pipeline Features
 
 - [x] **Verbatim mode for brief processor (2026-04-20)** — opt-in `CreativeBrief.verbatim=True` preserves user words exactly while LLM adds V3 audio tags + `visual_search_queries`. Post-hoc drift check hard-fails on any word or punctuation change. CLI `--verbatim` flag + Streamlit checkbox. Design: `docs/superpowers/specs/2026-04-20-verbatim-brief-mode-design.md`.
+- [x] **Script-aware assembly — Option D (2026-04-21, on feature branch)** — opt-in pre-TTS rewrite loop detects script segments with weak library coverage and rewrites them using top-K captions of near-miss candidates. Composable with FAST or ALIGNED via `CreativeBrief.script_aware_rewrite`. Phase A embedding-threshold ships on flag; Phase B LLM coverage judge is built but ships off (enable via `settings.enable_script_aware_judge`). Smoke on Findies TryOn: 4/4 weak segments rewritten, 3/4 scores improved, ~$0.002/brief. Threshold calibrated to 0.18 (SigLIP sims on this library cluster 0.12–0.22). Design: `docs/superpowers/specs/2026-04-21-script-aware-assembly-design.md`, ADR-014, branch `feature/script-aware-assembly` (unmerged).
 
 ## Validated
 
