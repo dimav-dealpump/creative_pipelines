@@ -150,3 +150,21 @@ def test_runner_script_aware_degrades_on_selector_exception(
     assert result.decisions == []
     # Rewriter should NOT have been built (we bailed before that)
     mk_rw.assert_not_called()
+
+
+def test_flag_off_pipeline_invokes_no_script_aware_calls(minimal_brief, minimal_processed):
+    """With flag off, run_script_aware_rewrite short-circuits before building
+    the rewriter AND before any pre-TTS retrieval call."""
+    minimal_brief.script_aware_rewrite = False
+    runner = _build_patched_runner()
+    runner.asset_selector = MagicMock()
+
+    with patch("src.ui.pipeline_runner._build_script_aware_rewriter") as mk_rw:
+        result = runner.run_script_aware_rewrite(minimal_processed, minimal_brief)
+
+    assert result.total_rewrites == 0
+    assert result.decisions == []
+    assert result.flagged_segment_ids == set()
+    runner.asset_selector.select.assert_not_called()
+    runner.asset_selector._select_for_segment.assert_not_called()
+    mk_rw.assert_not_called()
