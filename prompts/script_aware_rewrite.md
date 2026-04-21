@@ -33,7 +33,7 @@ tone, or other segments — only this one segment.
 ## Output format (JSON, no markdown fences, no commentary)
 
 ```json
-{"segment_text": "...", "visual_search_queries": ["...", "..."]}
+{{"segment_text": "...", "visual_search_queries": ["...", "..."]}}
 ```
 
 Hard rules:

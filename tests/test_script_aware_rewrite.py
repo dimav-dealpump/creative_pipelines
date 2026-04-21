@@ -109,3 +109,67 @@ def test_script_aware_prompt_demands_query_drift():
     content = Path("prompts/script_aware_rewrite.md").read_text().lower()
     assert "visual_search_queries" in content
     assert "must differ" in content or "cannot be identical" in content or "new queries" in content
+
+
+from unittest.mock import MagicMock
+
+from src.pipeline.script_aware_rewrite import ScriptAwareRewriter
+
+
+def _make_llm(response_text: str, cost: float = 0.001):
+    llm = MagicMock()
+    resp = MagicMock()
+    resp.text = response_text
+    resp.cost_usd = cost
+    llm.complete.return_value = resp
+    return llm
+
+
+def test_rewriter_returns_parsed_json():
+    llm = _make_llm(
+        '{"segment_text": "new text", "visual_search_queries": ["a", "b"]}'
+    )
+    rw = ScriptAwareRewriter(llm_provider=llm, prompt_path="prompts/script_aware_rewrite.md")
+    out = rw.rewrite(
+        original_segment="orig",
+        segment_type="body",
+        top_k_captions=["cap1", "cap2"],
+        style_guidance="hype",
+        character_hint="",
+    )
+    assert out.new_text == "new text"
+    assert out.new_queries == ["a", "b"]
+    assert out.cost_usd > 0
+
+
+def test_rewriter_rejects_non_json():
+    llm = _make_llm("not json at all")
+    rw = ScriptAwareRewriter(llm_provider=llm, prompt_path="prompts/script_aware_rewrite.md")
+    out = rw.rewrite(
+        original_segment="orig", segment_type="body",
+        top_k_captions=[], style_guidance="", character_hint="",
+    )
+    assert out is None
+
+
+def test_rewriter_rejects_missing_keys():
+    llm = _make_llm('{"segment_text": "only text"}')
+    rw = ScriptAwareRewriter(llm_provider=llm, prompt_path="prompts/script_aware_rewrite.md")
+    out = rw.rewrite(
+        original_segment="orig", segment_type="body",
+        top_k_captions=[], style_guidance="", character_hint="",
+    )
+    assert out is None
+
+
+def test_rewriter_strips_markdown_fences():
+    llm = _make_llm(
+        '```json\n{"segment_text": "t", "visual_search_queries": ["q"]}\n```'
+    )
+    rw = ScriptAwareRewriter(llm_provider=llm, prompt_path="prompts/script_aware_rewrite.md")
+    out = rw.rewrite(
+        original_segment="orig", segment_type="body",
+        top_k_captions=[], style_guidance="", character_hint="",
+    )
+    assert out is not None
+    assert out.new_text == "t"
