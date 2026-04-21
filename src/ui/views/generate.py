@@ -64,6 +64,7 @@ def _save_step1_form() -> None:
     st.session_state["_form"] = {
         "brief_mode": st.session_state.get("brief_mode", "Structured"),
         "verbatim_mode": st.session_state.get("verbatim_mode", False),
+        "script_aware_mode": st.session_state.get("script_aware_mode", False),
         "hook_text": st.session_state.get("hook_text", ""),
         "body_text": st.session_state.get("body_text", ""),
         "cta_text": st.session_state.get("cta_text", ""),
@@ -447,6 +448,7 @@ def _build_brief() -> CreativeBrief:
         kwargs["character_id"] = st.session_state["selected_character_id"]
 
     kwargs["verbatim"] = bool(st.session_state.get("verbatim_mode", False))
+    kwargs["script_aware_rewrite"] = bool(st.session_state.get("script_aware_mode", False))
 
     return CreativeBrief(**kwargs)
 
@@ -564,6 +566,18 @@ def _render_step1() -> None:
             "Switching to Structured mode."
         )
         st.session_state["brief_mode"] = "Structured"
+
+    st.checkbox(
+        "Script-aware assembly (rewrite weak segments before TTS)",
+        value=bool(st.session_state.get("script_aware_mode", False)),
+        key="script_aware_mode",
+        help=(
+            "Before generating audio, check whether the library has strong "
+            "matches for each segment. Segments with weak coverage are "
+            "rewritten toward concepts the library can actually show. "
+            "Adds ~2-5 s and a few cents per brief. Off by default."
+        ),
+    )
 
     if st.session_state.get("brief_mode") == "Free-form" and not st.session_state.get("verbatim_mode", False):
         st.text_area(
