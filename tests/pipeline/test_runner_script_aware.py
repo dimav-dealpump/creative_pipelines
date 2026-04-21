@@ -131,3 +131,22 @@ def test_apply_flagged_review_noop_on_empty_set():
 
     _apply_flagged_review(selection, set())
     assert sa.needs_review is False
+
+
+def test_runner_script_aware_degrades_on_selector_exception(
+    minimal_brief, minimal_processed,
+):
+    """If pre-TTS retrieval raises, return empty result rather than crash."""
+    minimal_brief.script_aware_rewrite = True
+    runner = _build_patched_runner()
+    runner.asset_selector = MagicMock()
+    runner.asset_selector.select.side_effect = RuntimeError("DB down")
+    runner.asset_selector.candidates_per_query = 10
+
+    with patch("src.ui.pipeline_runner._build_script_aware_rewriter") as mk_rw:
+        result = runner.run_script_aware_rewrite(minimal_processed, minimal_brief)
+
+    assert result.total_rewrites == 0
+    assert result.decisions == []
+    # Rewriter should NOT have been built (we bailed before that)
+    mk_rw.assert_not_called()

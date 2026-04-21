@@ -343,11 +343,20 @@ class PipelineRunner:
             )
 
         character_id = brief.character_id if brief.character_consistency else None
-        pre_sel = self.asset_selector.select(
-            processed.segments, processed.style_config,
-            self.database, self.embedding_service,
-            character_id=character_id,
-        )
+        try:
+            pre_sel = self.asset_selector.select(
+                processed.segments, processed.style_config,
+                self.database, self.embedding_service,
+                character_id=character_id,
+            )
+        except Exception:
+            logger.warning(
+                "script-aware pre-TTS retrieval failed; skipping rewrite loop",
+                exc_info=True,
+            )
+            return ScriptAwareRewriteResult(
+                decisions=[], total_rewrites=0, total_cost_usd=0.0,
+            )
 
         rewriter = _build_script_aware_rewriter()
 
