@@ -41,14 +41,45 @@ def _segment_max_score(sa) -> float:
     return max(scores) if scores else 0.0
 
 
-def evaluate_coverage(segment_assets, threshold: float):
-    """Return the subset of segment_assets whose best clip scores below threshold.
+def evaluate_coverage(
+    segment_assets,
+    threshold: float,
+    *,
+    judge: "CoverageJudge | None" = None,
+    judge_band: float = 0.0,
+    text_fn=None,
+    captions_fn=None,
+):
+    """Phase A: threshold filter; Phase B: judge-band consultation.
 
-    Output is sorted worst-first so downstream rewriters address the
-    biggest coverage gaps first. Pure function — no side effects.
-    Phase B will add an optional ``judge`` parameter; Phase A ignores it.
+    When ``judge`` is given, segment scores in ``[threshold - judge_band,
+    threshold + judge_band]`` consult the judge. Scores strictly below
+    ``threshold - judge_band`` bypass the judge (clearly weak). Scores
+    above ``threshold + judge_band`` are always strong.
+
+    ``text_fn(sa) -> str`` and ``captions_fn(sa) -> list[str]`` are required
+    when ``judge`` is given.
     """
-    weak = [sa for sa in segment_assets if _segment_max_score(sa) < threshold]
+    weak: list = []
+    for sa in segment_assets:
+        score = _segment_max_score(sa)
+        if judge is None:
+            if score < threshold:
+                weak.append(sa)
+            continue
+        low = threshold - judge_band
+        high = threshold + judge_band
+        if score < low:
+            weak.append(sa)
+        elif score > high:
+            continue
+        else:
+            verdict = judge.judge(
+                segment_text=text_fn(sa),
+                captions=captions_fn(sa),
+            )
+            if verdict == "weak":
+                weak.append(sa)
     weak.sort(key=_segment_max_score)
     return weak
 
@@ -289,3 +320,33 @@ def run_script_aware_loop(
         total_cost_usd=total_cost,
         flagged_segment_ids=flagged,
     )
+
+
+class CoverageJudge:
+    """Calls Gemini Flash to decide strong/weak on a borderline segment.
+
+    Conservative default: any answer that isn't exactly 'strong'
+    (after lowercase + strip) is treated as 'weak'.
+    """
+
+    def __init__(self, llm_provider, prompt_path: str):
+        self._llm = llm_provider
+        self._prompt = Path(prompt_path).read_text()
+
+    def judge(self, *, segment_text: str, captions: list[str]) -> str:
+        user_prompt = self._prompt.format(
+            segment_text=segment_text,
+            captions="\n".join(f"- {c}" for c in captions) or "- (none)",
+        )
+        try:
+            parsed, _cost = self._llm.call(
+                "Output ONE JSON object with key 'verdict'. No commentary.",
+                user_prompt,
+            )
+        except Exception:
+            logger.warning("script-aware judge LLM call failed", exc_info=True)
+            return "weak"
+        if not isinstance(parsed, dict):
+            return "weak"
+        verdict = str(parsed.get("verdict", "")).strip().lower()
+        return "strong" if verdict == "strong" else "weak"

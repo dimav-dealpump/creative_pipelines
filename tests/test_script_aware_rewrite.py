@@ -377,3 +377,68 @@ def test_loop_handles_selector_exception_gracefully():
     assert by_id["s2"].rewritten_text == "new2"
     # Cost still accounted for BOTH LLM calls.
     assert result.total_cost_usd == pytest.approx(0.002)
+
+
+from src.pipeline.script_aware_rewrite import CoverageJudge
+
+
+def test_coverage_judge_parses_strong():
+    llm = _make_llm({"verdict": "strong"})
+    judge = CoverageJudge(llm_provider=llm, prompt_path="prompts/script_aware_judge.md")
+    assert judge.judge(segment_text="run on beach", captions=["beach runner"]) == "strong"
+
+
+def test_coverage_judge_parses_weak():
+    llm = _make_llm({"verdict": "weak"})
+    judge = CoverageJudge(llm_provider=llm, prompt_path="prompts/script_aware_judge.md")
+    assert judge.judge(segment_text="x", captions=[]) == "weak"
+
+
+def test_coverage_judge_unexpected_output_defaults_weak():
+    """Conservative default — if the judge answers anything odd, assume weak
+    so we bias toward rewriting rather than silently skipping."""
+    llm = _make_llm({"verdict": "maybe"})
+    judge = CoverageJudge(llm_provider=llm, prompt_path="prompts/script_aware_judge.md")
+    assert judge.judge(segment_text="x", captions=[]) == "weak"
+
+
+def test_coverage_judge_llm_exception_defaults_weak():
+    llm = _make_llm(None, raise_exc=RuntimeError("boom"))
+    judge = CoverageJudge(llm_provider=llm, prompt_path="prompts/script_aware_judge.md")
+    assert judge.judge(segment_text="x", captions=["c"]) == "weak"
+
+
+def test_evaluate_coverage_with_judge_borderline_consults_judge():
+    # Threshold 0.18, band 0.04 → borderline window [0.14, 0.22]
+    sa = _FakeSA(_FakeSegment("edge"), [0.16])  # inside borderline
+    judge = MagicMock()
+    judge.judge = MagicMock(return_value="weak")
+    result = evaluate_coverage(
+        [sa], threshold=0.18, judge=judge, judge_band=0.04,
+        text_fn=lambda sa_: "text", captions_fn=lambda sa_: ["cap-a"],
+    )
+    assert [w.segment.segment_id for w in result] == ["edge"]
+    judge.judge.assert_called_once()
+
+
+def test_evaluate_coverage_with_judge_strong_borderline_skipped():
+    sa = _FakeSA(_FakeSegment("edge"), [0.16])  # inside borderline
+    judge = MagicMock()
+    judge.judge = MagicMock(return_value="strong")
+    result = evaluate_coverage(
+        [sa], threshold=0.18, judge=judge, judge_band=0.04,
+        text_fn=lambda sa_: "text", captions_fn=lambda sa_: ["c"],
+    )
+    assert result == []
+
+
+def test_evaluate_coverage_with_judge_strong_weak_bypasses_judge():
+    """Scores well below threshold-band don't consult the judge."""
+    sa = _FakeSA(_FakeSegment("clearly-weak"), [0.10])  # below 0.18-0.04=0.14
+    judge = MagicMock()
+    result = evaluate_coverage(
+        [sa], threshold=0.18, judge=judge, judge_band=0.04,
+        text_fn=lambda sa_: "text", captions_fn=lambda sa_: ["c"],
+    )
+    assert len(result) == 1
+    judge.judge.assert_not_called()
