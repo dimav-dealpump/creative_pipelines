@@ -239,7 +239,31 @@ def run_script_aware_loop(
         segments_by_id[seg_id].segment_text = out.new_text
         segments_by_id[seg_id].visual_search_queries = out.new_queries
 
-        new_sa = selector._select_for_segment(segments_by_id[seg_id], **rescore_kwargs)
+        try:
+            new_sa = selector._select_for_segment(
+                segments_by_id[seg_id], **rescore_kwargs,
+            )
+        except Exception:
+            logger.warning(
+                "script-aware re-retrieval failed for segment %s; reverting rewrite",
+                seg_id,
+                exc_info=True,
+            )
+            # Revert the in-place mutation so downstream sees the original.
+            segments_by_id[seg_id].segment_text = original_text
+            segments_by_id[seg_id].visual_search_queries = original_queries
+            decisions.append(RewriteDecision(
+                segment_id=seg_id,
+                original_text=original_text,
+                rewritten_text=None,
+                original_max_score=original_max,
+                final_max_score=original_max,
+                top_k_captions=captions,
+                needs_review=True,
+            ))
+            flagged.add(seg_id)
+            continue
+
         final_max = _segment_max_score(new_sa)
         total_rewrites += 1
 

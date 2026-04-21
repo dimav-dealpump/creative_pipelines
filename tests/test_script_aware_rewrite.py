@@ -326,3 +326,48 @@ def test_loop_respects_budget():
     untouched = [d for d in result.decisions if d.rewritten_text is None]
     assert len(untouched) == 1
     assert untouched[0].needs_review is True
+
+
+def test_loop_handles_selector_exception_gracefully():
+    """If _select_for_segment raises, revert text/queries, flag needs_review, continue loop."""
+    from src.pipeline.script_aware_rewrite import RewriterOutput
+    sa1 = _make_sa("s1", "orig1", [0.30], ["cap1"])
+    sa2 = _make_sa("s2", "orig2", [0.30], ["cap2"])
+    processed = MagicMock(segments=[sa1.segment, sa2.segment])
+    selection = MagicMock(segment_assets=[sa1, sa2])
+
+    rw = _make_rewriter([
+        RewriterOutput(new_text="new1", new_queries=["new-q-1"], cost_usd=0.001),
+        RewriterOutput(new_text="new2", new_queries=["new-q-2"], cost_usd=0.001),
+    ])
+
+    # First segment's reselect raises; second succeeds.
+    call_count = {"n": 0}
+    def _reselect(segment):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise RuntimeError("database unreachable")
+        return _make_sa(segment.segment_id, segment.segment_text, [0.80], [])
+    selector = _make_selector(_reselect)
+
+    result = run_script_aware_loop(
+        processed=processed, pre_tts_selection=selection,
+        rewriter=rw, selector=selector,
+        threshold=0.55, max_rewrites=5,
+        rewrite_enabled=True, rescore_kwargs={},
+    )
+
+    # Loop survived the exception; second segment was rewritten.
+    assert result.total_rewrites == 1
+    # First segment reverted to originals.
+    assert sa1.segment.segment_text == "orig1"
+    assert sa1.segment.visual_search_queries == ["orig-q-1", "orig-q-2"]
+    # First segment flagged.
+    assert "s1" in result.flagged_segment_ids
+    # Both decisions present; first has rewritten_text=None.
+    by_id = {d.segment_id: d for d in result.decisions}
+    assert by_id["s1"].rewritten_text is None
+    assert by_id["s1"].needs_review is True
+    assert by_id["s2"].rewritten_text == "new2"
+    # Cost still accounted for BOTH LLM calls.
+    assert result.total_cost_usd == pytest.approx(0.002)
