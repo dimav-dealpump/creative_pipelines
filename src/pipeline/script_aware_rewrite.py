@@ -33,3 +33,21 @@ class ScriptAwareRewriteResult:
     total_rewrites: int
     total_cost_usd: float
     flagged_segment_ids: set[str] = field(default_factory=set)
+
+
+def _segment_max_score(sa) -> float:
+    """Best content-score among picked clips; 0.0 if none."""
+    scores = getattr(sa, "per_asset_content_scores", None) or []
+    return max(scores) if scores else 0.0
+
+
+def evaluate_coverage(segment_assets, threshold: float):
+    """Return the subset of segment_assets whose best clip scores below threshold.
+
+    Output is sorted worst-first so downstream rewriters address the
+    biggest coverage gaps first. Pure function — no side effects.
+    Phase B will add an optional ``judge`` parameter; Phase A ignores it.
+    """
+    weak = [sa for sa in segment_assets if _segment_max_score(sa) < threshold]
+    weak.sort(key=_segment_max_score)
+    return weak
