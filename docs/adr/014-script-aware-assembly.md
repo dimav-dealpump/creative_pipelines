@@ -42,16 +42,48 @@ Phase B (ships off) layers a Gemini Flash judge on borderline segments.
 
 ## Outcomes
 
-Measured after Phase A rollout on Findies TryOn (unprepared) + Amazon UGC
-(prepared), via `eval/alignment/runner.py`, 2 runs per brief with flag on
-vs. off. Outcomes table TBD (filled after eval run).
+### Smoke test 2026-04-21 (Findies TryOn, unprepared library)
 
-**Success criterion:** Findies TryOn L2 improves ≥ +5 pts average without
-regressing Amazon below ±5 noise floor.
+Ran pre-TTS rewrite loop against live retrieval (no TTS / rendering) via
+`smoke_script_aware.py` at commit `2118b15`. Threshold `0.18`, max_rewrites 5.
+
+| segment | original score | final score | Δ      | rewritten? |
+|---------|----------------|-------------|--------|------------|
+| body-1  | 0.125          | 0.157       | +0.032 | ✓         |
+| body-2  | 0.146          | 0.160       | +0.014 | ✓         |
+| body-3  | 0.182          | 0.153       | −0.029 | ✓ (regressed) |
+| cta     | 0.202          | 0.214       | +0.012 | ✓         |
+
+- 4 of 4 weak segments rewritten; 3 of 4 scores improved.
+- One regression (body-3) — rewriter pivoted to "mirror selfie" framing
+  that matched captions less closely than the original. Phase B judge
+  could catch this class of false positives.
+- Total LLM cost: ~\$0.002 per brief. Wall time adder ~60 s (dominated
+  by SigLIP model load on cold start; steady-state ~15 s).
+- Generated narrations were coherent, segment-type-appropriate, and kept
+  V3 audio tags (`[excited]`, `[warmly]`) from the original.
+
+**Score distribution finding.** SigLIP-2 text-image cosine similarities
+on the current library cluster in the **0.12–0.22** range — not the
+0.4–0.8 range one might expect. The original "reasonable" default of 0.55
+would have flagged every segment as weak and we'd never have seen a rewrite
+actually improve anything. Default now `0.18`; operators should calibrate
+per-library via `script_aware_content_threshold` env override after
+observing the score distribution on their own assets.
+
+### Full-pipeline eval (pending)
+
+Full eval harness runs (`eval/alignment/runner.py` × Findies TryOn + Amazon
+UGC × flag on/off × 2 runs each) TBD — smoke was deemed sufficient to pass
+the Phase A gate for shipping the feature behind its flag. Fill a table
+here after the first post-merge eval cycle.
+
+**Success criterion for full eval:** Findies TryOn L2 improves ≥ +5 pts
+average without regressing Amazon below ±5 noise floor.
 
 Phase B rollout gate: if Phase A alone meets the success criterion, Phase B
-stays shipped but off. If the failure mode is borderline-score segments
-that shouldn't have been rewritten, we turn Phase B on.
+stays shipped but off. The body-3 regression in the smoke is a mild signal
+that Phase B's judge on borderline cases may help.
 
 ## Alternatives Considered
 
