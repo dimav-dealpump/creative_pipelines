@@ -360,6 +360,16 @@ class PipelineRunner:
 
         rewriter = _build_script_aware_rewriter()
 
+        judge = None
+        if settings.enable_script_aware_judge:
+            from src.pipeline.llm_provider import GeminiProvider
+            from src.pipeline.script_aware_rewrite import CoverageJudge
+            judge_provider = GeminiProvider(model=settings.script_aware_judge_model)
+            judge = CoverageJudge(
+                llm_provider=judge_provider,
+                prompt_path="prompts/script_aware_judge.md",
+            )
+
         rescore_kwargs = dict(
             database=self.database,
             embedding_service=self.embedding_service,
@@ -379,6 +389,8 @@ class PipelineRunner:
             max_rewrites=settings.script_aware_max_rewrites,
             rewrite_enabled=True,
             rescore_kwargs=rescore_kwargs,
+            judge=judge,
+            judge_band=settings.script_aware_judge_band,
         )
         logger.info(
             "script-aware rewrite: total_rewrites=%d, cost_usd=%.4f, flagged=%s",

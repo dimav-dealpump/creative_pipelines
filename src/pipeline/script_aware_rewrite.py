@@ -185,6 +185,8 @@ def run_script_aware_loop(
     max_rewrites: int,
     rewrite_enabled: bool,
     rescore_kwargs: dict,
+    judge: "CoverageJudge | None" = None,
+    judge_band: float = 0.0,
 ) -> ScriptAwareRewriteResult:
     """Pre-TTS coverage check + bounded rewrite loop.
 
@@ -202,7 +204,15 @@ def run_script_aware_loop(
             decisions=[], total_rewrites=0, total_cost_usd=0.0,
         )
 
-    weak = evaluate_coverage(pre_tts_selection.segment_assets, threshold)
+    if judge is not None:
+        weak = evaluate_coverage(
+            pre_tts_selection.segment_assets, threshold,
+            judge=judge, judge_band=judge_band,
+            text_fn=lambda sa: sa.segment.segment_text,
+            captions_fn=_top_k_captions,
+        )
+    else:
+        weak = evaluate_coverage(pre_tts_selection.segment_assets, threshold)
     decisions: list[RewriteDecision] = []
     total_rewrites = 0
     total_cost = 0.0

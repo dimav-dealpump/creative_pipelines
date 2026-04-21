@@ -442,3 +442,29 @@ def test_evaluate_coverage_with_judge_strong_weak_bypasses_judge():
     )
     assert len(result) == 1
     judge.judge.assert_not_called()
+
+
+def test_loop_passes_judge_when_enabled():
+    """When judge is provided, evaluate_coverage uses judge-band for borderline segments."""
+    from src.pipeline.script_aware_rewrite import RewriterOutput
+    # Score 0.20 is inside [threshold=0.18 - band=0.04, 0.18 + 0.04] = [0.14, 0.22]
+    sa = _make_sa("s1", "orig", [0.20], ["cap"])
+    judge = MagicMock()
+    judge.judge = MagicMock(return_value="weak")
+    rw = _make_rewriter([
+        RewriterOutput(new_text="new", new_queries=["new-q"], cost_usd=0.001),
+    ])
+    selector = _make_selector(
+        lambda s: _make_sa(s.segment_id, s.segment_text, [0.80], [])
+    )
+
+    result = run_script_aware_loop(
+        processed=MagicMock(segments=[sa.segment]),
+        pre_tts_selection=MagicMock(segment_assets=[sa]),
+        rewriter=rw, selector=selector,
+        threshold=0.18, max_rewrites=5,
+        rewrite_enabled=True, rescore_kwargs={},
+        judge=judge, judge_band=0.04,
+    )
+    judge.judge.assert_called_once()
+    assert result.total_rewrites == 1
