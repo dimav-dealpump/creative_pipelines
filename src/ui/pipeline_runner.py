@@ -131,6 +131,33 @@ def _annotate_rewrites(
                 pass
 
 
+def _apply_flagged_review(selection, flagged_segment_ids: set[str]) -> None:
+    """Set needs_review=True on segment_assets whose segment_id is flagged.
+
+    Called from run_aligned_selection after the post-TTS selection is built.
+    """
+    if not flagged_segment_ids:
+        return
+    for sa in selection.segment_assets:
+        seg_id = getattr(getattr(sa, "segment", None), "segment_id", None)
+        if seg_id in flagged_segment_ids:
+            sa.needs_review = True
+
+
+def _build_script_aware_rewriter():
+    """Construct a ScriptAwareRewriter with the project's Gemini provider.
+
+    Extracted as a helper so integration tests can patch it.
+    """
+    from src.pipeline.llm_provider import GeminiProvider
+    from src.pipeline.script_aware_rewrite import ScriptAwareRewriter
+    provider = GeminiProvider(model=settings.llm_model or None)
+    return ScriptAwareRewriter(
+        llm_provider=provider,
+        prompt_path="prompts/script_aware_rewrite.md",
+    )
+
+
 # Re-export pipeline types for UI pages (so pages never import pipeline internals)
 __all__ = [
     "PipelineRunner",
@@ -288,6 +315,67 @@ class PipelineRunner:
     def process_brief(self, brief: CreativeBrief) -> ProcessedBrief:
         """Parse and validate a creative brief."""
         return self.brief_processor.process(brief)
+
+    def run_script_aware_rewrite(
+        self,
+        processed: ProcessedBrief,
+        brief: CreativeBrief,
+    ):
+        """Pre-TTS coverage check + bounded rewrite loop.
+
+        Returns a ScriptAwareRewriteResult. Mutates processed.segments in place
+        for rewritten segments. Caller propagates
+        ``result.flagged_segment_ids`` to the final SegmentAssets via
+        run_aligned_selection(..., flagged_segment_ids=...).
+
+        No-op when brief.script_aware_rewrite is False AND
+        settings.enable_script_aware_rewrite is False.
+        """
+        from src.pipeline.script_aware_rewrite import (
+            ScriptAwareRewriteResult,
+            run_script_aware_loop,
+        )
+        flag_on = bool(getattr(brief, "script_aware_rewrite", False)) \
+                  or settings.enable_script_aware_rewrite
+        if not flag_on:
+            return ScriptAwareRewriteResult(
+                decisions=[], total_rewrites=0, total_cost_usd=0.0,
+            )
+
+        character_id = brief.character_id if brief.character_consistency else None
+        pre_sel = self.asset_selector.select(
+            processed.segments, processed.style_config,
+            self.database, self.embedding_service,
+            character_id=character_id,
+        )
+
+        rewriter = _build_script_aware_rewriter()
+
+        rescore_kwargs = dict(
+            database=self.database,
+            embedding_service=self.embedding_service,
+            style_anchor=getattr(pre_sel, "style_anchor_embedding", None),
+            style_consistency=processed.style_config.consistency,
+            selected_asset_ids=set(),
+            candidates_per_query=self.asset_selector.candidates_per_query,
+            character_id=character_id,
+        )
+
+        result = run_script_aware_loop(
+            processed=processed,
+            pre_tts_selection=pre_sel,
+            rewriter=rewriter,
+            selector=self.asset_selector,
+            threshold=settings.script_aware_content_threshold,
+            max_rewrites=settings.script_aware_max_rewrites,
+            rewrite_enabled=True,
+            rescore_kwargs=rescore_kwargs,
+        )
+        logger.info(
+            "script-aware rewrite: total_rewrites=%d, cost_usd=%.4f, flagged=%s",
+            result.total_rewrites, result.total_cost_usd, result.flagged_segment_ids,
+        )
+        return result
 
     def plan_shots(
         self,
@@ -550,6 +638,7 @@ class PipelineRunner:
         voiceover_result: VoiceoverResult,
         brief: CreativeBrief,
         progress_callback: Callable[[str, str | None], None] | None = None,
+        flagged_segment_ids: set[str] | None = None,
     ) -> tuple[SelectionResult, VoiceoverResult, ProcessedBrief, object]:
         """Unified entry point for the selection phase.
 
@@ -558,16 +647,23 @@ class PipelineRunner:
 
         Returns ``(selection, voiceover_result, processed, shot_plan)`` in all
         cases; ``shot_plan`` is ``None`` for non-ALIGNED tiers.
+
+        ``flagged_segment_ids`` are forwarded from the pre-TTS script-aware
+        rewrite pass (see ``run_script_aware_rewrite``); the matching
+        ``SegmentAssets`` in the final selection get ``needs_review=True``.
         """
         from src.config import PipelineTier
         if self.tier == PipelineTier.ALIGNED:
-            return self._attempt_aligned_selection(
+            selection, vo, processed_out, shot_plan = self._attempt_aligned_selection(
                 processed, voiceover_result, brief, progress_callback=progress_callback
             )
+            _apply_flagged_review(selection, flagged_segment_ids or set())
+            return selection, vo, processed_out, shot_plan
         character_id = brief.character_id if brief.character_consistency else None
         selection = self.select_assets(
             processed.segments, processed.style_config, character_id=character_id,
         )
+        _apply_flagged_review(selection, flagged_segment_ids or set())
         return selection, voiceover_result, processed, None
 
     def replace_clip_in_selection(
