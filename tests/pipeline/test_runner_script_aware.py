@@ -80,7 +80,7 @@ def test_runner_script_aware_runs_when_flag_on(minimal_brief, minimal_processed)
 
     weak_sa = MagicMock()
     weak_sa.segment = minimal_processed.segments[0]
-    weak_sa.per_asset_content_scores = [0.30]
+    weak_sa.per_asset_content_scores = [0.10]  # below default threshold 0.18
     weak_sa.assets = [MagicMock(caption_text="close-but-no")]
     sel_result = MagicMock(
         segment_assets=[weak_sa],

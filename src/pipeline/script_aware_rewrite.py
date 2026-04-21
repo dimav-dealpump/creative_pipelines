@@ -53,9 +53,7 @@ def evaluate_coverage(segment_assets, threshold: float):
     return weak
 
 
-import json
 import logging
-import re
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -68,15 +66,21 @@ class RewriterOutput:
     cost_usd: float
 
 
-_FENCE_RE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$", re.MULTILINE)
+# System prompt is embedded directly in the prompt-template file (as a
+# prose instruction block). We pass an empty string for system_prompt and
+# put the fully-rendered template in user_prompt, matching the pattern used
+# by other prompt-file-based rewriters in this codebase (e.g. NarrationRewriter).
+_SYSTEM_PROMPT = (
+    "Respond with ONE JSON object and nothing else. "
+    "Do not wrap it in markdown fences. Do not add commentary."
+)
 
 
 class ScriptAwareRewriter:
     """Wraps an LLM provider with the script-aware rewrite prompt.
 
-    The provider must expose ``.complete(prompt: str) -> Response`` where
-    Response has ``.text: str`` and ``.cost_usd: float``. GeminiProvider
-    already matches this shape (see src/pipeline/llm_provider.py).
+    The provider must expose ``.call(system_prompt, user_prompt) -> (dict, cost)``.
+    GeminiProvider matches this shape (see src/pipeline/llm_provider.py).
     """
 
     def __init__(self, llm_provider, prompt_path: str):
@@ -93,7 +97,7 @@ class ScriptAwareRewriter:
         character_hint: str,
     ) -> RewriterOutput | None:
         """Call the LLM; return None on parse/shape failure."""
-        prompt = self._prompt_template.format(
+        user_prompt = self._prompt_template.format(
             original_segment=original_segment,
             segment_type=segment_type,
             top_k_captions="\n".join(f"- {c}" for c in top_k_captions) or "- (none)",
@@ -101,30 +105,28 @@ class ScriptAwareRewriter:
             character_hint=character_hint or "(no character)",
         )
         try:
-            resp = self._llm.complete(prompt)
+            parsed, cost_usd = self._llm.call(_SYSTEM_PROMPT, user_prompt)
         except Exception:
             logger.warning("script-aware rewriter LLM call failed", exc_info=True)
             return None
 
-        raw = (resp.text or "").strip()
-        raw = _FENCE_RE.sub("", raw).strip()
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
-            logger.warning("script-aware rewriter returned non-JSON: %r", raw[:200])
-            return None
         if not isinstance(parsed, dict):
+            logger.warning("script-aware rewriter returned non-dict: %r", parsed)
             return None
         new_text = parsed.get("segment_text")
         new_queries = parsed.get("visual_search_queries")
         if not isinstance(new_text, str) or not isinstance(new_queries, list):
+            logger.warning(
+                "script-aware rewriter returned wrong shape: segment_text=%r queries=%r",
+                type(new_text).__name__, type(new_queries).__name__,
+            )
             return None
         if not new_text.strip() or not new_queries:
             return None
         return RewriterOutput(
             new_text=new_text.strip(),
             new_queries=[str(q) for q in new_queries],
-            cost_usd=float(getattr(resp, "cost_usd", 0.0) or 0.0),
+            cost_usd=float(cost_usd or 0.0),
         )
 
 

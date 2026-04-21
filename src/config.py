@@ -62,10 +62,10 @@ class Settings(BaseSettings):
     rewrite_soft_threshold: float | None = None  # None = disabled; soft-failure rewrite gate
     # Script-aware assembly (see docs/adr/014-script-aware-assembly.md)
     enable_script_aware_rewrite: bool = False          # master toggle (default off)
-    script_aware_content_threshold: float = 0.55       # floor on max(per_asset_content_scores) per segment
+    script_aware_content_threshold: float = 0.18       # floor on max(per_asset_content_scores) per segment (empirical — SigLIP sims cluster 0.12-0.22 on current library)
     script_aware_max_rewrites: int = 5                 # global budget per brief
     script_aware_judge_model: str = "gemini-2.5-flash" # Phase B only
-    script_aware_judge_band: float = 0.10              # Phase B borderline band: threshold ± band
+    script_aware_judge_band: float = 0.04              # Phase B borderline band (threshold ± band); narrow because score range itself is narrow
     enable_script_aware_judge: bool = False            # Phase B toggle (default off)
     # Dense-caption hybrid retrieval (see docs/adr/013-caption-hybrid-retrieval.md)
     enable_caption_retrieval: bool = True  # kill-switch; False → visual-only fallback

@@ -116,19 +116,18 @@ from unittest.mock import MagicMock
 from src.pipeline.script_aware_rewrite import ScriptAwareRewriter
 
 
-def _make_llm(response_text: str, cost: float = 0.001):
+def _make_llm(parsed_response, cost: float = 0.001, raise_exc=None):
+    """Stub GeminiProvider. call(system, user) → (parsed_dict, cost)."""
     llm = MagicMock()
-    resp = MagicMock()
-    resp.text = response_text
-    resp.cost_usd = cost
-    llm.complete.return_value = resp
+    if raise_exc is not None:
+        llm.call.side_effect = raise_exc
+    else:
+        llm.call.return_value = (parsed_response, cost)
     return llm
 
 
 def test_rewriter_returns_parsed_json():
-    llm = _make_llm(
-        '{"segment_text": "new text", "visual_search_queries": ["a", "b"]}'
-    )
+    llm = _make_llm({"segment_text": "new text", "visual_search_queries": ["a", "b"]})
     rw = ScriptAwareRewriter(llm_provider=llm, prompt_path="prompts/script_aware_rewrite.md")
     out = rw.rewrite(
         original_segment="orig",
@@ -142,8 +141,18 @@ def test_rewriter_returns_parsed_json():
     assert out.cost_usd > 0
 
 
-def test_rewriter_rejects_non_json():
-    llm = _make_llm("not json at all")
+def test_rewriter_returns_none_on_llm_exception():
+    llm = _make_llm(None, raise_exc=RuntimeError("LLM down"))
+    rw = ScriptAwareRewriter(llm_provider=llm, prompt_path="prompts/script_aware_rewrite.md")
+    out = rw.rewrite(
+        original_segment="orig", segment_type="body",
+        top_k_captions=[], style_guidance="", character_hint="",
+    )
+    assert out is None
+
+
+def test_rewriter_rejects_non_dict():
+    llm = _make_llm("not a dict")  # GeminiProvider would never return this, but defensively
     rw = ScriptAwareRewriter(llm_provider=llm, prompt_path="prompts/script_aware_rewrite.md")
     out = rw.rewrite(
         original_segment="orig", segment_type="body",
@@ -153,7 +162,7 @@ def test_rewriter_rejects_non_json():
 
 
 def test_rewriter_rejects_missing_keys():
-    llm = _make_llm('{"segment_text": "only text"}')
+    llm = _make_llm({"segment_text": "only text"})
     rw = ScriptAwareRewriter(llm_provider=llm, prompt_path="prompts/script_aware_rewrite.md")
     out = rw.rewrite(
         original_segment="orig", segment_type="body",
@@ -162,17 +171,14 @@ def test_rewriter_rejects_missing_keys():
     assert out is None
 
 
-def test_rewriter_strips_markdown_fences():
-    llm = _make_llm(
-        '```json\n{"segment_text": "t", "visual_search_queries": ["q"]}\n```'
-    )
+def test_rewriter_rejects_empty_queries():
+    llm = _make_llm({"segment_text": "t", "visual_search_queries": []})
     rw = ScriptAwareRewriter(llm_provider=llm, prompt_path="prompts/script_aware_rewrite.md")
     out = rw.rewrite(
         original_segment="orig", segment_type="body",
         top_k_captions=[], style_guidance="", character_hint="",
     )
-    assert out is not None
-    assert out.new_text == "t"
+    assert out is None
 
 
 from unittest.mock import MagicMock
