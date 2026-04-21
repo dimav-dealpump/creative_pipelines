@@ -173,3 +173,156 @@ def test_rewriter_strips_markdown_fences():
     )
     assert out is not None
     assert out.new_text == "t"
+
+
+from unittest.mock import MagicMock
+
+from src.pipeline.script_aware_rewrite import run_script_aware_loop
+
+
+def _make_sa(segment_id: str, text: str, scores: list[float], captions: list[str]):
+    """Fake SegmentAssets for the coordinator tests."""
+    sa = MagicMock()
+    sa.segment = MagicMock()
+    sa.segment.segment_id = segment_id
+    sa.segment.segment_text = text
+    sa.segment.segment_type = MagicMock(value="body")
+    sa.segment.visual_search_queries = ["orig-q-1", "orig-q-2"]
+    sa.per_asset_content_scores = list(scores)
+    sa.assets = [MagicMock(caption_text=c) for c in captions]
+    return sa
+
+
+def _make_rewriter(responses):
+    """Stub whose .rewrite returns items from ``responses`` in order."""
+    rw = MagicMock()
+    rw.rewrite.side_effect = responses
+    return rw
+
+
+def _make_selector(reselect_fn):
+    """Stub selector whose _select_for_segment delegates to reselect_fn(segment)."""
+    sel = MagicMock()
+    sel._select_for_segment.side_effect = lambda segment, **kw: reselect_fn(segment)
+    return sel
+
+
+def test_loop_disabled_is_noop():
+    sa = _make_sa("s1", "orig", [0.30], ["cap"])
+    selection = MagicMock(segment_assets=[sa])
+    result = run_script_aware_loop(
+        processed=MagicMock(segments=[sa.segment]),
+        pre_tts_selection=selection,
+        rewriter=MagicMock(),
+        selector=MagicMock(),
+        threshold=0.55,
+        max_rewrites=5,
+        rewrite_enabled=False,
+        rescore_kwargs={},
+    )
+    assert result.total_rewrites == 0
+    assert result.decisions == []
+
+
+def test_loop_happy_path_rewrites_weak_segment():
+    from src.pipeline.script_aware_rewrite import RewriterOutput
+    sa = _make_sa("s1", "orig text", [0.30], ["beach scene", "desk shot"])
+    processed = MagicMock(segments=[sa.segment])
+    selection = MagicMock(segment_assets=[sa])
+
+    rw = _make_rewriter([
+        RewriterOutput(new_text="new text", new_queries=["new-q-1"], cost_usd=0.001)
+    ])
+
+    def _reselect(segment):
+        new_sa = _make_sa(segment.segment_id, segment.segment_text, [0.72], [])
+        return new_sa
+    selector = _make_selector(_reselect)
+
+    result = run_script_aware_loop(
+        processed=processed,
+        pre_tts_selection=selection,
+        rewriter=rw,
+        selector=selector,
+        threshold=0.55,
+        max_rewrites=5,
+        rewrite_enabled=True,
+        rescore_kwargs={},
+    )
+    assert result.total_rewrites == 1
+    assert sa.segment.segment_text == "new text"
+    assert sa.segment.visual_search_queries == ["new-q-1"]
+    assert result.flagged_segment_ids == set()
+    assert result.decisions[0].original_max_score == 0.30
+    assert result.decisions[0].final_max_score == 0.72
+
+
+def test_loop_flags_segment_when_rewrite_did_not_help():
+    from src.pipeline.script_aware_rewrite import RewriterOutput
+    sa = _make_sa("s1", "orig", [0.30], ["cap"])
+    processed = MagicMock(segments=[sa.segment])
+    selection = MagicMock(segment_assets=[sa])
+    rw = _make_rewriter([
+        RewriterOutput(new_text="new", new_queries=["new-q"], cost_usd=0.001)
+    ])
+    def _reselect(segment):
+        return _make_sa(segment.segment_id, segment.segment_text, [0.35], [])
+    selector = _make_selector(_reselect)
+
+    result = run_script_aware_loop(
+        processed=processed, pre_tts_selection=selection,
+        rewriter=rw, selector=selector,
+        threshold=0.55, max_rewrites=5,
+        rewrite_enabled=True, rescore_kwargs={},
+    )
+    assert result.flagged_segment_ids == {"s1"}
+    assert result.decisions[0].needs_review is True
+
+
+def test_loop_skips_rewriter_drift():
+    """If rewriter returns identical queries, treat as no-op."""
+    from src.pipeline.script_aware_rewrite import RewriterOutput
+    sa = _make_sa("s1", "orig", [0.30], ["cap"])
+    # Identical to sa.segment.visual_search_queries
+    rw = _make_rewriter([
+        RewriterOutput(new_text="n", new_queries=["orig-q-1", "orig-q-2"], cost_usd=0.001)
+    ])
+    selector = _make_selector(lambda s: _make_sa(s.segment_id, s.segment_text, [0.30], []))
+
+    result = run_script_aware_loop(
+        processed=MagicMock(segments=[sa.segment]),
+        pre_tts_selection=MagicMock(segment_assets=[sa]),
+        rewriter=rw, selector=selector,
+        threshold=0.55, max_rewrites=5,
+        rewrite_enabled=True, rescore_kwargs={},
+    )
+    assert result.total_rewrites == 0
+    # No re-retrieval happened
+    selector._select_for_segment.assert_not_called()
+    assert result.decisions[0].rewritten_text is None
+
+
+def test_loop_respects_budget():
+    """6 weak segments, budget 5: exactly 5 rewrites, 1 untouched."""
+    from src.pipeline.script_aware_rewrite import RewriterOutput
+    sas = [_make_sa(f"s{i}", f"o{i}", [0.30], ["c"]) for i in range(6)]
+    rw = _make_rewriter([
+        RewriterOutput(new_text=f"new-{i}", new_queries=[f"q-{i}"], cost_usd=0.001)
+        for i in range(5)
+    ])
+    selector = _make_selector(
+        lambda s: _make_sa(s.segment_id, s.segment_text, [0.70], [])
+    )
+
+    result = run_script_aware_loop(
+        processed=MagicMock(segments=[sa.segment for sa in sas]),
+        pre_tts_selection=MagicMock(segment_assets=sas),
+        rewriter=rw, selector=selector,
+        threshold=0.55, max_rewrites=5,
+        rewrite_enabled=True, rescore_kwargs={},
+    )
+    assert result.total_rewrites == 5
+    # The 6th weak segment was above budget: not rewritten but flagged
+    untouched = [d for d in result.decisions if d.rewritten_text is None]
+    assert len(untouched) == 1
+    assert untouched[0].needs_review is True

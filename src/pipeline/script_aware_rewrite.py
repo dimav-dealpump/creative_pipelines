@@ -126,3 +126,140 @@ class ScriptAwareRewriter:
             new_queries=[str(q) for q in new_queries],
             cost_usd=float(getattr(resp, "cost_usd", 0.0) or 0.0),
         )
+
+
+def _top_k_captions(sa, k: int = 5) -> list[str]:
+    captions: list[str] = []
+    for asset in (getattr(sa, "assets", None) or [])[:k]:
+        cap = getattr(asset, "caption_text", None)
+        if cap:
+            captions.append(str(cap))
+    return captions
+
+
+def _segment_type_str(segment) -> str:
+    st = getattr(segment, "segment_type", None)
+    return st.value if hasattr(st, "value") else str(st)
+
+
+def run_script_aware_loop(
+    *,
+    processed,
+    pre_tts_selection,
+    rewriter: "ScriptAwareRewriter | None",
+    selector,
+    threshold: float,
+    max_rewrites: int,
+    rewrite_enabled: bool,
+    rescore_kwargs: dict,
+) -> ScriptAwareRewriteResult:
+    """Pre-TTS coverage check + bounded rewrite loop.
+
+    Mutates ``processed.segments[i].segment_text`` and ``.visual_search_queries``
+    in place for segments that are rewritten. The ``pre_tts_selection`` is used
+    ONLY for coverage decisions and is then discarded — callers must re-run
+    ``AssetSelector.select()`` post-TTS for final clip picks.
+    ``flagged_segment_ids`` on the result is the caller's signal to set
+    ``SegmentAssets.needs_review=True`` on the post-TTS selection.
+
+    ``selector`` must expose ``_select_for_segment(segment, **rescore_kwargs)``.
+    """
+    if not rewrite_enabled or rewriter is None:
+        return ScriptAwareRewriteResult(
+            decisions=[], total_rewrites=0, total_cost_usd=0.0,
+        )
+
+    weak = evaluate_coverage(pre_tts_selection.segment_assets, threshold)
+    decisions: list[RewriteDecision] = []
+    total_rewrites = 0
+    total_cost = 0.0
+    flagged: set[str] = set()
+
+    segments_by_id = {s.segment_id: s for s in processed.segments}
+
+    for rank, sa in enumerate(weak):
+        segment = sa.segment
+        seg_id = segment.segment_id
+        original_text = segment.segment_text
+        original_queries = list(getattr(segment, "visual_search_queries", []) or [])
+        original_max = _segment_max_score(sa)
+        captions = _top_k_captions(sa)
+
+        if rank >= max_rewrites:
+            # Budget exhausted — record as flagged, no rewrite attempted.
+            decisions.append(RewriteDecision(
+                segment_id=seg_id,
+                original_text=original_text,
+                rewritten_text=None,
+                original_max_score=original_max,
+                final_max_score=original_max,
+                top_k_captions=captions,
+                needs_review=True,
+            ))
+            flagged.add(seg_id)
+            continue
+
+        character_hint = getattr(segment, "character_hint", "") or ""
+        style_guidance = rescore_kwargs.get("style_guidance", "") or ""
+        out = rewriter.rewrite(
+            original_segment=original_text,
+            segment_type=_segment_type_str(segment),
+            top_k_captions=captions,
+            style_guidance=style_guidance,
+            character_hint=character_hint,
+        )
+        if out is None:
+            decisions.append(RewriteDecision(
+                segment_id=seg_id,
+                original_text=original_text,
+                rewritten_text=None,
+                original_max_score=original_max,
+                final_max_score=original_max,
+                top_k_captions=captions,
+                needs_review=True,
+            ))
+            flagged.add(seg_id)
+            continue
+
+        total_cost += out.cost_usd
+
+        # Drift guard — if the new queries match the old, skip re-retrieval.
+        if out.new_queries == original_queries:
+            decisions.append(RewriteDecision(
+                segment_id=seg_id,
+                original_text=original_text,
+                rewritten_text=None,
+                original_max_score=original_max,
+                final_max_score=original_max,
+                top_k_captions=captions,
+            ))
+            continue
+
+        # Apply rewrite and re-retrieve this segment only.
+        segments_by_id[seg_id].segment_text = out.new_text
+        segments_by_id[seg_id].visual_search_queries = out.new_queries
+
+        new_sa = selector._select_for_segment(segments_by_id[seg_id], **rescore_kwargs)
+        final_max = _segment_max_score(new_sa)
+        total_rewrites += 1
+
+        needs_review = final_max < threshold
+        if needs_review:
+            flagged.add(seg_id)
+
+        decisions.append(RewriteDecision(
+            segment_id=seg_id,
+            original_text=original_text,
+            rewritten_text=out.new_text,
+            original_max_score=original_max,
+            final_max_score=final_max,
+            top_k_captions=captions,
+            needs_review=needs_review,
+        ))
+
+    return ScriptAwareRewriteResult(
+        decisions=decisions,
+        total_rewrites=total_rewrites,
+        total_cost_usd=total_cost,
+        flagged_segment_ids=flagged,
+    )
