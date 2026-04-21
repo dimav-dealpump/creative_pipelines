@@ -71,6 +71,41 @@ actually improve anything. Default now `0.18`; operators should calibrate
 per-library via `script_aware_content_threshold` env override after
 observing the score distribution on their own assets.
 
+### Phase B smoke test 2026-04-21 (Findies TryOn, judge enabled)
+
+Ran the same smoke script with `ENABLE_SCRIPT_AWARE_JUDGE=true` against a
+fresh `process_brief` run (LLM output differs run-to-run, so segment texts
+and scores are not 1:1 with the Phase A run above). Threshold `0.18`,
+judge band `0.04`.
+
+| segment | original score | final score | Δ      | judge action |
+|---------|----------------|-------------|--------|--------------|
+| hook    | 0.153          | 0.127       | −0.026 | weak → rewrite |
+| body-A  | 0.145          | 0.176       | +0.031 | weak → rewrite |
+| body-B  | above 0.22 OR judge ruled strong | —   | —      | skipped |
+| body-C  | above 0.22 OR judge ruled strong | —   | —      | skipped |
+| cta     | above 0.22 OR judge ruled strong | —   | —      | skipped |
+
+- 2 of 5 segments rewritten (vs 4 of 4 in Phase A) — the judge spared 3
+  segments that Phase A would have rewritten.
+- One improvement (+0.031) and one regression (−0.026). The regression on
+  the hook is the same failure mode as Phase A body-3: rewriter pivots to
+  concepts that score worse. The judge correctly flagged it as "weak" (the
+  score 0.153 is genuinely below threshold), but the rewriter still went
+  sideways. Not a judge false-positive.
+- 4 judge calls, ~\$0.0004 judge cost + ~\$0.0005 rewrite cost = ~\$0.0009
+  per brief, cheaper than Phase A because fewer rewrites happened.
+- Judge is doing what it claimed: narrowing the rewrite set. It doesn't
+  fix rewriter quality on genuinely-weak segments; that's a separate
+  problem (possibly needs a post-rewrite check: if `final_max < original`,
+  keep original).
+
+**Phase B verdict:** Working as designed. Ships off by default so operators
+can opt in after seeing their score distribution. Enabling it on Findies
+would reduce rewrite noise (fewer unnecessary rewrites) at the cost of
+missing some improvable segments (body-B/C/cta that Phase A rewrote
+successfully would not be touched here).
+
 ### Full-pipeline eval (pending)
 
 Full eval harness runs (`eval/alignment/runner.py` × Findies TryOn + Amazon
