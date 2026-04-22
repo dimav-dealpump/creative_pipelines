@@ -106,6 +106,27 @@ would reduce rewrite noise (fewer unnecessary rewrites) at the cost of
 missing some improvable segments (body-B/C/cta that Phase A rewrote
 successfully would not be touched here).
 
+### Phase A smoke after review fixes 2026-04-22
+
+Re-ran Phase A smoke after adding the regression guard, fixing the rescore
+`tags` filter, switching budget to count-successes-only, and other review
+fixes. Threshold `0.18`, no judge.
+
+| segment | original score | final score | Δ      | outcome |
+|---------|----------------|-------------|--------|---------|
+| body-A  | 0.145          | 0.175       | +0.030 | rewritten |
+| body-B  | 0.150          | 0.195       | +0.045 | rewritten |
+| cta     | 0.161          | 0.200       | +0.039 | rewritten |
+| hook    | 0.153          | 0.127       | −0.026 | regressed → reverted, flagged |
+| body-C  | 0.163          | 0.125       | −0.038 | regressed → reverted, flagged |
+
+- 3 of 5 segments improved by rewriting; 2 regressions caught by the new
+  guard and reverted before TTS / rendering ever sees the bad text.
+- Net improvements only — no bad rewrites ship.
+- Total cost ~\$0.0023 across 5 LLM attempts.
+- `script_aware_content_threshold=0.18` and `script_aware_max_rewrites=5`
+  remain reasonable defaults for this library.
+
 ### Full-pipeline eval (pending)
 
 Full eval harness runs (`eval/alignment/runner.py` × Findies TryOn + Amazon
