@@ -54,6 +54,55 @@ def _parse_tags() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Generation pipeline orchestrator — extracted so unit tests can assert the
+# ordering of runner calls (process_brief happens in Step 1; this helper
+# picks up with the edited processed_for_selection and runs the
+# pre-TTS script-aware rewrite → VO → aligned selection sequence).
+# ---------------------------------------------------------------------------
+
+def _run_generation_pipeline(
+    runner,
+    processed_for_selection,
+    brief,
+    full_script: str,
+    voice_id: str,
+    output_dir: Path,
+    tts_model: str,
+    progress_callback=None,
+):
+    """Run the post-edit generation sequence.
+
+    Order: run_script_aware_rewrite → generate_voiceover → run_aligned_selection.
+    The script-aware rewrite may mutate ``processed_for_selection.segments``
+    in place; ``flagged_segment_ids`` from the rewrite result are threaded
+    into the selection call so downstream review markers end up on the
+    matching SegmentAssets.
+
+    ``full_script`` is passed to TTS verbatim — callers must rebuild it
+    from ``processed_for_selection.segments`` AFTER any Streamlit-side
+    edits but BEFORE invoking this helper if they want rewrites to
+    influence the spoken script.
+
+    Returns: (selection, vo_result, processed_out, shot_plan, script_aware_result)
+    """
+    script_aware_result = runner.run_script_aware_rewrite(
+        processed_for_selection, brief,
+    )
+    vo_result = runner.generate_voiceover(
+        full_script=full_script,
+        voice_id=voice_id,
+        output_dir=output_dir,
+        model_id=tts_model,
+    )
+    selection, vo_result, processed_out, shot_plan = runner.run_aligned_selection(
+        processed_for_selection, vo_result, brief,
+        progress_callback=progress_callback,
+        flagged_segment_ids=script_aware_result.flagged_segment_ids,
+    )
+    return selection, vo_result, processed_out, shot_plan, script_aware_result
+
+
+# ---------------------------------------------------------------------------
 # Form persistence — Streamlit removes widget keys when widgets aren't
 # rendered, so we save/restore form values in _form (step 1) and
 # _form_segments (step 2) dicts that persist across step navigation.
@@ -64,6 +113,7 @@ def _save_step1_form() -> None:
     st.session_state["_form"] = {
         "brief_mode": st.session_state.get("brief_mode", "Structured"),
         "verbatim_mode": st.session_state.get("verbatim_mode", False),
+        "script_aware_mode": st.session_state.get("script_aware_mode", False),
         "hook_text": st.session_state.get("hook_text", ""),
         "body_text": st.session_state.get("body_text", ""),
         "cta_text": st.session_state.get("cta_text", ""),
@@ -447,6 +497,7 @@ def _build_brief() -> CreativeBrief:
         kwargs["character_id"] = st.session_state["selected_character_id"]
 
     kwargs["verbatim"] = bool(st.session_state.get("verbatim_mode", False))
+    kwargs["script_aware_rewrite"] = bool(st.session_state.get("script_aware_mode", False))
 
     return CreativeBrief(**kwargs)
 
@@ -564,6 +615,18 @@ def _render_step1() -> None:
             "Switching to Structured mode."
         )
         st.session_state["brief_mode"] = "Structured"
+
+    st.checkbox(
+        "Script-aware assembly (rewrite weak segments before TTS)",
+        value=bool(st.session_state.get("script_aware_mode", False)),
+        key="script_aware_mode",
+        help=(
+            "Before generating audio, check whether the library has strong "
+            "matches for each segment. Segments with weak coverage are "
+            "rewritten toward concepts the library can actually show. "
+            "Adds ~2-5 s and a few cents per brief. Off by default."
+        ),
+    )
 
     if st.session_state.get("brief_mode") == "Free-form" and not st.session_state.get("verbatim_mode", False):
         st.text_area(
@@ -982,31 +1045,6 @@ def _render_step2() -> None:
                     tags=brief.tags,
                 )
 
-                with st.spinner("Generating voiceover..."):
-                    vo_result = runner.generate_voiceover(
-                        full_script=" ".join(e["text"] for e in edited),
-                        voice_id=brief.voice_id,
-                        output_dir=Path("output"),
-                        model_id=brief.tts_model,
-                    )
-
-                # Override segment durations with real voiceover durations
-                segment_texts = [e["text"] for e in edited]
-                segment_voiceovers = map_words_to_segments(
-                    vo_result.word_timestamps,
-                    segment_texts,
-                    vo_result.duration_seconds,
-                )
-                vo_durations = [sv.duration_seconds for sv in segment_voiceovers]
-                _budget_warnings = recompute_segment_budgets(updated_segments, vo_durations)
-                if _budget_warnings:
-                    for w in _budget_warnings:
-                        logger.info(
-                            "VO overshoot: segment '%s' target %.1fs -> VO %.1fs (+%.1fs)",
-                            w["segment_type"], w["original"], w["actual_vo"], w["overshoot"],
-                        )
-                st.session_state["_budget_warnings"] = _budget_warnings
-
                 # Build a fresh ProcessedBrief with the user's edits rather than
                 # mutating the session-cached object in place: selection may fail,
                 # and we don't want partial edits stuck in session state.
@@ -1018,6 +1056,50 @@ def _render_step2() -> None:
                     style_config=style_config,
                 )
 
+                # Pre-TTS script-aware rewrite: mutates
+                # processed_for_selection.segments in place when library
+                # coverage is weak. Safe no-op when the feature flag is
+                # off (brief.script_aware_rewrite + settings toggle).
+                with st.spinner("Checking script-library coverage..."):
+                    script_aware_result = runner.run_script_aware_rewrite(
+                        processed_for_selection, brief,
+                    )
+
+                # Compose TTS script from (possibly rewritten) segments so
+                # the voiceover reflects any rewrites.
+                full_script_for_tts = " ".join(
+                    seg.segment_text for seg in processed_for_selection.segments
+                )
+
+                with st.spinner("Generating voiceover..."):
+                    vo_result = runner.generate_voiceover(
+                        full_script=full_script_for_tts,
+                        voice_id=brief.voice_id,
+                        output_dir=Path("output"),
+                        model_id=brief.tts_model,
+                    )
+
+                # Override segment durations with real voiceover durations
+                segment_texts = [
+                    seg.segment_text for seg in processed_for_selection.segments
+                ]
+                segment_voiceovers = map_words_to_segments(
+                    vo_result.word_timestamps,
+                    segment_texts,
+                    vo_result.duration_seconds,
+                )
+                vo_durations = [sv.duration_seconds for sv in segment_voiceovers]
+                _budget_warnings = recompute_segment_budgets(
+                    list(processed_for_selection.segments), vo_durations,
+                )
+                if _budget_warnings:
+                    for w in _budget_warnings:
+                        logger.info(
+                            "VO overshoot: segment '%s' target %.1fs -> VO %.1fs (+%.1fs)",
+                            w["segment_type"], w["original"], w["actual_vo"], w["overshoot"],
+                        )
+                st.session_state["_budget_warnings"] = _budget_warnings
+
                 with st.status("Running aligned selection...", expanded=True) as status:
                     def _on_progress(stage: str, detail: str | None = None) -> None:
                         label = f"{stage}: {detail}" if detail else stage
@@ -1027,6 +1109,7 @@ def _render_step2() -> None:
                     selection, vo_result, processed, _shot_plan = runner.run_aligned_selection(
                         processed_for_selection, vo_result, brief,
                         progress_callback=_on_progress,
+                        flagged_segment_ids=script_aware_result.flagged_segment_ids,
                     )
                     status.update(label="Selection complete!", state="complete")
 
