@@ -57,33 +57,36 @@ def test_script_aware_result_aggregates():
 def test_evaluate_coverage_flags_below_threshold():
     sa_weak = _FakeSA(_FakeSegment("weak-id"), [0.40, 0.35, 0.30])
     sa_strong = _FakeSA(_FakeSegment("strong-id"), [0.80, 0.70])
-    result = evaluate_coverage([sa_weak, sa_strong], threshold=0.55)
-    assert [w.segment.segment_id for w in result] == ["weak-id"]
+    weak, verdicts = evaluate_coverage([sa_weak, sa_strong], threshold=0.55)
+    assert [w.segment.segment_id for w in weak] == ["weak-id"]
+    assert verdicts == {}
 
 
 def test_evaluate_coverage_strong_segments_pass():
     sa = _FakeSA(_FakeSegment("strong-id"), [0.90, 0.80])
-    assert evaluate_coverage([sa], threshold=0.55) == []
+    weak, _ = evaluate_coverage([sa], threshold=0.55)
+    assert weak == []
 
 
 def test_evaluate_coverage_empty_scores_treated_as_zero():
     sa = _FakeSA(_FakeSegment("empty-id"), [])
-    result = evaluate_coverage([sa], threshold=0.55)
-    assert len(result) == 1
-    assert result[0].segment.segment_id == "empty-id"
+    weak, _ = evaluate_coverage([sa], threshold=0.55)
+    assert len(weak) == 1
+    assert weak[0].segment.segment_id == "empty-id"
 
 
 def test_evaluate_coverage_sorts_weakest_first():
     sa_a = _FakeSA(_FakeSegment("a"), [0.40])
     sa_b = _FakeSA(_FakeSegment("b"), [0.30])
     sa_c = _FakeSA(_FakeSegment("c"), [0.50])
-    result = evaluate_coverage([sa_a, sa_b, sa_c], threshold=0.55)
-    assert [w.segment.segment_id for w in result] == ["b", "a", "c"]
+    weak, _ = evaluate_coverage([sa_a, sa_b, sa_c], threshold=0.55)
+    assert [w.segment.segment_id for w in weak] == ["b", "a", "c"]
 
 
 def test_evaluate_coverage_at_threshold_passes():
     sa = _FakeSA(_FakeSegment("edge"), [0.55])
-    assert evaluate_coverage([sa], threshold=0.55) == []
+    weak, _ = evaluate_coverage([sa], threshold=0.55)
+    assert weak == []
 
 
 from pathlib import Path
@@ -179,6 +182,28 @@ def test_rewriter_rejects_empty_queries():
         top_k_captions=[], style_guidance="", character_hint="",
     )
     assert out is None
+
+
+def test_rewriter_rejects_non_string_queries():
+    """If the LLM returns a non-string query (dict, int, etc.), drop the response."""
+    llm = _make_llm({"segment_text": "t", "visual_search_queries": ["good", {"weird": 1}]})
+    rw = ScriptAwareRewriter(llm_provider=llm, prompt_path="prompts/script_aware_rewrite.md")
+    out = rw.rewrite(
+        original_segment="orig", segment_type="body",
+        top_k_captions=[], style_guidance="", character_hint="",
+    )
+    assert out is None
+
+
+def test_rewriter_strips_and_drops_blank_queries():
+    """Whitespace-only queries are dropped; surviving queries are stripped."""
+    llm = _make_llm({"segment_text": "t", "visual_search_queries": ["  good  ", "   ", "ok"]})
+    rw = ScriptAwareRewriter(llm_provider=llm, prompt_path="prompts/script_aware_rewrite.md")
+    out = rw.rewrite(
+        original_segment="orig", segment_type="body",
+        top_k_captions=[], style_guidance="", character_hint="",
+    )
+    assert out.new_queries == ["good", "ok"]
 
 
 from unittest.mock import MagicMock
@@ -413,11 +438,12 @@ def test_evaluate_coverage_with_judge_borderline_consults_judge():
     sa = _FakeSA(_FakeSegment("edge"), [0.16])  # inside borderline
     judge = MagicMock()
     judge.judge = MagicMock(return_value="weak")
-    result = evaluate_coverage(
+    weak, verdicts = evaluate_coverage(
         [sa], threshold=0.18, judge=judge, judge_band=0.04,
         text_fn=lambda sa_: "text", captions_fn=lambda sa_: ["cap-a"],
     )
-    assert [w.segment.segment_id for w in result] == ["edge"]
+    assert [w.segment.segment_id for w in weak] == ["edge"]
+    assert verdicts == {"edge": "weak"}
     judge.judge.assert_called_once()
 
 
@@ -425,23 +451,41 @@ def test_evaluate_coverage_with_judge_strong_borderline_skipped():
     sa = _FakeSA(_FakeSegment("edge"), [0.16])  # inside borderline
     judge = MagicMock()
     judge.judge = MagicMock(return_value="strong")
-    result = evaluate_coverage(
+    weak, verdicts = evaluate_coverage(
         [sa], threshold=0.18, judge=judge, judge_band=0.04,
         text_fn=lambda sa_: "text", captions_fn=lambda sa_: ["c"],
     )
-    assert result == []
+    assert weak == []
+    assert verdicts == {"edge": "strong"}
 
 
 def test_evaluate_coverage_with_judge_strong_weak_bypasses_judge():
     """Scores well below threshold-band don't consult the judge."""
     sa = _FakeSA(_FakeSegment("clearly-weak"), [0.10])  # below 0.18-0.04=0.14
     judge = MagicMock()
-    result = evaluate_coverage(
+    weak, verdicts = evaluate_coverage(
         [sa], threshold=0.18, judge=judge, judge_band=0.04,
         text_fn=lambda sa_: "text", captions_fn=lambda sa_: ["c"],
     )
-    assert len(result) == 1
+    assert len(weak) == 1
+    assert verdicts == {}
     judge.judge.assert_not_called()
+
+
+def test_evaluate_coverage_judge_call_cap_falls_back_to_weak():
+    """When max_judge_calls is exhausted, borderline segments are treated as weak."""
+    sas = [_FakeSA(_FakeSegment(f"e{i}"), [0.16]) for i in range(5)]
+    judge = MagicMock()
+    judge.judge = MagicMock(return_value="strong")
+    weak, verdicts = evaluate_coverage(
+        sas, threshold=0.18, judge=judge, judge_band=0.04,
+        max_judge_calls=2,
+        text_fn=lambda sa_: "t", captions_fn=lambda sa_: ["c"],
+    )
+    # First 2 consulted (returned "strong" → not weak); next 3 force-weak.
+    assert judge.judge.call_count == 2
+    assert len(weak) == 3
+    assert len(verdicts) == 2
 
 
 def test_loop_passes_judge_when_enabled():
@@ -451,6 +495,7 @@ def test_loop_passes_judge_when_enabled():
     sa = _make_sa("s1", "orig", [0.20], ["cap"])
     judge = MagicMock()
     judge.judge = MagicMock(return_value="weak")
+    judge.total_cost_usd = 0.0002
     rw = _make_rewriter([
         RewriterOutput(new_text="new", new_queries=["new-q"], cost_usd=0.001),
     ])
@@ -468,3 +513,94 @@ def test_loop_passes_judge_when_enabled():
     )
     judge.judge.assert_called_once()
     assert result.total_rewrites == 1
+    # Judge verdict propagated onto the decision
+    assert result.decisions[0].judge_verdict == "weak"
+    # Judge cost added to aggregate
+    assert result.total_cost_usd == pytest.approx(0.001 + 0.0002)
+
+
+def test_loop_regression_guard_reverts_when_final_below_original():
+    """If rewrite scores worse than original, revert mutation and flag for review."""
+    from src.pipeline.script_aware_rewrite import RewriterOutput
+    # Original score 0.16 < threshold 0.20 so segment enters weak list.
+    sa = _make_sa("s1", "orig text", [0.16], ["cap"])
+    processed = MagicMock(segments=[sa.segment])
+    rw = _make_rewriter([
+        RewriterOutput(new_text="worse text", new_queries=["worse-q"], cost_usd=0.001),
+    ])
+    # Reselect returns a worse score (regression: 0.10 < 0.16)
+    selector = _make_selector(
+        lambda s: _make_sa(s.segment_id, s.segment_text, [0.10], [])
+    )
+
+    result = run_script_aware_loop(
+        processed=processed,
+        pre_tts_selection=MagicMock(segment_assets=[sa]),
+        rewriter=rw, selector=selector,
+        threshold=0.20, max_rewrites=5,
+        rewrite_enabled=True, rescore_kwargs={},
+    )
+
+    # Mutation reverted to original
+    assert sa.segment.segment_text == "orig text"
+    assert sa.segment.visual_search_queries == ["orig-q-1", "orig-q-2"]
+    # Not counted as a successful rewrite
+    assert result.total_rewrites == 0
+    # Flagged for review
+    assert result.flagged_segment_ids == {"s1"}
+    decision = result.decisions[0]
+    assert decision.rewritten_text is None
+    assert decision.needs_review is True
+    # Telemetry exposes the regressed score so operators can see what happened
+    assert decision.original_max_score == pytest.approx(0.16)
+    assert decision.final_max_score == pytest.approx(0.10)
+
+
+def test_loop_drift_guard_uses_set_equality():
+    """Same queries in different order should be treated as drift (no-op)."""
+    from src.pipeline.script_aware_rewrite import RewriterOutput
+    sa = _make_sa("s1", "orig", [0.30], ["cap"])
+    # Original queries are ["orig-q-1", "orig-q-2"]; rewriter returns reverse order.
+    rw = _make_rewriter([
+        RewriterOutput(
+            new_text="n", new_queries=["orig-q-2", "orig-q-1"], cost_usd=0.001
+        )
+    ])
+    selector = _make_selector(lambda s: _make_sa(s.segment_id, s.segment_text, [0.30], []))
+
+    result = run_script_aware_loop(
+        processed=MagicMock(segments=[sa.segment]),
+        pre_tts_selection=MagicMock(segment_assets=[sa]),
+        rewriter=rw, selector=selector,
+        threshold=0.55, max_rewrites=5,
+        rewrite_enabled=True, rescore_kwargs={},
+    )
+    selector._select_for_segment.assert_not_called()
+    assert result.total_rewrites == 0
+    assert result.decisions[0].rewritten_text is None
+
+
+def test_loop_budget_counts_successes_only_not_failures():
+    """3 rewriter failures + 2 successes should NOT exhaust a budget of 5."""
+    from src.pipeline.script_aware_rewrite import RewriterOutput
+    # 5 weak segments; rewriter fails on the first 3, succeeds on 4 and 5.
+    sas = [_make_sa(f"s{i}", f"o{i}", [0.30], ["c"]) for i in range(5)]
+    rw = _make_rewriter([
+        None, None, None,  # 3 LLM failures
+        RewriterOutput(new_text="n3", new_queries=["q3"], cost_usd=0.001),
+        RewriterOutput(new_text="n4", new_queries=["q4"], cost_usd=0.001),
+    ])
+    selector = _make_selector(
+        lambda s: _make_sa(s.segment_id, s.segment_text, [0.70], [])
+    )
+
+    result = run_script_aware_loop(
+        processed=MagicMock(segments=[sa.segment for sa in sas]),
+        pre_tts_selection=MagicMock(segment_assets=sas),
+        rewriter=rw, selector=selector,
+        threshold=0.55, max_rewrites=5,
+        rewrite_enabled=True, rescore_kwargs={},
+    )
+    # All 5 attempts made; 2 succeeded; 3 failures flagged.
+    assert result.total_rewrites == 2
+    assert len(result.flagged_segment_ids) == 3

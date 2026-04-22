@@ -93,10 +93,11 @@ test pins this).
 
 ```python
 enable_script_aware_rewrite: bool = False          # master toggle
-script_aware_content_threshold: float = 0.55       # Phase A floor on max(per_asset_content_scores)
-script_aware_max_rewrites: int = 5                 # global budget per brief (safety cap)
+script_aware_content_threshold: float = 0.18       # Phase A floor on max(per_asset_content_scores); calibrated from smoke (SigLIP sims cluster 0.12-0.22, not 0.4-0.8)
+script_aware_max_rewrites: int = 5                 # global budget per brief (counts successful rewrites only; failures and drift-noops do not consume budget)
 script_aware_judge_model: str = "gemini-2.5-flash" # Phase B only
-script_aware_judge_band: float = 0.10              # Phase B: borderline = threshold ± band
+script_aware_judge_band: float = 0.04              # Phase B: borderline = threshold ± band; narrow because score range itself is narrow
+script_aware_max_judge_calls: int = 20             # Phase B: cap on judge LLM calls per brief
 enable_script_aware_judge: bool = False            # Phase B toggle, ships off
 ```
 

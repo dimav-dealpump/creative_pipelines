@@ -377,6 +377,7 @@ class PipelineRunner:
             style_consistency=processed.style_config.consistency,
             selected_asset_ids=set(),
             candidates_per_query=self.asset_selector.candidates_per_query,
+            tags=processed.style_config.tags,
             character_id=character_id,
         )
 
@@ -391,6 +392,7 @@ class PipelineRunner:
             rescore_kwargs=rescore_kwargs,
             judge=judge,
             judge_band=settings.script_aware_judge_band,
+            max_judge_calls=settings.script_aware_max_judge_calls,
         )
         logger.info(
             "script-aware rewrite: total_rewrites=%d, cost_usd=%.4f, flagged=%s",

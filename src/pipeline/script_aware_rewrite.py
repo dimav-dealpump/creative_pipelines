@@ -10,7 +10,11 @@ See docs/superpowers/specs/2026-04-21-script-aware-assembly-design.md.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -47,20 +51,32 @@ def evaluate_coverage(
     *,
     judge: "CoverageJudge | None" = None,
     judge_band: float = 0.0,
+    max_judge_calls: int | None = None,
     text_fn=None,
     captions_fn=None,
 ):
     """Phase A: threshold filter; Phase B: judge-band consultation.
+
+    Returns ``(weak_list, verdicts_by_segment_id)``. ``weak_list`` is the
+    segments to rewrite, sorted weakest-first. ``verdicts_by_segment_id``
+    records "strong"/"weak" for every segment the judge was consulted on
+    (missing keys = judge not consulted).
 
     When ``judge`` is given, segment scores in ``[threshold - judge_band,
     threshold + judge_band]`` consult the judge. Scores strictly below
     ``threshold - judge_band`` bypass the judge (clearly weak). Scores
     above ``threshold + judge_band`` are always strong.
 
+    ``max_judge_calls`` caps Phase B cost on large briefs; borderline
+    segments past the cap are treated as weak (safe bias toward rewriting
+    within the rewrite budget).
+
     ``text_fn(sa) -> str`` and ``captions_fn(sa) -> list[str]`` are required
     when ``judge`` is given.
     """
     weak: list = []
+    verdicts: dict[str, str] = {}
+    judge_calls_made = 0
     for sa in segment_assets:
         score = _segment_max_score(sa)
         if judge is None:
@@ -74,20 +90,19 @@ def evaluate_coverage(
         elif score > high:
             continue
         else:
+            if max_judge_calls is not None and judge_calls_made >= max_judge_calls:
+                weak.append(sa)
+                continue
             verdict = judge.judge(
                 segment_text=text_fn(sa),
                 captions=captions_fn(sa),
             )
+            judge_calls_made += 1
+            verdicts[sa.segment.segment_id] = verdict
             if verdict == "weak":
                 weak.append(sa)
     weak.sort(key=_segment_max_score)
-    return weak
-
-
-import logging
-from pathlib import Path
-
-logger = logging.getLogger(__name__)
+    return weak, verdicts
 
 
 @dataclass
@@ -152,11 +167,15 @@ class ScriptAwareRewriter:
                 type(new_text).__name__, type(new_queries).__name__,
             )
             return None
-        if not new_text.strip() or not new_queries:
+        if not all(isinstance(q, str) for q in new_queries):
+            logger.warning("script-aware rewriter returned non-string query(ies)")
+            return None
+        cleaned_queries = [q.strip() for q in new_queries if q.strip()]
+        if not new_text.strip() or not cleaned_queries:
             return None
         return RewriterOutput(
             new_text=new_text.strip(),
-            new_queries=[str(q) for q in new_queries],
+            new_queries=cleaned_queries,
             cost_usd=float(cost_usd or 0.0),
         )
 
@@ -187,6 +206,7 @@ def run_script_aware_loop(
     rescore_kwargs: dict,
     judge: "CoverageJudge | None" = None,
     judge_band: float = 0.0,
+    max_judge_calls: int | None = None,
 ) -> ScriptAwareRewriteResult:
     """Pre-TTS coverage check + bounded rewrite loop.
 
@@ -197,6 +217,14 @@ def run_script_aware_loop(
     ``flagged_segment_ids`` on the result is the caller's signal to set
     ``SegmentAssets.needs_review=True`` on the post-TTS selection.
 
+    ``max_rewrites`` is the cap on *successful* rewrites applied; failed LLM
+    calls, drift-noops, and regressions do not consume budget. Attempts are
+    bounded by the number of weak segments (itself bounded by brief length).
+
+    When the post-rewrite score regresses (``final_max < original_max``) the
+    in-place mutation is reverted and the segment is flagged for review —
+    this guards against rewrites that pivot to worse-matching concepts.
+
     ``selector`` must expose ``_select_for_segment(segment, **rescore_kwargs)``.
     """
     if not rewrite_enabled or rewriter is None:
@@ -205,14 +233,17 @@ def run_script_aware_loop(
         )
 
     if judge is not None:
-        weak = evaluate_coverage(
+        weak, verdicts = evaluate_coverage(
             pre_tts_selection.segment_assets, threshold,
             judge=judge, judge_band=judge_band,
+            max_judge_calls=max_judge_calls,
             text_fn=lambda sa: sa.segment.segment_text,
             captions_fn=_top_k_captions,
         )
     else:
-        weak = evaluate_coverage(pre_tts_selection.segment_assets, threshold)
+        weak, verdicts = evaluate_coverage(
+            pre_tts_selection.segment_assets, threshold,
+        )
     decisions: list[RewriteDecision] = []
     total_rewrites = 0
     total_cost = 0.0
@@ -220,16 +251,17 @@ def run_script_aware_loop(
 
     segments_by_id = {s.segment_id: s for s in processed.segments}
 
-    for rank, sa in enumerate(weak):
+    for sa in weak:
         segment = sa.segment
         seg_id = segment.segment_id
         original_text = segment.segment_text
         original_queries = list(getattr(segment, "visual_search_queries", []) or [])
         original_max = _segment_max_score(sa)
         captions = _top_k_captions(sa)
+        verdict = verdicts.get(seg_id)
 
-        if rank >= max_rewrites:
-            # Budget exhausted — record as flagged, no rewrite attempted.
+        if total_rewrites >= max_rewrites:
+            # Budget exhausted — record remaining weak segments as flagged.
             decisions.append(RewriteDecision(
                 segment_id=seg_id,
                 original_text=original_text,
@@ -237,6 +269,7 @@ def run_script_aware_loop(
                 original_max_score=original_max,
                 final_max_score=original_max,
                 top_k_captions=captions,
+                judge_verdict=verdict,
                 needs_review=True,
             ))
             flagged.add(seg_id)
@@ -259,6 +292,7 @@ def run_script_aware_loop(
                 original_max_score=original_max,
                 final_max_score=original_max,
                 top_k_captions=captions,
+                judge_verdict=verdict,
                 needs_review=True,
             ))
             flagged.add(seg_id)
@@ -266,8 +300,8 @@ def run_script_aware_loop(
 
         total_cost += out.cost_usd
 
-        # Drift guard — if the new queries match the old, skip re-retrieval.
-        if out.new_queries == original_queries:
+        # Drift guard — rewriter returned same queries (set-equal); skip re-retrieval.
+        if set(out.new_queries) == set(original_queries):
             decisions.append(RewriteDecision(
                 segment_id=seg_id,
                 original_text=original_text,
@@ -275,10 +309,10 @@ def run_script_aware_loop(
                 original_max_score=original_max,
                 final_max_score=original_max,
                 top_k_captions=captions,
+                judge_verdict=verdict,
             ))
             continue
 
-        # Apply rewrite and re-retrieve this segment only.
         segments_by_id[seg_id].segment_text = out.new_text
         segments_by_id[seg_id].visual_search_queries = out.new_queries
 
@@ -292,7 +326,6 @@ def run_script_aware_loop(
                 seg_id,
                 exc_info=True,
             )
-            # Revert the in-place mutation so downstream sees the original.
             segments_by_id[seg_id].segment_text = original_text
             segments_by_id[seg_id].visual_search_queries = original_queries
             decisions.append(RewriteDecision(
@@ -302,14 +335,36 @@ def run_script_aware_loop(
                 original_max_score=original_max,
                 final_max_score=original_max,
                 top_k_captions=captions,
+                judge_verdict=verdict,
                 needs_review=True,
             ))
             flagged.add(seg_id)
             continue
 
         final_max = _segment_max_score(new_sa)
-        total_rewrites += 1
 
+        # Regression guard — revert when rewrite scored worse than original.
+        if final_max < original_max:
+            segments_by_id[seg_id].segment_text = original_text
+            segments_by_id[seg_id].visual_search_queries = original_queries
+            logger.info(
+                "script-aware rewrite regressed segment %s (%.3f -> %.3f); reverting",
+                seg_id, original_max, final_max,
+            )
+            decisions.append(RewriteDecision(
+                segment_id=seg_id,
+                original_text=original_text,
+                rewritten_text=None,
+                original_max_score=original_max,
+                final_max_score=final_max,
+                top_k_captions=captions,
+                judge_verdict=verdict,
+                needs_review=True,
+            ))
+            flagged.add(seg_id)
+            continue
+
+        total_rewrites += 1
         needs_review = final_max < threshold
         if needs_review:
             flagged.add(seg_id)
@@ -321,8 +376,12 @@ def run_script_aware_loop(
             original_max_score=original_max,
             final_max_score=final_max,
             top_k_captions=captions,
+            judge_verdict=verdict,
             needs_review=needs_review,
         ))
+
+    if judge is not None:
+        total_cost += getattr(judge, "total_cost_usd", 0.0)
 
     return ScriptAwareRewriteResult(
         decisions=decisions,
@@ -337,11 +396,15 @@ class CoverageJudge:
 
     Conservative default: any answer that isn't exactly 'strong'
     (after lowercase + strip) is treated as 'weak'.
+
+    Accumulates ``total_cost_usd`` across calls so the coordinator can
+    include judge cost in the aggregate report.
     """
 
     def __init__(self, llm_provider, prompt_path: str):
         self._llm = llm_provider
         self._prompt = Path(prompt_path).read_text()
+        self.total_cost_usd: float = 0.0
 
     def judge(self, *, segment_text: str, captions: list[str]) -> str:
         user_prompt = self._prompt.format(
@@ -349,13 +412,14 @@ class CoverageJudge:
             captions="\n".join(f"- {c}" for c in captions) or "- (none)",
         )
         try:
-            parsed, _cost = self._llm.call(
+            parsed, cost = self._llm.call(
                 "Output ONE JSON object with key 'verdict'. No commentary.",
                 user_prompt,
             )
         except Exception:
             logger.warning("script-aware judge LLM call failed", exc_info=True)
             return "weak"
+        self.total_cost_usd += float(cost or 0.0)
         if not isinstance(parsed, dict):
             return "weak"
         verdict = str(parsed.get("verdict", "")).strip().lower()

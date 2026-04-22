@@ -17,16 +17,12 @@ plausibly see while hearing this narration.
 - `strong` — at least one caption genuinely matches.
 - `weak` — no caption fits; narration should be rewritten.
 
-## Output format (JSON only, no commentary)
+## Output format
 
-```json
+Output ONLY one JSON object. No prose. No code fences. No trailing text.
+
+One of:
+
 {{"verdict": "strong"}}
-```
 
-or
-
-```json
 {{"verdict": "weak"}}
-```
-
-Output ONLY the JSON. No prose, no code fences in the actual response.
