@@ -189,15 +189,24 @@ class VideoComposer:
         """Compose clips with xfade transitions via filter_complex."""
         durations = [self._probe_duration(c) for c in normalized_clips]
 
-        # Validate transition durations against clip durations
+        # xfade requires the transition to fit inside both adjacent clips.
+        # Cut-rhythm mode can trim clips below the configured transition
+        # duration, so rather than fail the whole render, demote such
+        # transitions to a hard cut and log a warning.
+        transitions = list(transitions)
         for i, trans in enumerate(transitions):
-            if trans.name != TransitionType.NONE:
-                min_adj = min(durations[i], durations[i + 1])
-                if trans.duration >= min_adj:
-                    raise ValueError(
-                        f"Transition {i} duration ({trans.duration}s) >= "
-                        f"shortest adjacent clip ({min_adj:.1f}s)"
-                    )
+            if trans.name == TransitionType.NONE:
+                continue
+            min_adj = min(durations[i], durations[i + 1])
+            if trans.duration >= min_adj:
+                logger.warning(
+                    "Transition %d (%s, %.2fs) >= shortest adjacent clip "
+                    "(%.2fs); downgrading to hard cut",
+                    i, trans.name.value, trans.duration, min_adj,
+                )
+                transitions[i] = TransitionEffect(
+                    name=TransitionType.NONE, duration=trans.duration,
+                )
 
         # Build filter_complex
         n = len(normalized_clips)

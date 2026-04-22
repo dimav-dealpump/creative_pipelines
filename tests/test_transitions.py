@@ -137,21 +137,29 @@ class TestTransitionValidation:
             )
 
     @requires_ffmpeg
-    def test_transition_duration_too_long(self, tmp_path):
-        """Use 1s clips so a 1.5s transition clearly exceeds clip duration."""
+    def test_transition_duration_too_long_demotes_to_hard_cut(self, tmp_path, caplog):
+        """Transition longer than shortest adjacent clip: demote to NONE
+        rather than raising so cut-rhythm renders with short clips still
+        succeed. Regression for the 'Stage1 failed at step compose' bug."""
+        import logging
         clips = [
             make_clip(tmp_path / f"clip_{c}.mp4", c, duration=1)
             for c in ["red", "green", "blue"]
         ]
         output = tmp_path / "out.mp4"
-        with pytest.raises(ValueError, match="duration.*>=.*clip"):
+        with caplog.at_level(logging.WARNING, logger="src.ffmpeg.composer"):
             composer.compose(
                 clips, output,
                 transitions=[
-                    TransitionEffect(duration=1.5),
-                    TransitionEffect(duration=0.5),
+                    TransitionEffect(duration=1.5),  # too long vs 1s clip → demote
+                    TransitionEffect(duration=0.5),  # fits → keep
                 ],
             )
+        assert output.exists()
+        assert any(
+            "downgrading to hard cut" in rec.getMessage()
+            for rec in caplog.records
+        )
 
     @requires_ffmpeg
     def test_single_clip_ignores_transitions(self, tmp_path):
