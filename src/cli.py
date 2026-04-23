@@ -309,7 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen_parser.add_argument("--cta", default=None, help="CTA text (alternative to --brief).")
     gen_parser.add_argument("--direction", default="", help="Creative direction.")
     gen_parser.add_argument("--platform", default="meta", help="Target platform (default: %(default)s).")
-    gen_parser.add_argument("--style-consistency", type=float, default=0.4, help="Style consistency 0.0-1.0 (default: %(default)s).")
+    gen_parser.add_argument("--style-consistency", type=float, default=0.05, help="Style consistency 0.0-1.0 (default: %(default)s).")
     gen_parser.add_argument("--anchor-mode", default="first_clip", help="Style anchor mode (default: %(default)s).")
     gen_parser.add_argument("--transition", default=None, help="Transition effect name.")
     gen_parser.add_argument("--transition-duration", type=float, default=0.5, help="Transition duration (default: %(default)s).")

@@ -142,7 +142,7 @@ class TestStyleConfig:
             anchor_mode=brief.style_anchor_mode,
             reference_path=brief.style_reference_path,
         )
-        assert config.consistency == 0.4
+        assert config.consistency == 0.05
         assert config.anchor_mode == "first_clip"
         assert config.reference_path is None
 

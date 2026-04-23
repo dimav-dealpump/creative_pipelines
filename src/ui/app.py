@@ -89,7 +89,15 @@ def main() -> None:
     st.sidebar.header("Pipeline Settings")
 
     st.sidebar.selectbox("Platform", ["meta", "tiktok", "youtube_shorts"], key="platform")
-    st.sidebar.selectbox("Caption Style", runner.get_caption_presets(), key="caption_style")
+    _caption_presets = runner.get_caption_presets()
+    _caption_default_idx = (
+        _caption_presets.index("big_center_highlight")
+        if "big_center_highlight" in _caption_presets else 0
+    )
+    st.sidebar.selectbox(
+        "Caption Style", _caption_presets,
+        index=_caption_default_idx, key="caption_style",
+    )
 
     voice_names = list(runner.get_voice_options().keys())
     _default_voice = next((i for i, n in enumerate(voice_names) if "Sarah" in n), 0)
@@ -119,7 +127,7 @@ def main() -> None:
 
     st.sidebar.slider("Target Duration (s)", 15, 60, 30, key="duration_target")
     st.sidebar.slider(
-        "Style Consistency", 0.0, 1.0, 0.4, step=0.05, key="style_consistency",
+        "Style Consistency", 0.0, 1.0, 0.05, step=0.05, key="style_consistency",
     )
     st.sidebar.selectbox(
         "Anchor Mode", ["first_clip", "reference_clip", "average"], key="anchor_mode",

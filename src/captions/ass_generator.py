@@ -80,7 +80,7 @@ CaptionStyle.BIG_CENTER_YELLOW = CaptionStyle(
     outline_width=4, bold=-1,
 )
 CaptionStyle.BIG_CENTER_HIGHLIGHT = CaptionStyle(
-    font_size=72, highlight_color="&H0000FFFF",
+    font_size=92, highlight_color="&H0000FFFF",
     outline_width=4, bold=-1,
 )
 CaptionStyle.TIKTOK_CLASSIC = CaptionStyle(

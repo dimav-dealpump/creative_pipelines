@@ -124,7 +124,7 @@ class CreativeBrief:
     brief_text: str | None = None
     platform: str = "meta"
     duration_target: int = 30
-    style_consistency: float = 0.4
+    style_consistency: float = 0.05
     style_anchor_mode: str = "first_clip"
     style_reference_path: Path | None = None
     default_transition: str | None = None

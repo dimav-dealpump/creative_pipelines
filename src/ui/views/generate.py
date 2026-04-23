@@ -119,7 +119,7 @@ def _save_step1_form() -> None:
         "cta_text": st.session_state.get("cta_text", ""),
         "brief_freeform": st.session_state.get("brief_freeform", ""),
         "creative_direction": st.session_state.get("creative_direction", ""),
-        "default_transition": st.session_state.get("default_transition", "dissolve"),
+        "default_transition": st.session_state.get("default_transition", "Random"),
         "transition_duration": st.session_state.get("transition_duration", 0.3),
         "music_track": st.session_state.get("music_track", "None"),
         "music_volume": st.session_state.get("music_volume", 20),
@@ -359,7 +359,7 @@ def _navigate_to(step: int) -> None:
 
 def _resolve_caption_style() -> str | CaptionStyle:
     """Return preset key if no overrides, or a custom CaptionStyle if user customized."""
-    preset_key = st.session_state.get("caption_style", "bold_white")
+    preset_key = st.session_state.get("caption_style", "big_center_highlight")
     preset = CAPTION_PRESETS.get(preset_key, CaptionStyle.BOLD_WHITE)
     form = st.session_state.get("_form", {})
 
@@ -425,9 +425,11 @@ def _build_brief() -> CreativeBrief:
     voice_style_name = st.session_state.get("voice_style_name", "Auto (LLM decides)")
     voice_style = VOICE_STYLE_OPTIONS.get(voice_style_name, "auto") if tts_model == "eleven_v3" else "auto"
 
-    default_transition = st.session_state.get("default_transition", "None")
+    default_transition = st.session_state.get("default_transition", "Random")
     if default_transition == "None":
         default_transition = None
+    elif default_transition == "Random":
+        default_transition = "random"
 
     ref_path = st.session_state.get("reference_path", "")
     reference_path = Path(ref_path) if ref_path else None
@@ -437,7 +439,7 @@ def _build_brief() -> CreativeBrief:
     kwargs = dict(
         platform=st.session_state.get("platform", "meta"),
         duration_target=st.session_state.get("duration_target", 30),
-        style_consistency=st.session_state.get("style_consistency", 0.4),
+        style_consistency=st.session_state.get("style_consistency", 0.05),
         style_anchor_mode=st.session_state.get("anchor_mode", "first_clip"),
         style_reference_path=reference_path,
         default_transition=default_transition,
@@ -666,8 +668,8 @@ def _render_step1() -> None:
     _render_character_picker()
 
     # Default transition
-    transition_options = ["None"] + CURATED_TRANSITIONS
-    saved_transition = _form_val("default_transition", "dissolve")
+    transition_options = ["None", "Random"] + CURATED_TRANSITIONS
+    saved_transition = _form_val("default_transition", "Random")
     default_idx = transition_options.index(saved_transition) if saved_transition in transition_options else 0
 
     col_trans, col_gif = st.columns([3, 1])
@@ -679,11 +681,11 @@ def _render_step1() -> None:
             key="default_transition",
         )
     with col_gif:
-        current_trans = st.session_state.get("default_transition", "None")
-        if current_trans != "None":
+        current_trans = st.session_state.get("default_transition", "Random")
+        if current_trans not in ("None", "Random"):
             _show_transition_gif(current_trans, width=80)
 
-    if st.session_state.get("default_transition", "None") != "None":
+    if st.session_state.get("default_transition", "Random") != "None":
         st.slider(
             "Transition Duration (s)",
             0.1, 2.0,
@@ -692,7 +694,9 @@ def _render_step1() -> None:
             key="transition_duration",
         )
 
-        if st.checkbox("Browse all transitions", key="step1_show_all_transitions"):
+        if current_trans != "Random" and st.checkbox(
+            "Browse all transitions", key="step1_show_all_transitions"
+        ):
             grid_pick = _render_all_transitions_grid("step1", current_trans)
             if grid_pick is not None:
                 st.session_state["default_transition"] = grid_pick
@@ -815,7 +819,7 @@ def _render_step1() -> None:
     st.markdown("---")
     st.subheader("Caption Customization")
 
-    _preset_key = st.session_state.get("caption_style", "bold_white")
+    _preset_key = st.session_state.get("caption_style", "big_center_highlight")
     _preset = CAPTION_PRESETS.get(_preset_key, CaptionStyle.BOLD_WHITE)
 
     with st.expander("Customize captions"):
@@ -1355,7 +1359,7 @@ def _render_step3() -> None:
         new_consistency = st.slider(
             "Style Consistency",
             0.0, 1.0,
-            value=st.session_state.get("style_consistency", 0.4),
+            value=st.session_state.get("style_consistency", 0.05),
             step=0.05, key="reselect_consistency",
         )
     with col_b:
@@ -1583,7 +1587,7 @@ def _render_step4() -> None:
         st.markdown("---")
         st.subheader("Edit Caption Style")
 
-        _preset_key = st.session_state.get("caption_style", "bold_white")
+        _preset_key = st.session_state.get("caption_style", "big_center_highlight")
 
         with st.expander("Caption settings", expanded=True):
             _render_caption_form(preset_key=_preset_key, key_prefix="reedit_")
@@ -1671,7 +1675,7 @@ def _render_step4() -> None:
             caption_style = st.session_state.get("caption_style_obj")
             if caption_style is None:
                 caption_style = CAPTION_PRESETS.get(
-                    st.session_state.get("caption_style", "bold_white")
+                    st.session_state.get("caption_style", "big_center_highlight")
                 )
 
             with st.spinner("Re-mixing music..."):

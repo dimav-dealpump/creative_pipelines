@@ -5,10 +5,14 @@ Used by both Stage2Pipeline (CLI) and PipelineRunner (Streamlit UI).
 from __future__ import annotations
 
 import logging
+import random as _random
 
-from src.ffmpeg.transitions import TransitionEffect, TransitionType
+from src.ffmpeg.transitions import CURATED_TRANSITIONS, TransitionEffect, TransitionType
 
 logger = logging.getLogger(__name__)
+
+# Sentinel that picks a fresh CURATED transition per clip boundary.
+RANDOM_TRANSITION = "random"
 
 
 def build_transitions_list(
@@ -32,11 +36,20 @@ def build_transitions_list(
     if n_transitions == 0:
         return None
 
-    tt = TransitionType(default_transition.lower())
-    transitions = [
-        TransitionEffect(name=tt, duration=default_transition_duration)
-        for _ in range(n_transitions)
-    ]
+    if default_transition.lower() == RANDOM_TRANSITION:
+        transitions = [
+            TransitionEffect(
+                name=TransitionType(_random.choice(CURATED_TRANSITIONS)),
+                duration=default_transition_duration,
+            )
+            for _ in range(n_transitions)
+        ]
+    else:
+        tt = TransitionType(default_transition.lower())
+        transitions = [
+            TransitionEffect(name=tt, duration=default_transition_duration)
+            for _ in range(n_transitions)
+        ]
 
     if transition_overrides:
         for ov in transition_overrides:

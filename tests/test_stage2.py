@@ -363,6 +363,27 @@ class TestBuildRenderBrief:
                 total_clips=3, segment_clip_counts=[2, 1],
             )
 
+    def test_random_transition_expands_to_curated_per_slot(self):
+        from src.ffmpeg.transitions import CURATED_TRANSITIONS
+        from src.pipeline.transition_utils import build_transitions_list
+        transitions = build_transitions_list(
+            "random", 0.4, None,
+            total_clips=6, segment_clip_counts=[3, 2, 1],
+        )
+        assert transitions is not None
+        assert len(transitions) == 5
+        for t in transitions:
+            assert t.name.value in CURATED_TRANSITIONS
+            assert t.duration == 0.4
+
+    def test_random_transition_case_insensitive(self):
+        from src.pipeline.transition_utils import build_transitions_list
+        transitions = build_transitions_list(
+            "Random", 0.3, None,
+            total_clips=2, segment_clip_counts=[2],
+        )
+        assert transitions is not None and len(transitions) == 1
+
 
 class TestBuildResult:
     def test_assembles_correctly(self):
@@ -593,7 +614,7 @@ class TestCLIGenerate:
         assert args.cta == "Download now"
         assert args.direction == "energetic"
         assert args.platform == "meta"  # default
-        assert args.style_consistency == 0.4  # default
+        assert args.style_consistency == 0.05  # default
         assert args.duration == 30  # default
 
     def test_parser_accepts_all_options(self):

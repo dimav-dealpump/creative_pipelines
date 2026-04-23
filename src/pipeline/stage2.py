@@ -19,6 +19,7 @@ from src.captions.ass_generator import CAPTION_PRESETS, CaptionStyle
 from src.config import settings
 from src.ffmpeg.transitions import TransitionEffect, TransitionType
 from src.pipeline.transition_utils import (
+    RANDOM_TRANSITION,
     build_transitions_list,
     calculate_transition_overlap,
     suppress_intra_shot_transitions,
@@ -109,13 +110,13 @@ class Stage2Pipeline:
                 f"Unknown caption_style '{brief.caption_style}'. "
                 f"Available: {', '.join(sorted(CAPTION_PRESETS))}"
             )
-        if brief.default_transition:
+        if brief.default_transition and brief.default_transition.lower() != RANDOM_TRANSITION:
             try:
                 TransitionType(brief.default_transition.lower())
             except ValueError:
                 raise ValueError(
                     f"Unknown transition '{brief.default_transition}'. "
-                    f"Use a valid ffmpeg xfade name (e.g. dissolve, fade)."
+                    f"Use a valid ffmpeg xfade name (e.g. dissolve, fade) or 'random'."
                 ) from None
 
         if self.database.count() == 0:
