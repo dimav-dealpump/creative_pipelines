@@ -47,7 +47,7 @@ graph TD
 - **Status:** Implemented
 - **Purpose:** Video composition — normalizing clips to a target resolution and frame rate, then combining them via hard-cut concatenation or xfade transitions.
 - **Key classes:**
-  - `VideoComposer` — Main class. `compose(clips, output, resolution, transitions)` normalizes each clip, then either concatenates (hard cuts) or applies xfade transitions between them. Also provides `mix_audio(video, audio, output)` for overlaying audio (pads video with `tpad` when audio is longer — see [ADR-003](adr/003-transition-overlap-compensation.md)) and `burn_subtitles(video, ass_file, output)` for burning ASS subtitles.
+  - `VideoComposer` — Main class. `compose(clips, output, resolution, transitions)` normalizes each clip, then either concatenates (hard cuts) or applies xfade transitions between them. When a transition's duration is `>=` the shortest adjacent clip (e.g. cut-rhythm trimmed a clip to 0.3s but dissolve is 0.5s), that single transition is silently demoted to a hard cut with a warning rather than failing the whole render. Also provides `mix_audio(video, audio, output)` for overlaying audio (pads video with `tpad` when audio is longer — see [ADR-003](adr/003-transition-overlap-compensation.md)) and `burn_subtitles(video, ass_file, output)` for burning ASS subtitles.
   - `TransitionType` — Enum of all 58 built-in ffmpeg xfade transitions plus `NONE` (hard cut).
   - `TransitionEffect` — Dataclass: `name` (TransitionType) + `duration` (0.1–2.0s).
   - `get_available_transitions()` — Returns list of xfade transition name strings (for UI dropdowns).
