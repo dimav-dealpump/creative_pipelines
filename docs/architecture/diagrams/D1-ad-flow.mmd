@@ -1,0 +1,44 @@
+%% D1 — Ad-generation value stream
+flowchart TB
+    Brief["Creative Brief<br/>hook + body + CTA<br/>platform, duration, voice, character?"]
+    BP[BriefProcessor<br/>LLM segmentation]
+    PB[ProcessedBrief<br/>segments + visual queries]
+    SAR{ScriptAwareRewrite<br/>optional, pre-TTS<br/>coverage gate}
+    TTS[ElevenLabs TTS]
+    VOResult["Voiceover +<br/>word timestamps"]
+    SMap[SegmentMapper<br/>ADR-005: real durations]
+    AS{AssetSelector}
+    SP[ShotPlanner]
+    VJ[VisionJudge<br/>Gemini vision rerank]
+    SelRes[SelectionResult]
+    NR{NarrationRewriter<br/>optional, soft-fail<br/>coverage fallback}
+    Render[Stage1 Render]
+    MP4[/Final MP4/]
+    dbGen[(generated_videos row<br/>draft/approved/rejected)]
+
+    Brief -->|"LLM call: $"| BP
+    BP --> PB
+    PB --> SAR
+    SAR -->|"or skip"| TTS
+    TTS -->|"TTS cost: $"| VOResult
+    VOResult --> SMap
+    SMap -->|"real per-segment durations"| AS
+    AS -->|"FAST: embedding-only"| SelRes
+    AS -->|"ALIGNED branch"| SP
+    SP --> VJ
+    VJ -->|"LLM vision cost: $"| SelRes
+    SelRes --> NR
+    NR -->|"rewrite if coverage <= threshold"| Render
+    SelRes -->|"or skip NR"| Render
+    Render -->|"render time: sec"| MP4
+    MP4 --> dbGen
+
+    click BP "../src/pipeline/brief_processor.py" "LLM segmentation"
+    click SAR "../src/pipeline/script_aware_rewrite.py" "Phase A + Phase B"
+    click TTS "../src/voiceover/elevenlabs_tts.py" "VoiceoverGenerator.generate"
+    click SMap "../src/voiceover/segment_mapper.py" "map_words_to_segments"
+    click AS "../src/pipeline/asset_selector.py" "AssetSelector.select"
+    click SP "../src/pipeline/shot_planner.py" "ShotPlanner.plan_segment"
+    click VJ "../src/pipeline/vision_judge.py" "VisionJudge.rank"
+    click NR "../src/pipeline/narration_rewriter.py" "NarrationRewriter.rewrite"
+    click Render "../src/pipeline/stage1.py" "Stage1Pipeline.render"
