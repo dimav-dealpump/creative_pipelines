@@ -4,6 +4,8 @@
 
 Creative Pipeline is a Python application for generating creative video content with voiceovers and captions. It orchestrates LLM-driven brief processing, embedding-based asset selection, video clip composition (via ffmpeg), voiceover generation (via ElevenLabs), caption rendering (ASS subtitles), and asset management. The full pipeline is exposed through a CLI (`generate` command) and a Streamlit web UI with human-in-the-loop review between pipeline stages.
 
+> **See also:** [ARCHITECTURE-VISUAL.md](ARCHITECTURE-VISUAL.md) — diagram-first companion with tech view, domain view, ER, and coverage appendix.
+
 ## Module Map
 
 ```mermaid
