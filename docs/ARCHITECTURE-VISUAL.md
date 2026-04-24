@@ -35,7 +35,37 @@
 
 ## Tech View
 
-<!-- T1–T3d diagrams inserted in Tasks 2–7 -->
+### T1 — System Context
+
+One box for the whole app, every outbound and inbound dependency named explicitly. Optional edges dashed.
+
+```mermaid
+flowchart TB
+    User((User<br/>browser or CLI))
+
+    subgraph System [Creative Pipeline]
+        App[creative_pipeline<br/>Python app]
+    end
+
+    ELEVENLABS[[ElevenLabs TTS API]]
+    GEMINI[[Google Gemini API]]
+    OPENAI[[OpenAI API<br/>optional]]
+    DRIVE[[Google Drive API]]
+    HF[[HuggingFace Hub<br/>model downloads only]]
+    PG[(PostgreSQL 17<br/>+ pgvector)]
+    FS[/Local filesystem<br/>assets, output, intermediates, drive-creds, model_cache/]
+
+    User -->|"brief, CLI commands,<br/>wizard clicks"| App
+    App -->|"TTS synthesis,<br/>character $"| ELEVENLABS
+    App -->|"brief processing,<br/>shot planning,<br/>vision judging,<br/>captioning"| GEMINI
+    App -.->|"brief processing<br/>if LLM_PROVIDER=openai"| OPENAI
+    App -->|"OAuth2 read-only"| DRIVE
+    App -->|"SigLIP 2, InsightFace<br/>(first-run only)"| HF
+    App <-->|"pgvector embeddings,<br/>generated video tracking"| PG
+    App <-->|"read clips, write renders,<br/>cache keyframes"| FS
+
+    click App "../src" "src/ — top-level package"
+```
 
 ## Business / Domain View
 
