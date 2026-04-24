@@ -67,6 +67,61 @@ flowchart TB
     click App "../src" "src/ — top-level package"
 ```
 
+### T2 — Containers
+
+`docker-compose.yml` plus the `docker-entrypoint.sh` migration hook.
+
+```mermaid
+flowchart LR
+    User((User))
+
+    subgraph Compose [docker-compose.yml]
+        ctrUI["ctrUI<br/>Streamlit<br/>image: from Dockerfile<br/>port 8501"]
+        ctrCLI["ctrCLI<br/>profile=cli<br/>same image"]
+        ctrDB[(ctrDB<br/>pgvector/pgvector:pg17<br/>internal :5432)]
+        volPG[[pg_data<br/>named volume]]
+        volModel[[model_cache<br/>named volume]]
+        bindAssets[/./assets/]
+        bindOutput[/./output/]
+        bindDrive[/./drive-creds/]
+        bindStreamlit[/./.streamlit/]
+    end
+
+    ELEVENLABS[[ElevenLabs]]
+    GEMINI[[Gemini]]
+    OPENAI[[OpenAI]]
+    DRIVE[[Drive]]
+    HF[[HuggingFace]]
+
+    User -->|":8501"| ctrUI
+    ctrUI -->|"depends_on<br/>service_healthy"| ctrDB
+    ctrCLI -->|"depends_on<br/>service_healthy"| ctrDB
+    ctrDB --- volPG
+    ctrUI --- volModel
+    ctrCLI --- volModel
+    ctrUI --- bindAssets
+    ctrUI --- bindOutput
+    ctrUI --- bindDrive
+    ctrUI --- bindStreamlit
+    ctrCLI --- bindAssets
+    ctrCLI --- bindOutput
+    ctrCLI --- bindDrive
+    ctrUI -->|"API"| ELEVENLABS
+    ctrUI -->|"API"| GEMINI
+    ctrUI -.->|"API"| OPENAI
+    ctrUI -->|"OAuth2"| DRIVE
+    ctrUI -->|"first-run<br/>model DL"| HF
+
+    entry["docker-entrypoint.sh<br/>AssetDatabase.migrate()<br/>on boot"]
+    ctrUI -.-> entry
+    ctrCLI -.-> entry
+
+    click ctrUI "../docker-compose.yml" "ui service"
+    click ctrCLI "../docker-compose.yml" "cli service profile"
+    click ctrDB "../docker-compose.yml" "db service"
+    click entry "../docker-entrypoint.sh" "migration entry"
+```
+
 ## Business / Domain View
 
 <!-- D1–D3 diagrams inserted in Tasks 8–10 -->
