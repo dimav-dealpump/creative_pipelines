@@ -1,0 +1,25 @@
+%% D3 — FAST vs ALIGNED tier decision
+flowchart TB
+    Tier{"PIPELINE_TIER env<br/>or UI toggle"}
+    Fast[FAST<br/>single-pass embedding search]
+    Aligned[ALIGNED<br/>shot-level vision rerank]
+    ShotPlan["ShotPlanner.plan_segment<br/>target SHOT_PLANNER_TARGET_SECONDS<br/>default 1.5s"]
+    TopK["Top VISION_JUDGE_TOP_K<br/>candidates per shot<br/>default 12"]
+    Judge["VisionJudge rank<br/>Gemini vision on keyframe JPEGs"]
+    OnErr{"VISION_JUDGE_ON_ERROR"}
+    Fail[raise]
+    Fallback[fall back to FAST scoring]
+    Out[SelectionResult]
+
+    Tier -->|"fast"| Fast
+    Tier -->|"aligned"| Aligned
+    Aligned --> ShotPlan --> TopK --> Judge
+    Judge -->|"error"| OnErr
+    OnErr -->|"fail"| Fail
+    OnErr -->|"fallback default"| Fallback --> Out
+    Judge -->|"ok"| Out
+    Fast --> Out
+
+    click Tier "../src/config.py" "PipelineTier enum + config"
+    click ShotPlan "../src/pipeline/shot_planner.py" "ShotPlanner.plan_segment"
+    click Judge "../src/pipeline/vision_judge.py" "VisionJudge.rank"
