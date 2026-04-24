@@ -615,4 +615,141 @@ erDiagram
 
 ## Coverage & Validation
 
-<!-- Tables A and B inserted in Tasks 13–14 -->
+### Table A — Module coverage
+
+Every `.py` file under `src/` → owning diagram node. `__init__.py` files are listed with `— (package init)` markers; they hold no behavior and are therefore not visualized.
+
+| File | Diagram(s) | Node | Notes |
+|------|------------|------|-------|
+| `src/__init__.py` | — | — | package init |
+| `src/__main__.py` | T3d | `main` (`python -m src`) | |
+| `src/cli.py` | T3d | `cli` (argparse `build_parser`) | |
+| `src/config.py` | T2, D3 | Settings / PipelineTier gate | env surface; gates FAST vs ALIGNED |
+| `src/assets/__init__.py` | — | — | package init |
+| `src/assets/captioner.py` | T3c, D2 | `CAP` (AssetCaptioner) | optional Gemini dense captions |
+| `src/assets/database.py` | T3c, M1 | `ADB` (AssetDatabase) | owns all 7 tables |
+| `src/assets/drive.py` | T3c | `DRV` (DriveConnector) | Drive v3 read-only |
+| `src/assets/embeddings.py` | T3c, D2 | `ES` / `ES2` (EmbeddingService) | SigLIP 2 + HSV style |
+| `src/assets/face_detector.py` | T3c, D2 | `FD` (FaceDetector + InsightFaceBackend) | |
+| `src/assets/ingest.py` | T3c, D2 | `AI` (AssetIngestor) + `SD` + `SR` | orchestrates ingest lane |
+| `src/assets/paths.py` | T3c | `PATHS` (paths.resolve) | |
+| `src/captions/__init__.py` | — | — | package init |
+| `src/captions/ass_generator.py` | T3b | `CG` (CaptionGenerator) | ASS + karaoke |
+| `src/ffmpeg/__init__.py` | — | — | package init (empty) |
+| `src/ffmpeg/audio_mixer.py` | T3b | `AM` (AudioMixer.mix_transition_audio) | |
+| `src/ffmpeg/composer.py` | T3b | `VC1` / `VC2` / `VC3` (VideoComposer) | compose + mix_audio + burn_subtitles |
+| `src/ffmpeg/music_mixer.py` | T3b | `BMM` (BackgroundMusicMixer) | ADR-006 |
+| `src/ffmpeg/transitions.py` | T3b | `TT` (TransitionType enum) | |
+| `src/pipeline/__init__.py` | — | — | package init |
+| `src/pipeline/asset_selector.py` | T3a, D1 | `AS` (AssetSelector) | |
+| `src/pipeline/brief_processor.py` | T3a, D1 | `BP` (BriefProcessor) | |
+| `src/pipeline/gemini_retry.py` | T3a | `GR` (gemini_retry.call_with_retry) | |
+| `src/pipeline/hybrid_retrieval.py` | T3a | `RRF` (reciprocal_rank_fusion) | |
+| `src/pipeline/intermediates.py` | T3a | `IM` (intermediates) | caption/music re-edit |
+| `src/pipeline/keyframe_cache.py` | T3a | `KC` (keyframe_cache.extract_keyframe) | |
+| `src/pipeline/llm_provider.py` | T3a | `LP` / `GP` / `OP` (LLMProvider protocol + GeminiProvider + OpenAIProvider) | |
+| `src/pipeline/narration_rewriter.py` | T3a, D1 | `NR` (NarrationRewriter) | |
+| `src/pipeline/script_aware_rewrite.py` | T3a, D1 | `SAR` (ScriptAwareRewriter) | ADR-014 Phase A + B |
+| `src/pipeline/shot_planner.py` | T3a, D1, D3 | `SP` (ShotPlanner.plan_segment) | ALIGNED only |
+| `src/pipeline/stage1.py` | T3a, T3b, D1 | `Stage1` (Stage1Pipeline.render) | render orchestrator |
+| `src/pipeline/stage2.py` | T3a, D1, T3d | `Stage2` (Stage2Pipeline.render) | top-level orchestrator |
+| `src/pipeline/transition_utils.py` | T3a | `TU` (transition_utils.build_transitions_list) | |
+| `src/pipeline/vision_judge.py` | T3a, D1, D3 | `VJ` (VisionJudge.rank) | ALIGNED only |
+| `src/ui/__init__.py` | — | — | package init |
+| `src/ui/app.py` | T3d | `app` (Streamlit entry) | |
+| `src/ui/pipeline_runner.py` | T3d | `runner` (PipelineRunner) | |
+| `src/ui/state.py` | T3d | `state` (init_state / reset_to_step) | |
+| `src/ui/views/__init__.py` | — | — | package init |
+| `src/ui/views/generate.py` | T3d | `vGen` (4-step wizard) | |
+| `src/ui/views/library.py` | T3d | `vLib` (library browser) | |
+| `src/ui/views/search.py` | T3d | `vSearch` (asset search) | |
+| `src/ui/views/step3_helpers.py` | T3d | `vStep3` (step 3 helpers) | |
+| `src/voiceover/__init__.py` | — | — | package init |
+| `src/voiceover/elevenlabs_tts.py` | D1, T3a | `TTS` (VoiceoverGenerator) | |
+| `src/voiceover/segment_mapper.py` | D1, T3a | `SMap` / `SM` (map_words_to_segments) | ADR-005 |
+
+**Out of scope (not visualized):** `scripts/*.py`, `try_*.py` at repo root, `tests/`, `eval/`, `.venv/`, `.claude/worktrees/`. See spec §9.
+
+### Table B — External-surface coverage
+
+#### B.1 Config settings → consumer node
+
+Every attribute defined on `Settings` in [`src/config.py`](../src/config.py).
+
+| Setting | Consumer node(s) |
+|---------|------------------|
+| `elevenlabs_api_key` | T1 `ELEVENLABS`, D1 `TTS` |
+| `elevenlabs_voice_id` | D1 `TTS` |
+| `elevenlabs_model` | D1 `TTS` |
+| `openai_api_key` | T1 `OPENAI`, T3a `OP` |
+| `gemini_api_key` | T1 `GEMINI`, T3a `GP` |
+| `llm_provider` | T3a `LP` (`create_llm_provider`) |
+| `llm_model` | T3a `LP` (`create_llm_provider`) |
+| `database_url` | T3c `ADB`, T1/T2 `PG`/`ctrDB` |
+| `assets_dir` | T3c `AI`, T1 `FS` |
+| `google_drive_credentials_path` | T3c `DRV` |
+| `google_drive_token_path` | T3c `DRV` |
+| `google_drive_folder_id` | T3c `DRV` (CLI default) |
+| `google_drive_temp_dir` | T3c `DRV` |
+| `google_drive_max_file_size_gb` | T3c `DRV` |
+| `retrieval_top_k` | T3a `RRF`, T3a `AS` |
+| `pipeline_tier` | D3 `Tier` gate |
+| `shot_planner_target_seconds` | D3 `ShotPlan`, T3a `SP` |
+| `vision_judge_top_k` | D3 `TopK`, T3a `VJ` |
+| `vision_judge_model` | T3a `VJ` |
+| `vision_judge_on_error` | D3 `OnErr` gate |
+| `judge_review_threshold` | T3a `VJ` |
+| `rewrite_soft_threshold` | D1 `NR`, T3a `NR` |
+| `enable_script_aware_rewrite` | D1 `SAR` (Phase A toggle) |
+| `script_aware_content_threshold` | D1 `SAR`, T3a `SAR` |
+| `script_aware_max_rewrites` | T3a `SAR` |
+| `script_aware_judge_model` | T3a `SAR` (Phase B) |
+| `script_aware_judge_band` | T3a `SAR` (Phase B) |
+| `script_aware_max_judge_calls` | T3a `SAR` (Phase B) |
+| `enable_script_aware_judge` | T3a `SAR` (Phase B toggle) |
+| `enable_caption_retrieval` | T3a `RRF` |
+| `caption_retrieval_k` | T3a `RRF` |
+| `asset_captioner_model` | T3c `CAP`, D2 `Caption` |
+| `face_detection_enabled` | T3c `FD`, D2 `Faces` |
+
+Re-run this check after future changes to `src/config.py`:
+
+```bash
+grep -E "^    [a-z_]+:" src/config.py | sed -E 's/^    ([a-z_]+):.*/\1/' | sort -u
+```
+
+#### B.2 External libraries → consumer node
+
+Every third-party dependency declared in [`pyproject.toml`](../pyproject.toml) that represents an external service or non-trivial subsystem.
+
+| Library | Service / subsystem | Consumer node |
+|---------|---------------------|---------------|
+| `elevenlabs` | ElevenLabs TTS | T1 `ELEVENLABS`, D1 `TTS` |
+| `openai` | OpenAI Chat Completions | T1 `OPENAI`, T3a `OP` |
+| `google-genai` | Gemini (chat + vision) | T1 `GEMINI`, T3a `GP` / `VJ`, T3c `CAP` |
+| `google-api-python-client` + `google-auth-oauthlib` + `google-auth-httplib2` | Google Drive v3 | T1 `DRIVE`, T3c `DRV` |
+| `pgvector` + `psycopg2-binary` | PostgreSQL vector storage | T1 `PG`, T2 `ctrDB`, T3c `ADB`, M1 (all tables) |
+| `scenedetect` (opencv-headless) | Scene detection | T3c `SD`, D2 `Detect` |
+| `transformers` + `torch` | SigLIP 2 (HuggingFace) | T1 `HF`, T3c `ES`, D2 `Content` / `CaptionEmb` |
+| `insightface` + `onnxruntime` | ArcFace face embeddings | T1 `HF`, T3c `FD`, D2 `Faces` |
+| `Pillow` | Frame I/O | T3c `ES`, D2 `KF` |
+| `scikit-learn` | k-means (dominant colors) + face clustering | T3c `ES`, T3c `FD`, D2 |
+| `streamlit` | UI framework | T2 `ctrUI`, T3d `app` |
+| `pydantic` + `pydantic-settings` | Settings validation | T3d / all (via `src/config.py`) |
+| `ffmpeg-python` | (legacy import, unused per ADR-001 — kept for test fixtures) | T3b (binding to raw `ffmpeg` subprocess instead) |
+
+#### B.3 Migrations → ER nodes
+
+| File | Tables touched |
+|------|----------------|
+| `migrations/002_keyframe_embeddings.sql` | M1 `asset_keyframes` (adds keyframe-level embeddings) |
+| *(initial schema — no dedicated file)* | M1 `source_videos`, `assets`, `characters`, `asset_characters`, `character_face_samples`, `generated_videos` — created idempotently by `AssetDatabase.migrate()` on container boot (see `docker-entrypoint.sh`) |
+
+#### B.4 Environment variables in `docker-compose.yml`
+
+| Env var | Consumer | Notes |
+|---------|----------|-------|
+| `DATABASE_URL` | T3c `ADB` | Overridden inside `ctrUI`/`ctrCLI` to point at `ctrDB` |
+| `ASSETS_DIR` | T3c `AI`, T1 `FS` | Overridden to `/app/assets` inside containers |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | T2 `ctrDB` | Postgres container bootstrap |
+| (everything else) | — | loaded from `.env` — list mirrors Table B.1 above |
