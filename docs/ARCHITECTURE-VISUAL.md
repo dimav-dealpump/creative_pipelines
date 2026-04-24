@@ -202,6 +202,57 @@ flowchart TB
     click IM "../src/pipeline/intermediates.py" "save/load intermediate"
 ```
 
+### T3b — Component: render path (`src/ffmpeg/` + `src/captions/`)
+
+The six-step ffmpeg chain invoked by `Stage1Pipeline.render()`. Pure subprocess work (ADR-001 decided against `ffmpeg-python`).
+
+```mermaid
+flowchart TB
+    Stage1[Stage1Pipeline.render]
+
+    subgraph Render [Render pipeline — ordered]
+        VC1[VideoComposer.compose<br/>ADR-002 xfade two-pass]
+        AM[AudioMixer.mix_transition_audio]
+        BMM[BackgroundMusicMixer<br/>ADR-006]
+        CG[CaptionGenerator.generate<br/>ADR-008 caption re-edit path]
+        VC2[VideoComposer.mix_audio<br/>ADR-003 tpad]
+        VC3[VideoComposer.burn_subtitles<br/>libass]
+    end
+
+    subgraph Transitions [Transition metadata]
+        TT[transitions<br/>TransitionType, 60+ xfade types]
+    end
+
+    FFMPEG[[ffmpeg + ffprobe<br/>system binaries]]
+    SFX[/transition SFX MP3s/]
+    MUSIC[/assets/music/*.mp3/]
+    ASS[/_tmp.ass file/]
+
+    Stage1 --> VC1
+    VC1 --> AM
+    AM --> BMM
+    BMM --> CG
+    CG --> VC2
+    VC2 --> VC3
+    VC1 -.-> TT
+    VC1 --> FFMPEG
+    AM --> FFMPEG
+    BMM --> FFMPEG
+    VC2 --> FFMPEG
+    VC3 --> FFMPEG
+    AM --> SFX
+    BMM --> MUSIC
+    CG --> ASS
+
+    click VC1 "../src/ffmpeg/composer.py" "VideoComposer.compose"
+    click AM "../src/ffmpeg/audio_mixer.py" "AudioMixer.mix_transition_audio"
+    click BMM "../src/ffmpeg/music_mixer.py" "BackgroundMusicMixer.mix_music_with_voiceover"
+    click CG "../src/captions/ass_generator.py" "CaptionGenerator.generate"
+    click VC2 "../src/ffmpeg/composer.py" "VideoComposer.mix_audio"
+    click VC3 "../src/ffmpeg/composer.py" "VideoComposer.burn_subtitles"
+    click TT "../src/ffmpeg/transitions.py" "TransitionType enum"
+```
+
 ## Business / Domain View
 
 <!-- D1–D3 diagrams inserted in Tasks 8–10 -->
