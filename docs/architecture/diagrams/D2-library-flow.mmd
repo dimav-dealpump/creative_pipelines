@@ -1,0 +1,41 @@
+%% D2 — Asset-library value stream
+flowchart TB
+    Raw["Raw Video<br/>local path or Google Drive"]
+    Dedup{SHA256 dedup<br/>source_videos.metadata.file_hash}
+    Detect["PySceneDetect<br/>ContentDetector<br/>threshold 27.0, min 1.0s, max 5.0s"]
+    Split["Split + re-encode<br/>ffmpeg → 1080x1920 30fps<br/>libx264 / aac"]
+    KF["5 evenly-spaced keyframes"]
+    Content["SigLIP 2 content<br/>1152d, medoid"]
+    Style["HSV + stats style<br/>149d"]
+    Tags["Auto-tags<br/>top-3 of 11 scene descriptions<br/>cosine > 0.15"]
+    Caption["LLM caption<br/>Gemini 2.5 Flash<br/>optional"]
+    CaptionEmb["SigLIP 2 text tower<br/>1152d caption emb"]
+    Faces["InsightFace ArcFace<br/>512d per face"]
+    CharMatch{"Match to character<br/>cosine >= 0.55?"}
+    NewChar["New character record<br/>source_type='unknown'"]
+    DB[("PostgreSQL<br/>7 tables")]
+
+    Raw --> Dedup
+    Dedup -->|"new"| Detect
+    Dedup -.->|"duplicate, skip"| DB
+    Detect --> Split --> KF
+    KF --> Content
+    KF --> Style
+    KF --> Tags
+    KF --> Caption
+    Caption --> CaptionEmb
+    KF --> Faces
+    Faces --> CharMatch
+    CharMatch -->|"yes"| DB
+    CharMatch -->|"no, cluster"| NewChar --> DB
+    Content --> DB
+    Style --> DB
+    Tags --> DB
+    CaptionEmb --> DB
+
+    click Detect "../src/assets/ingest.py" "_detect_scenes"
+    click Split "../src/assets/ingest.py" "_split_and_reencode"
+    click Content "../src/assets/embeddings.py" "SigLIP 2 image tower"
+    click Style "../src/assets/embeddings.py" "HSV style embedding"
+    click Caption "../src/assets/captioner.py" "AssetCaptioner.caption_asset"
+    click Faces "../src/assets/face_detector.py" "InsightFaceBackend"
