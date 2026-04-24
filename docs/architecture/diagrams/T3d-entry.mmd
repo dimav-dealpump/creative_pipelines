@@ -1,0 +1,50 @@
+%% T3d — Component: UI + CLI entry points
+flowchart TB
+    subgraph UI [Streamlit app]
+        app[src/ui/app.py<br/>entry + auth + routing]
+        state[src/ui/state.py]
+        runner[PipelineRunner]
+        vGen[views/generate.py<br/>4-step wizard]
+        vLib[views/library.py]
+        vSearch[views/search.py]
+        vStep3[views/step3_helpers.py]
+    end
+
+    subgraph CLI [argparse commands]
+        cli[src/cli.py]
+        cmdRender[render]
+        cmdGenerate[generate]
+        cmdAssets[assets stats/generations/ingest*/<br/>backfill-captions/tags add]
+        cmdDrive[drive auth/ls/folders/ingest/<br/>ingest-folder/reingest]
+        cmdBackfill[backfill-keyframes<br/>backfill-faces<br/>prune-orphaned]
+        cmdTest[test-ffmpeg]
+    end
+
+    main[src/__main__.py<br/>python -m src]
+
+    app --> state
+    app --> runner
+    app --> vGen
+    app --> vLib
+    app --> vSearch
+    vGen --> vStep3
+    runner -->|"drives pipeline"| PipelineModule[src.pipeline.Stage2Pipeline]
+
+    main --> cli
+    cli --> cmdRender
+    cli --> cmdGenerate
+    cli --> cmdAssets
+    cli --> cmdDrive
+    cli --> cmdBackfill
+    cli --> cmdTest
+
+    click app "../src/ui/app.py" "Streamlit entry"
+    click state "../src/ui/state.py" "init_state / reset_to_step"
+    click runner "../src/ui/pipeline_runner.py" "PipelineRunner"
+    click vGen "../src/ui/views/generate.py" "wizard"
+    click vLib "../src/ui/views/library.py" "library browser"
+    click vSearch "../src/ui/views/search.py" "asset search"
+    click vStep3 "../src/ui/views/step3_helpers.py" "step 3 helpers"
+    click main "../src/__main__.py" "python -m src"
+    click cli "../src/cli.py" "build_parser"
+    click PipelineModule "../src/pipeline/stage2.py" "Stage2Pipeline"
