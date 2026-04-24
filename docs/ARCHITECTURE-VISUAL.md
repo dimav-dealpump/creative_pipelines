@@ -518,7 +518,100 @@ flowchart TB
 
 ## Data Model
 
-<!-- M1 diagram inserted in Task 11 -->
+### M1 — ER diagram
+
+Seven tables. IVFFlat indexes are lazy-created once row thresholds are met: 200 rows for asset content/style/caption embeddings, 1000 rows for keyframes, 50 rows for character face embeddings. Indexes not shown in the ER but noted in spec §4.3.
+
+```mermaid
+erDiagram
+    source_videos ||--o{ assets : "source_video_id<br/>ON DELETE SET NULL"
+    assets ||--o{ asset_keyframes : "asset_id<br/>ON DELETE CASCADE"
+    assets }o--o{ characters : "via asset_characters<br/>(confidence, is_primary)"
+    characters ||--o{ character_face_samples : "character_id<br/>ON DELETE CASCADE"
+    assets ||--o{ character_face_samples : "source_asset_id<br/>ON DELETE SET NULL"
+
+    source_videos {
+        uuid id PK
+        text file_path UK
+        text filename
+        float duration_seconds
+        int resolution_w
+        int resolution_h
+        float fps
+        int scene_count
+        text drive_file_id UK "nullable"
+        jsonb metadata "file_hash for dedup"
+        timestamptz ingested_at
+    }
+
+    assets {
+        uuid id PK
+        text file_path UK
+        uuid source_video_id FK
+        int scene_index
+        float start_sec
+        float end_sec
+        float duration_seconds
+        vector content_embedding "vector(1152) — SigLIP 2 image"
+        vector style_embedding "vector(149) — HSV+stats"
+        vector caption_embedding "vector(1152) — SigLIP 2 text, nullable"
+        text caption_text
+        text scene_type
+        text_array tags
+        text source
+        jsonb metadata
+    }
+
+    asset_keyframes {
+        uuid id PK
+        uuid asset_id FK
+        int frame_index
+        float timestamp_sec
+        vector content_embedding "vector(1152)"
+        vector style_embedding "vector(149)"
+    }
+
+    characters {
+        uuid id PK
+        text name
+        vector face_embedding "vector(512) — InsightFace ArcFace"
+        text thumbnail_path
+        text source_type "real|ai_avatar|unknown"
+        jsonb metadata
+    }
+
+    asset_characters {
+        uuid asset_id PK_FK
+        uuid character_id PK_FK
+        float confidence
+        bool is_primary
+    }
+
+    character_face_samples {
+        uuid id PK
+        uuid character_id FK
+        vector face_embedding "vector(512)"
+        uuid source_asset_id FK
+        float frame_timestamp
+    }
+
+    generated_videos {
+        uuid id PK
+        text status "draft|approved|rejected"
+        text output_path
+        text external_id UK
+        text platform
+        float actual_duration
+        float style_coherence
+        float total_cost
+        uuid_array hook_asset_ids "denormalized"
+        jsonb settings
+        jsonb segments
+        jsonb costs
+    }
+```
+
+**Migration history:** Initial schema is created idempotently by `AssetDatabase.migrate()` on container boot (see `docker-entrypoint.sh`). Evolutionary changes live under [`migrations/`](../migrations/).
 
 ## Coverage & Validation
 
