@@ -1,0 +1,74 @@
+%% T3a — Component: src/pipeline/
+flowchart TB
+    subgraph Entry [Entry]
+        UI[UI / CLI]
+    end
+
+    subgraph Orch [Orchestration]
+        Stage2[Stage2Pipeline]
+        Stage1[Stage1Pipeline]
+    end
+
+    subgraph Brief [Brief + script]
+        BP[BriefProcessor]
+        NR[NarrationRewriter]
+        SAR[ScriptAwareRewriter]
+        SM[SegmentMapper]
+    end
+
+    subgraph Select [Asset selection]
+        AS[AssetSelector]
+        SP[ShotPlanner<br/>ALIGNED only]
+        VJ[VisionJudge<br/>ALIGNED only]
+        RRF[hybrid_retrieval<br/>reciprocal_rank_fusion]
+        KC[keyframe_cache]
+    end
+
+    subgraph Infra [LLM infra]
+        LP[LLMProvider<br/>protocol]
+        GP[GeminiProvider]
+        OP[OpenAIProvider]
+        GR[gemini_retry]
+        TU[transition_utils]
+        IM[intermediates]
+    end
+
+    UI --> Stage2
+    Stage2 --> BP
+    Stage2 --> SAR
+    Stage2 -.->|"pre-TTS"| NR
+    Stage2 -->|"via src.voiceover"| SM
+    Stage2 --> AS
+    AS --> SP
+    SP --> VJ
+    AS --> RRF
+    VJ --> KC
+    Stage2 --> Stage1
+    Stage1 --> IM
+    BP --> LP
+    NR --> LP
+    SAR --> LP
+    VJ --> LP
+    LP -.-> GP
+    LP -.-> OP
+    GP --> GR
+    VJ --> GR
+    Stage2 --> TU
+
+    click Stage2 "../src/pipeline/stage2.py" "Stage2Pipeline.render"
+    click Stage1 "../src/pipeline/stage1.py" "Stage1Pipeline.render"
+    click BP "../src/pipeline/brief_processor.py" "BriefProcessor.process"
+    click NR "../src/pipeline/narration_rewriter.py" "NarrationRewriter.rewrite"
+    click SAR "../src/pipeline/script_aware_rewrite.py" "ScriptAwareRewriter"
+    click SM "../src/voiceover/segment_mapper.py" "map_words_to_segments"
+    click AS "../src/pipeline/asset_selector.py" "AssetSelector.select"
+    click SP "../src/pipeline/shot_planner.py" "ShotPlanner.plan_segment"
+    click VJ "../src/pipeline/vision_judge.py" "VisionJudge.rank"
+    click RRF "../src/pipeline/hybrid_retrieval.py" "reciprocal_rank_fusion"
+    click KC "../src/pipeline/keyframe_cache.py" "extract_keyframe"
+    click LP "../src/pipeline/llm_provider.py" "LLMProvider protocol"
+    click GP "../src/pipeline/llm_provider.py" "GeminiProvider"
+    click OP "../src/pipeline/llm_provider.py" "OpenAIProvider"
+    click GR "../src/pipeline/gemini_retry.py" "call_with_retry"
+    click TU "../src/pipeline/transition_utils.py" "build_transitions_list"
+    click IM "../src/pipeline/intermediates.py" "save/load intermediate"
