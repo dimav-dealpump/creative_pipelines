@@ -253,6 +253,83 @@ flowchart TB
     click TT "../src/ffmpeg/transitions.py" "TransitionType enum"
 ```
 
+### T3c — Component: asset library (`src/assets/`)
+
+Two lanes on one canvas — ingest (top) and retrieval (bottom). All persistence flows through `AssetDatabase` against the seven-table schema (see [M1](#m1--er-diagram)).
+
+```mermaid
+flowchart LR
+    subgraph Ingest [Ingest lane]
+        AI[AssetIngestor]
+        SD[_detect_scenes<br/>PySceneDetect]
+        SR[_split_and_reencode<br/>ffmpeg]
+        ES[EmbeddingService<br/>embed_asset_full]
+        FD[FaceDetector<br/>InsightFace ArcFace]
+        CAP[AssetCaptioner<br/>optional, Gemini]
+        PATHS[paths.resolve]
+    end
+
+    subgraph DB [Asset DB]
+        ADB[AssetDatabase]
+        dbSources[(source_videos)]
+        dbAssets[(assets)]
+        dbKF[(asset_keyframes)]
+        dbChars[(characters)]
+        dbAC[(asset_characters)]
+        dbCFS[(character_face_samples)]
+        dbGen[(generated_videos)]
+    end
+
+    subgraph Retrieve [Retrieval lane]
+        Q[text or image query]
+        ES2[embed_text / embed_image]
+        S1[search_by_content]
+        S2[search_by_caption_text]
+        S3[search_by_style]
+        S4[search_two_stage]
+        S5[search_by_content_with_character]
+        OUT[ranked AssetRecords]
+    end
+
+    subgraph Ext [External]
+        DRV[DriveConnector]
+    end
+
+    AI --> SD --> SR --> ES
+    ES --> FD
+    ES --> CAP
+    AI --> PATHS
+    AI --> ADB
+    ADB --- dbSources
+    ADB --- dbAssets
+    ADB --- dbKF
+    ADB --- dbChars
+    ADB --- dbAC
+    ADB --- dbCFS
+    ADB --- dbGen
+    DRV -.->|"download"| AI
+
+    Q --> ES2 --> S1
+    ES2 --> S2
+    ES2 --> S3
+    ES2 --> S4
+    ES2 --> S5
+    S1 --> OUT
+    S2 --> OUT
+    S3 --> OUT
+    S4 --> OUT
+    S5 --> OUT
+
+    click AI "../src/assets/ingest.py" "AssetIngestor"
+    click ES "../src/assets/embeddings.py" "EmbeddingService.embed_asset_full"
+    click ES2 "../src/assets/embeddings.py" "embed_text / embed_image"
+    click FD "../src/assets/face_detector.py" "FaceDetector + InsightFaceBackend"
+    click CAP "../src/assets/captioner.py" "AssetCaptioner.caption_asset"
+    click PATHS "../src/assets/paths.py" "resolve_asset_video_path"
+    click ADB "../src/assets/database.py" "AssetDatabase"
+    click DRV "../src/assets/drive.py" "DriveConnector"
+```
+
 ## Business / Domain View
 
 <!-- D1–D3 diagrams inserted in Tasks 8–10 -->
