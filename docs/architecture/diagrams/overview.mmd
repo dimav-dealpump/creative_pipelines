@@ -1,0 +1,36 @@
+%% architecture-overview.svg source
+%% Combined Container topology (T2) + Ad-generation flow (D1)
+flowchart TB
+
+    subgraph Infra [Runtime — docker-compose]
+        ctrUI["Streamlit :8501"]
+        ctrCLI["CLI container<br/>profile=cli"]
+        ctrDB[(pgvector/pg17)]
+        ELEV[[ElevenLabs]]
+        GEM[[Gemini]]
+        OAI[[OpenAI]]
+        DRV[[Drive]]
+        HF[[HuggingFace]]
+        ctrUI --> ctrDB
+        ctrCLI --> ctrDB
+        ctrUI --> ELEV
+        ctrUI --> GEM
+        ctrUI -.-> OAI
+        ctrUI --> DRV
+        ctrUI --> HF
+    end
+
+    subgraph Flow [Ad-generation flow]
+        Brief["Creative Brief"]
+        BP[BriefProcessor]
+        TTS[ElevenLabs TTS]
+        Select[AssetSelector]
+        SP[ShotPlanner + VisionJudge<br/>ALIGNED only]
+        Render[Stage1 Render]
+        MP4[/Final MP4/]
+        Brief --> BP --> TTS --> Select --> Render --> MP4
+        Select -.-> SP -.-> Render
+    end
+
+    ctrUI --- Flow
+    Select --- ctrDB
