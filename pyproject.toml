@@ -20,6 +20,7 @@ scikit-learn = ">=1.3.0"
 numpy = ">=1.24.0"
 psycopg2-binary = ">=2.9.0"
 pgvector = ">=0.2.0"
+pyyaml = ">=6.0"
 scenedetect = {version = ">=0.6.0", extras = ["opencv-headless"]}
 tqdm = ">=4.60.0"
 openai = "^1.0"

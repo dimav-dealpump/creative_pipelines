@@ -14,27 +14,31 @@ Render Pantone-style color cards as PNGs. Used by the compositor as the "back" o
 # src/smm/overlays/pantone_card.py
 
 def render_card(
-    color_name: str,
-    out_path: Path,
-    *,
-    rotation_deg: float = 0.0,
-    size: tuple[int, int] = (640, 800),
-) -> Path:
-    """Render a single Pantone card to PNG (RGBA).
-
-    Raises:
-        UnknownColorError: color_name not in pantone_colors.json.
+    hex_color: str,
+    label: str,
+    code: str | None = None,
+    size: tuple[int, int] = (1080, 1350),
+) -> Image.Image:
+    """Render a single Pantone card. Returns RGB PIL image — caller chooses
+    whether to save it. Raises ValueError on bad hex.
     """
 
 def render_segment_back_overlay(
-    base_color: str,
-    contrast_color: str,
-    out_path: Path,
+    *,
+    base: str,
+    contrast: str,
+    palette: Palette,
     canvas_size: tuple[int, int] = (1080, 1920),
-) -> Path:
-    """Render the base+contrast card pair on a transparent canvas at the
-    positions used in the POC (base left + slight CCW rotation, contrast
-    right + slight CW rotation).
+    cards_dir: Path = CARDS_DIR,
+    card_size: tuple[int, int] = (380, 530),
+) -> Image.Image:
+    """Render the base+contrast card pair on a transparent RGBA canvas at the
+    positions used in the POC (base left + slight CCW rotation, contrast right
+    + slight CW rotation). Reads pre-rendered card PNGs from `cards_dir`; falls
+    back to inline `render_card` if a card PNG is missing.
+
+    Raises:
+        UnknownColorError: base or contrast not in palette.
     """
 ```
 
@@ -48,19 +52,21 @@ Port `scripts/generate_pantone_card.py` (PIL-based, 219 LOC). Keep the visual de
 
 ## Color source
 
-`assets/smm/pantone_colors.json` — same file used by extractor for validation. Keys are color names (e.g., `"red"`, `"kentucky-blue"`, `"very_peri"`); values are `{ "hex": "#RRGGBB", "name_display": "Red", "code": "PANTONE 18-1664" }` or similar (existing structure).
+The SMM canonical palette is `assets/smm/palette.json` (12 curated colors, used by the Brief schema and extractor for strict validation). Keys are slug names matching the POC's HEX dict (`"red"`, `"pink"`, `"black"`, etc.); values are hex strings.
+
+The broader `assets/smm/pantone_colors.json` (~200 colors) is a separate gallery file used only by the standalone `scripts/generate_pantone_card.py` for ad-hoc card rendering — NOT consumed by the SMM pipeline.
 
 ## Tests
 
-```
-tests/test_pantone_card.py
-  - test_render_card_writes_png
-  - test_render_card_unknown_color_raises
-  - test_render_segment_back_overlay_canvas_size_and_alpha
-  - test_render_card_visual_snapshot                # golden image diff
-```
+Bootstrap tests at `tests/test_smm_pantone_card.py`:
+- `test_render_card_returns_rgb_image`
+- `test_render_card_with_code`
+- `test_render_card_invalid_hex_raises`
+- `test_render_segment_back_overlay_canvas_and_alpha`
+- `test_render_segment_back_overlay_unknown_color_raises`
+- `test_render_segment_back_overlay_writes_png`
 
-Snapshot test uses `assets/smm/test_fixtures/pantone_red_golden.png` to catch accidental visual regressions. Update via `pytest --snapshot-update`.
+A visual-regression snapshot test (golden PNG byte-equivalence) is captured in the bootstrap watch list — recommended before sub-spec 5 (Gemini recolor) lands so model recoloring can't silently shift card visuals.
 
 ## Out of scope
 
