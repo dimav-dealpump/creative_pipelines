@@ -46,8 +46,8 @@ def parse_srt(path: Path) -> list[SrtCue]:
     cues: list[SrtCue] = []
     for b in blocks:
         lines = b.split("\n")
-        if len(lines) < 3:
-            raise SrtParseError(f"malformed SRT block: {b!r}")
+        if len(lines) < 2:
+            raise SrtParseError(f"malformed SRT block (need index + time range): {b!r}")
         try:
             idx = int(lines[0].strip())
         except ValueError as e:
@@ -57,7 +57,9 @@ def parse_srt(path: Path) -> list[SrtCue]:
             raise SrtParseError(f"bad time range in cue {idx}: {lines[1]!r}")
         s = parse_timestamp(rng.group(1))
         e = parse_timestamp(rng.group(2))
-        body = "\n".join(lines[2:]).strip()
+        if e < s:
+            raise SrtParseError(f"cue {idx}: end ({e}s) before start ({s}s)")
+        body = "\n".join(lines[2:]).strip() if len(lines) > 2 else ""
         cues.append(SrtCue(index=idx, start_s=s, end_s=e, text=body))
     return cues
 

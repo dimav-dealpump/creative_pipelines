@@ -71,3 +71,61 @@ def test_parse_srt_malformed_raises(tmp_path):
     bad.write_text("not an srt file")
     with pytest.raises(SrtParseError):
         parse_srt(bad)
+
+
+def test_parse_srt_inverted_timestamp_raises(tmp_path):
+    bad = tmp_path / "inverted.srt"
+    bad.write_text(
+        "1\n00:00:05,000 --> 00:00:02,000\nweird\n"
+    )
+    with pytest.raises(SrtParseError) as exc:
+        parse_srt(bad)
+    assert "before start" in str(exc.value)
+
+
+def test_parse_srt_empty_body_allowed(tmp_path):
+    f = tmp_path / "empty_body.srt"
+    f.write_text(
+        "1\n00:00:00,000 --> 00:00:01,000\n\n"
+        "2\n00:00:01,000 --> 00:00:02,000\nhello\n"
+    )
+    cues = parse_srt(f)
+    assert len(cues) == 2
+    assert cues[0].text == ""
+    assert cues[1].text == "hello"
+
+
+def test_parse_srt_handles_crlf(tmp_path):
+    f = tmp_path / "crlf.srt"
+    # Write CRLF line endings explicitly
+    f.write_bytes(
+        b"1\r\n00:00:00,000 --> 00:00:01,000\r\nhello\r\n"
+        b"\r\n"
+        b"2\r\n00:00:01,000 --> 00:00:02,000\r\nworld\r\n"
+    )
+    cues = parse_srt(f)
+    assert len(cues) == 2
+    assert cues[0].text == "hello"
+    assert cues[1].text == "world"
+
+
+def test_parse_srt_handles_bom(tmp_path):
+    f = tmp_path / "bom.srt"
+    # Write with UTF-8 BOM
+    f.write_bytes(
+        b"\xef\xbb\xbf"
+        b"1\n00:00:00,000 --> 00:00:01,000\nhi\n"
+    )
+    cues = parse_srt(f)
+    assert len(cues) == 1
+    assert cues[0].index == 1   # BOM did NOT bleed into the index field
+    assert cues[0].text == "hi"
+
+
+def test_parse_srt_multiline_body(tmp_path):
+    f = tmp_path / "multi.srt"
+    f.write_text(
+        "1\n00:00:00,000 --> 00:00:02,000\nline one\nline two\nline three\n"
+    )
+    cues = parse_srt(f)
+    assert cues[0].text == "line one\nline two\nline three"
