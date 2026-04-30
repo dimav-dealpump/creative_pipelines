@@ -1,0 +1,186 @@
+# SMM color-combos pipeline — architecture spec
+
+**Status:** design approved 2026-04-30 (brainstorming session)
+**Related:** `docs/color_combos_ffmpeg_pipeline.md` (POC), `docs/color_combos_python_compose.md` (reference)
+
+## Goal
+
+Turn a plain VO script into a finished SMM color-combos reel — HeyGen avatar speaking the script, Pantone cards for the named colors, model cutouts recolored to match each segment's combo. End-state CLI is `smm reel <script.txt> -o reel.mp4`.
+
+## Why
+
+POC scripts in `scripts/build_color_combos*.py` produce great output but are one-shot per reel: the segments table is hardcoded, the speaker MP4 is uploaded by hand, and the model cutouts are random. Scaling to "20 reels from 20 scripts" needs the pipeline to be data-driven, modular, and re-runnable.
+
+## End-to-end pipeline
+
+```
+                                            (extractor uses
+                                             script + cues to
+                                             emit segments)
+                                                  │
+                                                  ▼
+script.txt ──► HeyGen ──► source.mp4 + source.srt ──► extractor ──► brief.yaml
+   │           render                                                │
+   │                                                                 ▼
+   └──► (avatar_id, voice_id config) ──► [avatar/voice resolved] ── ┐
+                                                                    │
+            ┌───────────────────────────────────────────────────────┘
+            ▼
+brief.yaml ──► silence_trim ──► trimmed.mp4 + retimed.srt ──► matter (RVM) ──► matted.mov
+                                                                                  │
+brief.segments[*] ──► pantone_card_renderer ──► card_PNGs ──┐                     │
+brief.segments[*] ──► model_recolor (Gemini+cache+RVM) ──► recolored_PNGs ──┐    │
+                                                                            │    │
+                                                                            ▼    ▼
+                                                                          compositor ──► reel.mp4
+```
+
+The brief is the central contract. Once it's written, rendering is deterministic. The extraction half (LLM-driven) and the rendering half (ffmpeg + image ops) are independently re-runnable.
+
+## Module layout
+
+```
+src/smm/
+├── __init__.py
+├── cli.py                       # `python -m smm <command>` entry
+├── brief.py                     # Brief dataclass + YAML/JSON load/save + validate
+├── pantone.py                   # color name → hex lookup, palette validation
+├── extraction/
+│   ├── extractor.py             # LLM call: (script, srt_cues) → Brief
+│   └── prompts.py               # system prompt + few-shot examples
+├── heygen/
+│   ├── client.py                # render + poll + download MP4 + SRT
+│   └── srt.py                   # SRT parse helpers (cue index ↔ timestamps)
+├── source_prep/
+│   ├── silence_trim.py          # ffmpeg silencedetect → cut + retime SRT
+│   └── matte.py                 # RVM matting wrapper (port from POC)
+├── overlays/
+│   ├── pantone_card.py          # PIL card renderer (port from existing)
+│   └── compose_state.py         # back/front state PNG generator (port)
+├── recolor/
+│   ├── gemini.py                # Gemini image-edit client
+│   ├── cache.py                 # (base, contrast, src_idx) → PNG path
+│   └── pipeline.py              # cache lookup → Gemini → RVM rematte → cache write
+├── compositor/
+│   └── ffmpeg_graph.py          # filter_complex generator (port + extend)
+├── orchestrator.py              # text → reel end-to-end glue
+├── specs/                       # this directory
+└── tests/
+```
+
+**Conventions**
+- Each subpackage has one public surface; orchestrator only touches public surfaces.
+- POC scripts in `scripts/` stay as thin entry points that import `src/smm/` modules — preserves single-thing-runnable for debugging without code duplication.
+- Tests use host venv pytest (no docker compose), one ffmpeg `filter_complex` pass for compositing, Python only for ML steps.
+
+## Brief schema
+
+```yaml
+schema_version: 1
+
+source:
+  script: "Red and black is bold. Cream feels elegant. Pink and white..."
+  heygen:
+    avatar_id: "abc123"
+    voice_id: "xyz789"
+    aspect_ratio: "9:16"
+  artifacts:                    # populated by HeyGen stage
+    video_path: "assets/smm/runs/2026-04-30-color-combos/source.mp4"
+    srt_path:   "assets/smm/runs/2026-04-30-color-combos/source.srt"
+    duration_s: 33.802
+
+trim:                            # populated by silence-trim stage
+  applied: true
+  silence_threshold_db: -30
+  silence_min_s: 0.4
+  removed_total_s: 2.1
+  trimmed_video_path: "assets/smm/runs/.../trimmed.mp4"
+  retimed_srt_path:   "assets/smm/runs/.../trimmed.srt"
+
+segments:                        # populated by extractor; consumed by compositor
+  - cue_range: [1, 3]            # SRT cue indices (inclusive)
+    base: "red"                  # must exist in pantone_colors.json
+    halves:
+      - { contrast: "black", adj: "bold" }
+      - { contrast: "cream", adj: "elegant" }
+  - cue_range: [4, 6]
+    base: "pink"
+    halves:
+      - { contrast: "white", adj: "soft" }
+      - { contrast: "navy",  adj: "refined" }
+
+outro:                           # optional
+  cue_range: [19, 20]
+  text: "which combo wins for you?"
+
+compositor:
+  model_row: { slot_w: 460, slot_h: 700, overlap: 0.35, y_offset: 60 }
+  transitions: { default: "alpha_fade", segment_boundary: "light_leak" }
+  sfx: { enabled: true, volume_db: -10 }
+```
+
+**Three load-bearing decisions**
+1. **`cue_range` instead of seconds.** Timing is computed from `(srt_path, cue_range)` at compositor time. Brief survives a re-render of the source — different HeyGen take, same script → same cue structure → same brief still works.
+2. **`halves` is a list of 1–2 entries.** v1 enforces 2; schema allows 1 so future single-color segments don't need a schema bump.
+3. **Strict color validation.** Every `base` and `contrast` must be a key in `pantone_colors.json`. Off-list emit → fail loudly, no near-match silent fallback.
+
+## CLI surface
+
+```
+smm extract <script.txt> <srt_path> [-o brief.yaml]
+    LLM extraction only; no HeyGen/render side effects.
+
+smm render-source <script.txt> [-o run_dir/] [--avatar X --voice Y]
+    HeyGen render → source.mp4 + source.srt → optional silence trim.
+
+smm render <brief.yaml> [-o reel.mp4] [--no-cache] [--rebuild-matte]
+    End-to-end render from a finalized brief. Pure rendering — no LLM calls.
+
+smm reel <script.txt> [-o reel.mp4]
+    Full orchestrator: render-source → extract → render.
+
+smm prebake <colors.txt>
+    One-time Gemini batch fill of recolor cache. Sub-spec 5 add-on.
+```
+
+Each step is independently runnable; orchestrator is the wrapper.
+
+## Testing strategy
+
+| Layer | What it validates | Mocking |
+|---|---|---|
+| `test_brief.py` | Schema load/save/validate, color validation, cue-range validation | none |
+| `test_extraction.py` | Extractor parses LLM output; rejects bad colors/cue ranges; one-retry behavior | LLM stubbed with canned responses |
+| `test_srt.py` | Cue index ↔ timestamp; cue-range → seconds | none |
+| `test_cache.py` | Manifest read/write, key lookup, prompt-version invalidation | filesystem only |
+| `test_compositor_graph.py` | filter_complex string is correctly generated for a given brief | snapshot test |
+| `tests/integration/test_full_render.py` | End-to-end: fixture brief → video of expected duration/dimensions | real ffmpeg + RVM, cached HeyGen+recolor |
+
+External-API tests (HeyGen, Gemini) live behind `RUN_EXTERNAL=1` — not in default CI run, since they cost money and need credentials.
+
+## Error handling philosophy
+
+- Every stage raises typed errors (`HeygenRenderError`, `ExtractionError`, `RecolorError`, `CompositorError`); orchestrator catches at boundaries and surfaces with run directory + failed stage name.
+- No silent fallbacks. If recolor fails for one cutout, the whole reel fails — don't ship a half-recolored reel.
+- Run artifacts (matte cache, recolor cache, intermediate mp4s) survive failures; re-running the orchestrator picks up where it failed.
+
+## Sub-spec index
+
+| # | Workstream | Spec |
+|---|---|---|
+| 0 | Architecture + module bootstrap (this doc) | `00-architecture.md` |
+| 1 | Script → brief LLM extractor | `01-script-to-brief.md` |
+| 2 | HeyGen speaker render | `02-heygen-source.md` |
+| 3 | Silence trim + SRT re-time | `03-silence-trim.md` |
+| 4 | Pantone card generator (port) | `04-pantone-cards.md` |
+| 5 | Color-matched models (Gemini+cache) | `05-color-matched-models.md` |
+| 6 | Compositor (port + extend with R3/R5) | `06-compositor.md` |
+| 7 | End-to-end orchestrator | `07-orchestrator.md` |
+
+## Sequencing
+
+1. **Sub-spec 0 (this doc) → implement module bootstrap.** Extract POC scripts into `src/smm/` as-is, no new functionality. Brief schema, CLI scaffolding, compositor wired up to consume Brief instead of hardcoded SEGMENTS.
+2. **Sub-spec 1 → implement extractor.** Biggest user-visible win on top of the bootstrap.
+3. **Sub-specs 2–7 in any order** as priorities dictate. HeyGen (2) probably next since orchestrator (7) depends on it; recolor (5) is the most expensive lift; compositor (6) extensions are polish.
+
+Each sub-spec gets its own writing-plans pass before implementation.

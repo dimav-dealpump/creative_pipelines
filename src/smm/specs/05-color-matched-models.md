@@ -1,0 +1,127 @@
+# Sub-spec 05 — Color-matched models (Gemini recolor + cache)
+
+**Parent:** `00-architecture.md`
+**Module:** `src/smm/recolor/`
+**Roadmap reference:** R4 path 4b in `docs/color_combos_ffmpeg_pipeline.md`.
+
+## Goal
+
+Replace the random-cutout model row with cutouts whose outfits match each segment's `(base, contrast)` color pair. Use Gemini image edit + persistent cache so repeated combos are free after first use.
+
+## Public API
+
+```python
+# src/smm/recolor/pipeline.py
+
+def recolor_for_segment(
+    base: str,
+    contrast: str,
+    n: int,
+    *,
+    source_cutouts: list[Path] | None = None,   # default: all in assets/smm/models/cutouts/
+) -> list[Path]:
+    """Return n PNG paths of cutouts recolored to (base, contrast).
+
+    Cache-first: hits Gemini only for missing entries.
+
+    Raises:
+        RecolorError: Gemini API failure, RVM rematte failure, or
+            insufficient source cutouts to satisfy n.
+    """
+```
+
+## Cache layout
+
+```
+assets/smm/recolored_cache/
+├── manifest.json
+├── red__black/
+│   ├── 01.png
+│   ├── 02.png
+│   └── ...
+├── pink__white/
+│   └── ...
+```
+
+**Manifest entry:**
+```json
+{
+  "key": "red__black__01",
+  "base": "red", "contrast": "black", "src_idx": 1,
+  "src_cutout_path": "assets/smm/models/cutouts/1000083219.png",
+  "output_path": "assets/smm/recolored_cache/red__black/01.png",
+  "gemini_model": "gemini-2.5-flash-image",
+  "rematted": true,
+  "created_at": "2026-04-30T12:34:56Z",
+  "prompt_version": 1
+}
+```
+
+## Lookup flow
+
+1. Compositor needs n=4 cutouts for `(red, black)` → call `recolor_for_segment("red", "black", 4)`.
+2. Module asks cache for entries with `(red, black, *)` and `prompt_version == current`.
+3. If ≥4 hits, return those paths.
+4. If <4 hits, pick `n − cached` source cutouts (deterministic — by `src_idx` order, skipping ones already cached).
+5. For each missing cutout: send to Gemini, RVM-rematte the result, write to cache, append to manifest.
+6. Return all 4 paths.
+
+## Gemini call
+
+- **Model:** `gemini-2.5-flash-image` (or current image-edit-capable model at implementation time).
+- **Prompt template:**
+  ```
+  Recolor this person's outfit to {base_display} top with {contrast_display}
+  accents. Preserve the pose, face, hair, body, and background transparency.
+  Photorealistic, fashion editorial style.
+  ```
+- **Input:** source cutout PNG (RGBA, alpha preserved).
+- **Output:** PIL image. Alpha channel may be lost or degraded — this is why RVM rematte is mandatory before write.
+
+## RVM rematte (mandatory)
+
+After Gemini emits a recolored PNG:
+1. Strip any returned alpha (Gemini often returns flat RGB on a synthesized background).
+2. Run RVM segmentation on the RGB result → fresh alpha mask.
+3. Combine RGB + new alpha → final cutout.
+4. Only then write to cache directory + manifest.
+
+The cache invariant: **every PNG in the cache has been RVM-rematted.** No write path bypasses this. Reuses `src/smm/source_prep/matte.py` (same RVM wrapper used for the speaker matte).
+
+## prompt_version invalidation
+
+When the recolor prompt template changes, bump `prompt_version` in module constants. Lookup checks: `cache_entry.prompt_version == current`. Older entries are still on disk (not deleted) but won't be served — they're only used if you explicitly downgrade. Lets you upgrade quality without nuking the cache, and lets you A/B by holding two versions.
+
+## Tests
+
+```
+tests/test_recolor_cache.py
+  - test_manifest_load_save
+  - test_lookup_hit_returns_path
+  - test_lookup_miss_returns_empty
+  - test_prompt_version_invalidation
+  - test_orphan_png_without_manifest_entry_is_ignored
+
+tests/test_recolor_pipeline.py
+  - test_recolor_all_cached_no_gemini_call
+  - test_recolor_partial_cache_calls_gemini_for_missing
+  - test_recolor_writes_manifest_entry
+  - test_recolor_rematte_called_before_cache_write
+  - test_recolor_insufficient_source_cutouts_raises
+```
+
+Gemini stubbed by injecting a `GeminiImageClient` protocol that returns a canned PIL image. RVM stubbed similarly. Real-API integration test (`RUN_EXTERNAL=1`) renders one `(red, black, 1)` combo end-to-end.
+
+## Failure surface
+
+| Failure | Behavior |
+|---|---|
+| Gemini API failure on one cutout | Raise `RecolorError`; cache writes are atomic (no partial entry) |
+| RVM rematte failure | Raise `RecolorError`; gemini output discarded |
+| Source cutout missing | Raise `RecolorError` with path |
+| `n` larger than source cutout pool | Raise (cannot fulfill request) |
+
+## Out of scope
+
+- The `prebake` CLI command (one-time batch fill of cache) — implement in sub-spec 07 (orchestrator) once the runtime path is solid.
+- Quality assessment (auto-discard low-quality recolors). v1 trusts Gemini + RVM; manual review of the cache directory is the QA path.
