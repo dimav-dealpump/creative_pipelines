@@ -5,7 +5,7 @@ and the deterministic rendering half. See src/smm/specs/00-architecture.md.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -194,23 +194,28 @@ def validate_brief(
             raise BriefValidationError(
                 f"segment {i}: cue_range must be [start, end]; got {seg.cue_range!r}"
             )
-        a, b = seg.cue_range
-        if a < 1 or b > n_cues or a > b:
+        start, end = seg.cue_range
+        if start < 1 or end > n_cues:
             raise BriefValidationError(
                 f"segment {i}: cue_range {seg.cue_range} out of bounds "
-                f"or inverted (n_cues={n_cues})"
+                f"(valid range is [1, {n_cues}])"
+            )
+        if start > end:
+            raise BriefValidationError(
+                f"segment {i}: cue_range {seg.cue_range} is inverted "
+                f"(start > end)"
             )
 
     # Cross-segment: no overlap, ordering monotonic
     prev_end = 0
     for i, seg in enumerate(brief.segments):
-        a, b = seg.cue_range
-        if a <= prev_end:
+        start, end = seg.cue_range
+        if start <= prev_end:
             raise BriefValidationError(
                 f"segment {i}: cue_range {seg.cue_range} overlaps previous "
                 f"(previous ended at {prev_end})"
             )
-        prev_end = b
+        prev_end = end
 
     # Outro (if present)
     if brief.outro is not None:
@@ -218,9 +223,19 @@ def validate_brief(
             raise BriefValidationError(
                 f"outro: cue_range must be [start, end]; got {brief.outro.cue_range!r}"
             )
-        a, b = brief.outro.cue_range
-        if a < 1 or b > n_cues or a > b or a <= prev_end:
+        start, end = brief.outro.cue_range
+        if start < 1 or end > n_cues:
             raise BriefValidationError(
-                f"outro: cue_range {brief.outro.cue_range} out of bounds, "
-                f"inverted, or overlaps last segment (ends at {prev_end})"
+                f"outro: cue_range {brief.outro.cue_range} out of bounds "
+                f"(valid range is [1, {n_cues}])"
+            )
+        if start > end:
+            raise BriefValidationError(
+                f"outro: cue_range {brief.outro.cue_range} is inverted "
+                f"(start > end)"
+            )
+        if start <= prev_end:
+            raise BriefValidationError(
+                f"outro: cue_range {brief.outro.cue_range} overlaps last "
+                f"segment (ended at {prev_end})"
             )

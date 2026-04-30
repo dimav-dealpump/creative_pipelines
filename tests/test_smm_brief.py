@@ -96,3 +96,27 @@ def test_brief_with_outro_loads():
     b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
     # default fixture has no outro
     assert b.outro is None
+
+
+def test_validate_brief_unsupported_schema_version_raises():
+    b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
+    b.schema_version = 2
+    with pytest.raises(BriefValidationError, match="schema_version"):
+        validate_brief(b, palette=load_palette(),
+                       srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
+
+
+def test_validate_brief_empty_segments_raises():
+    b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
+    b.segments = []
+    with pytest.raises(BriefValidationError, match="no segments"):
+        validate_brief(b, palette=load_palette(),
+                       srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
+
+
+def test_validate_brief_outro_overlaps_last_segment_raises():
+    b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
+    b.outro = Outro(cue_range=[2, 3], text="thanks")  # overlaps seg 1 (cue range 2..2)
+    with pytest.raises(BriefValidationError, match="outro"):
+        validate_brief(b, palette=load_palette(),
+                       srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
