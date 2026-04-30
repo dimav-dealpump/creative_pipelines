@@ -1,0 +1,31 @@
+schema_version: 1
+
+source:
+  script: |
+    Red with black feels bold, but with cream, it feels elegant.
+    Pink with white feels soft, but with navy, it feels refined.
+  heygen:
+    avatar_id: "stub-avatar"
+    voice_id: "stub-voice"
+    aspect_ratio: "9:16"
+  artifacts:
+    video_path: "assets/full_sample.mp4"
+    srt_path: "assets/full_sample_text.srt"
+    duration_s: 33.802
+
+segments:
+  - cue_range: [1, 1]
+    base: red
+    halves:
+      - { contrast: black, adj: bold }
+      - { contrast: cream, adj: elegant }
+  - cue_range: [2, 2]
+    base: pink
+    halves:
+      - { contrast: white, adj: soft }
+      - { contrast: navy, adj: refined }
+
+compositor:
+  model_row: { slot_w: 360, slot_h: 540, overlap: 0.28, y_offset: 20 }
+  transitions: { default: alpha_fade, segment_boundary: alpha_fade }
+  sfx: { enabled: false, volume_db: -10 }
