@@ -75,6 +75,8 @@ src/smm/
 
 ## Brief schema
 
+Color validation uses `assets/smm/palette.json` (the curated SMM palette, ~12 colors). The broader `assets/smm/pantone_colors.json` is the gallery used only by the standalone card generator.
+
 ```yaml
 schema_version: 1
 
@@ -99,7 +101,7 @@ trim:                            # populated by silence-trim stage
 
 segments:                        # populated by extractor; consumed by compositor
   - cue_range: [1, 3]            # SRT cue indices (inclusive)
-    base: "red"                  # must exist in pantone_colors.json
+    base: "red"                  # must exist in palette.json
     halves:
       - { contrast: "black", adj: "bold" }
       - { contrast: "cream", adj: "elegant" }
@@ -122,7 +124,7 @@ compositor:
 **Three load-bearing decisions**
 1. **`cue_range` instead of seconds.** Timing is computed from `(srt_path, cue_range)` at compositor time. Brief survives a re-render of the source — different HeyGen take, same script → same cue structure → same brief still works.
 2. **`halves` is a list of 1–2 entries.** v1 enforces 2; schema allows 1 so future single-color segments don't need a schema bump.
-3. **Strict color validation.** Every `base` and `contrast` must be a key in `pantone_colors.json`. Off-list emit → fail loudly, no near-match silent fallback.
+3. **Strict color validation.** Every `base` and `contrast` must be a key in `palette.json`. Off-list emit → fail loudly, no near-match silent fallback.
 
 ## CLI surface
 

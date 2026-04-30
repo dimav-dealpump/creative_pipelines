@@ -23,7 +23,7 @@ def render_card(
     """Render a single Pantone card to PNG (RGBA).
 
     Raises:
-        UnknownColorError: color_name not in pantone_colors.json.
+        UnknownColorError: color_name not in palette.json.
     """
 
 def render_segment_back_overlay(

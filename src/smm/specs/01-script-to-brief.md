@@ -41,7 +41,7 @@ Caller: orchestrator. The orchestrator combines `ExtractionResult` with `source`
 - **Anthropic SDK** with prompt caching on the system prompt + canonical color list.
 - **System prompt** (in `prompts.py`):
   - Explains the SMM reel structure: segments → halves → base+contrast+adj.
-  - Embeds the canonical color list from `pantone_colors.json` as the only valid color names.
+  - Embeds the canonical color list from `palette.json` as the only valid color names.
   - Specifies the output JSON shape exactly.
   - Hard rules: every color must be in the canonical list; every `cue_range` must be valid SRT indices; segments must be contiguous and cover the timeline.
 - **User prompt:** `{script}\n\n---\n\n{numbered_srt_cues}` where cues are formatted as `[1] 00:00:00,000 → 00:00:02,378 — Red and black is bold` (one per line).
