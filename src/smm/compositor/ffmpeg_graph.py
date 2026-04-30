@@ -7,7 +7,6 @@ hardcoded SEGMENTS in scripts/build_color_combos_ffmpeg.py.
 from __future__ import annotations
 
 import subprocess
-import time
 from pathlib import Path
 
 from smm.brief import Brief
@@ -48,6 +47,8 @@ def build_filter_complex(
     fps: int = 25,
 ) -> str:
     """Pure: state specs → filter_complex string. Snapshot-tested."""
+    if not state_specs:
+        raise ValueError("state_specs is empty; nothing to compose")
     half = transition_s / 2
     n = len(state_specs)
     filters: list[str] = [

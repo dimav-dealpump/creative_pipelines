@@ -43,7 +43,7 @@ def render_cmd(args: argparse.Namespace) -> int:
     try:
         matte_speaker(src=src_video, out=MATTED_MOV, force=args.rebuild_matte)
     except MatteError as e:
-        print(f"ERROR: matter failed: {e}", file=sys.stderr)
+        print(f"ERROR: matte failed: {e}", file=sys.stderr)
         return 3
 
     # 2. Render back/front overlay PNGs per state

@@ -73,3 +73,8 @@ def test_build_filter_complex_state_count_matches():
     n = len(specs)
     # one back-overlay setpts node per state, one front-overlay setpts node per state
     assert out.count(",setpts=PTS+") == 2 * n
+
+
+def test_build_filter_complex_empty_state_specs_raises():
+    with pytest.raises(ValueError, match="empty"):
+        build_filter_complex([], transition_s=0.4, blur_sigma=24, fps=25)

@@ -1,4 +1,4 @@
-"""RVM-based speaker matter. Produces a ProRes 4444 MOV with alpha.
+"""RVM-based speaker matting. Produces a ProRes 4444 MOV with alpha.
 
 Lifts the matte logic from scripts/build_color_combos_ffmpeg.py
 (`ensure_matted_mov`). Pure function: takes input + output paths, runs RVM
@@ -7,7 +7,6 @@ on the GPU/MPS/CPU available, encodes via ffmpeg subprocess.
 from __future__ import annotations
 
 import subprocess
-import time
 from pathlib import Path
 
 import numpy as np
@@ -75,7 +74,6 @@ def matte_speaker(
 
     fbytes = width * height * 3
     rec = [None] * 4
-    t0 = time.time()
     i = 0
     try:
         with torch.no_grad():
@@ -102,6 +100,6 @@ def matte_speaker(
         raise MatteError(f"matting failed at frame {i}: {e}") from e
 
     if not out.exists() or out.stat().st_size == 0:
-        raise MatteError(f"matter produced empty output: {out}")
+        raise MatteError(f"matte produced empty output: {out}")
 
     return out
