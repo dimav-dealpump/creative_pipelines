@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-DEFAULT_PALETTE_PATH = Path("assets/smm/palette.json")
+from smm.paths import PALETTE_JSON
+
+DEFAULT_PALETTE_PATH = PALETTE_JSON
 
 
 class UnknownColorError(KeyError):

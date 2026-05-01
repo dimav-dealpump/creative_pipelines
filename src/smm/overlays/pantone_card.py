@@ -11,6 +11,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from smm.pantone import Palette
+from smm.paths import CARDS_DIR
 
 FONT_BOLD_CANDIDATES = [
     "/System/Library/Fonts/Helvetica.ttc",
@@ -22,9 +23,6 @@ FONT_REGULAR_CANDIDATES = [
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "/System/Library/Fonts/SFNS.ttf",
 ]
-
-CARDS_DIR = Path("assets/smm/combo_cards")
-
 
 def _parse_hex(s: str) -> tuple[int, int, int]:
     s = s.lstrip("#")

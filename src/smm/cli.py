@@ -17,6 +17,9 @@ def main(argv: list[str] | None = None) -> int:
                           help="Force re-running RVM (ignore cached MOV)")
     p_render.add_argument("--rebuild-overlays", action="store_true",
                           help="Force re-rendering overlay PNGs")
+    p_render.add_argument("--legacy-rng", action="store_true",
+                          help="Use the legacy shared Random(42) cutout RNG "
+                               "(reproduces the original POC byte-equivalent output)")
 
     args = parser.parse_args(argv)
 

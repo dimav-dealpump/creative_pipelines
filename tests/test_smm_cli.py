@@ -30,6 +30,14 @@ def test_smm_render_help_runs():
     assert "--out" in r.stdout or "-o" in r.stdout
 
 
+def test_smm_render_help_shows_legacy_rng():
+    r = subprocess.run([sys.executable, "-m", "smm", "render", "--help"],
+                       capture_output=True, text=True, env=ENV,
+                       cwd=str(PROJECT_ROOT))
+    assert r.returncode == 0
+    assert "--legacy-rng" in r.stdout
+
+
 def test_smm_render_missing_brief_fails(tmp_path):
     out = tmp_path / "out.mp4"
     r = subprocess.run(
@@ -53,7 +61,7 @@ def test_render_cmd_validates_brief(monkeypatch, tmp_path):
 
     args = Namespace(
         brief=str(bad), out=str(tmp_path / "out.mp4"),
-        rebuild_matte=False, rebuild_overlays=False,
+        rebuild_matte=False, rebuild_overlays=False, legacy_rng=False,
     )
     rc = render_cmd(args)
     assert rc != 0

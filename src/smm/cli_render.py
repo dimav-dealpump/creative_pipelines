@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import random
 import sys
 from pathlib import Path
 
@@ -10,14 +12,21 @@ from smm.compositor.ffmpeg_graph import compose, brief_to_state_specs
 from smm.heygen.srt import parse_srt
 from smm.overlays.compose_state import render_back_state, render_front_state
 from smm.pantone import load_palette
+from smm.paths import MATTED_MOV, OVERLAYS_DIR, CUTOUTS_DIR
 from smm.source_prep.matte import MatteError, matte_speaker
 
-# Constants matching the POC layout
-MATTED_MOV = Path("assets/full_sample_matted.mov")
-OVERLAYS_DIR = Path("assets/smm/combo_overlays")
-CUTOUTS_DIR = Path("assets/smm/models/cutouts")
 CANVAS_W, CANVAS_H = 1080, 1920
 FPS = 25
+
+
+def _stable_seed(spec, n_cutouts: int) -> int:
+    """Return a stable 32-bit seed derived from state identity.
+
+    Uses MD5 (not Python's hash()) to ensure cross-process reproducibility
+    regardless of PYTHONHASHSEED.
+    """
+    key = f"{spec.base}|{spec.contrast}|{spec.adj}|{n_cutouts}".encode()
+    return int.from_bytes(hashlib.md5(key).digest()[:4], "big")
 
 
 def render_cmd(args: argparse.Namespace) -> int:
@@ -57,8 +66,13 @@ def render_cmd(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 4
 
-    import random
-    rng = random.Random(42)   # deterministic seed for visual byte-equivalence with POC
+    # Cutout selection — deterministic.
+    # Default: per-state seed derived from (base, contrast, adj, len(cutouts)).
+    # This means each state's sample is independent — adding/removing files in
+    # CUTOUTS_DIR or rendering only some states won't shift others.
+    # Legacy: shared Random(42) consumed sequentially. Reproduces the original
+    # POC behavior; preserved for byte-equivalence with assets/composite_color_combos_v2.mp4.
+    legacy_rng_state: random.Random | None = random.Random(42) if args.legacy_rng else None
 
     back_paths: list[Path] = []
     front_paths: list[Path] = []
@@ -69,7 +83,13 @@ def render_cmd(args: argparse.Namespace) -> int:
             render_back_state(spec, palette=palette,
                               canvas_size=(CANVAS_W, CANVAS_H)).save(back_p)
         if args.rebuild_overlays or not front_p.exists():
-            seg_models = rng.sample(cutouts, k=4) if spec.kind != "outro" else []
+            if spec.kind == "outro":
+                seg_models = []
+            elif legacy_rng_state is not None:
+                seg_models = legacy_rng_state.sample(cutouts, k=4)
+            else:
+                per_state_rng = random.Random(_stable_seed(spec, len(cutouts)))
+                seg_models = per_state_rng.sample(cutouts, k=4)
             if spec.kind == "outro" and brief.outro is not None:
                 cta_title = brief.outro.text
                 cta_subtitle = brief.outro.cta_subtitle
