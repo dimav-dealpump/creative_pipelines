@@ -207,6 +207,10 @@ def validate_brief(
                 raise BriefValidationError(
                     f"segment {i} half {j}: contrast {h.contrast!r} not in palette"
                 )
+            if not h.adj.strip():
+                raise BriefValidationError(
+                    f"segment {i} half {j}: adj must be a non-empty string"
+                )
         if len(seg.cue_range) != 2:
             raise BriefValidationError(
                 f"segment {i}: cue_range must be [start, end]; got {seg.cue_range!r}"

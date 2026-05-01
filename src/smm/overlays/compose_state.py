@@ -162,7 +162,12 @@ def render_front_state(
         cta = render_cta(**cta_kwargs)
         _alpha_paste(front, cta, ((W - cta.size[0]) // 2, cta_y))
     else:
-        assert spec.base and spec.contrast and spec.adj
+        if not (spec.base and spec.contrast and spec.adj):
+            raise ValueError(
+                f"render_front_state requires non-empty base/contrast/adj for "
+                f"non-outro state; got base={spec.base!r}, contrast={spec.contrast!r}, "
+                f"adj={spec.adj!r}"
+            )
         cap = render_caption(base=spec.base, contrast=spec.contrast, adj=spec.adj,
                              canvas_w=W, palette=palette)
         _alpha_paste(front, cap, ((W - cap.size[0]) // 2, caption_y))

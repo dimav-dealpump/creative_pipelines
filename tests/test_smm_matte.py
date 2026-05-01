@@ -164,3 +164,152 @@ def test_matte_speaker_atomic_write_no_partial_files(tmp_path, monkeypatch):
 
     assert not out.exists(), "out must not be created on failure"
     assert not tmp_out.exists(), "tmp_out must be cleaned up by the finally block"
+
+
+def test_matte_speaker_wraps_broken_pipe_as_matte_error(tmp_path, monkeypatch):
+    """Encoder dying mid-stream raises BrokenPipeError; must surface as MatteError."""
+    import smm.source_prep.matte as matte_mod
+    import sys, types, subprocess as sp
+
+    out = tmp_path / "matted.mov"
+    fake_src = tmp_path / "src.mp4"
+    fake_src.write_bytes(b"fake source")
+
+    monkeypatch.setattr(matte_mod, "_matte_is_valid", lambda p: False)
+
+    torch_mock = type(sys)("torch")
+    torch_mock.cuda = types.SimpleNamespace(is_available=lambda: False)
+    torch_mock.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: False))
+    torch_mock.no_grad = lambda: __import__("contextlib").nullcontext()
+
+    class _BrokenPipeModel:
+        def to(self, *a, **kw): return self
+        def eval(self): return self
+        def __call__(self, *a, **kw):
+            raise BrokenPipeError("encoder died")
+
+    torch_mock.hub = types.SimpleNamespace(load=lambda *a, **kw: _BrokenPipeModel())
+    monkeypatch.setitem(sys.modules, "torch", torch_mock)
+
+    class _FakePopen:
+        def __init__(self, *a, **kw):
+            import io
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"\x00" * (1080 * 1920 * 3))  # one frame worth of bytes
+            self._poll_val = 0
+
+        def poll(self):
+            return self._poll_val
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(sp, "Popen", lambda *a, **kw: _FakePopen())
+
+    with pytest.raises(MatteError, match="(I/O error|unexpected error|matting)"):
+        matte_speaker(src=fake_src, out=out)
+
+
+def test_matte_speaker_wraps_runtime_error_as_matte_error(tmp_path, monkeypatch):
+    """torch RuntimeError (GPU OOM, shape mismatch) must surface as MatteError."""
+    import smm.source_prep.matte as matte_mod
+    import sys, types, subprocess as sp
+
+    out = tmp_path / "matted.mov"
+    fake_src = tmp_path / "src.mp4"
+    fake_src.write_bytes(b"fake source")
+
+    monkeypatch.setattr(matte_mod, "_matte_is_valid", lambda p: False)
+
+    torch_mock = type(sys)("torch")
+    torch_mock.cuda = types.SimpleNamespace(is_available=lambda: False)
+    torch_mock.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: False))
+    torch_mock.no_grad = lambda: __import__("contextlib").nullcontext()
+
+    class _OOMModel:
+        def to(self, *a, **kw): return self
+        def eval(self): return self
+        def __call__(self, *a, **kw):
+            raise RuntimeError("CUDA out of memory")
+
+    torch_mock.hub = types.SimpleNamespace(load=lambda *a, **kw: _OOMModel())
+    monkeypatch.setitem(sys.modules, "torch", torch_mock)
+
+    class _FakePopen:
+        def __init__(self, *a, **kw):
+            import io
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"\x00" * (1080 * 1920 * 3))  # one frame worth of bytes
+            self._poll_val = 0
+
+        def poll(self):
+            return self._poll_val
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(sp, "Popen", lambda *a, **kw: _FakePopen())
+
+    with pytest.raises(MatteError, match="(unexpected error|matting)"):
+        matte_speaker(src=fake_src, out=out)
+
+
+def test_matte_speaker_wraps_os_error_as_matte_error(tmp_path, monkeypatch):
+    """OSError (e.g. cross-device rename) must surface as MatteError."""
+    import smm.source_prep.matte as matte_mod
+    import sys, types, subprocess as sp
+
+    out = tmp_path / "matted.mov"
+    fake_src = tmp_path / "src.mp4"
+    fake_src.write_bytes(b"fake source")
+
+    # _matte_is_valid returns True so we reach the rename() call
+    monkeypatch.setattr(matte_mod, "_matte_is_valid", lambda p: True)
+
+    torch_mock = type(sys)("torch")
+    torch_mock.cuda = types.SimpleNamespace(is_available=lambda: False)
+    torch_mock.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: False))
+    torch_mock.no_grad = lambda: __import__("contextlib").nullcontext()
+
+    class _OkModel:
+        def to(self, *a, **kw): return self
+        def eval(self): return self
+        def __call__(self, *a, **kw): return (None, None, None, None, None, None)
+
+    torch_mock.hub = types.SimpleNamespace(load=lambda *a, **kw: _OkModel())
+    monkeypatch.setitem(sys.modules, "torch", torch_mock)
+
+    class _FakePopen:
+        def __init__(self, *a, **kw):
+            import io
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")  # empty → loop exits immediately
+            self._poll_val = 0
+
+        def poll(self):
+            return self._poll_val
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(sp, "Popen", lambda *a, **kw: _FakePopen())
+
+    # Patch Path.rename to raise OSError (simulates cross-device link error)
+    original_rename = Path.rename
+
+    def fake_rename(self, target):
+        raise OSError("[Errno 18] Invalid cross-device link")
+
+    monkeypatch.setattr(Path, "rename", fake_rename)
+
+    with pytest.raises(MatteError, match="I/O error"):
+        matte_speaker(src=fake_src, out=out)

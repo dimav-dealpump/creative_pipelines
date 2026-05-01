@@ -177,3 +177,14 @@ def test_render_cta_custom_subtitle_changes_pixels():
     a = np.array(render_cta(subtitle="ALPHA"))
     b = np.array(render_cta(subtitle="BRAVO"))
     assert not np.array_equal(a, b), "subtitle parameter is being ignored"
+
+
+def test_render_front_state_rejects_empty_adj():
+    """Non-outro state with empty adj must raise ValueError, not AssertionError."""
+    spec = StateSpec(kind="halfA", start_s=0.0, end_s=1.0,
+                     base="red", contrast="black", adj="")
+    palette = load_palette()
+    with pytest.raises(ValueError, match="non-empty"):
+        render_front_state(spec, cutouts=[], palette=palette,
+                           canvas_size=(1080, 1920),
+                           slot_w=360, slot_h=540, overlap=0.28, y_offset=20)

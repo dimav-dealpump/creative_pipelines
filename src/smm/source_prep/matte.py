@@ -130,6 +130,12 @@ def matte_speaker(
         if not _matte_is_valid(tmp_out):
             raise MatteError(f"matte produced incomplete/corrupt output")
         tmp_out.rename(out)
+    except MatteError:
+        raise
+    except OSError as e:
+        raise MatteError(f"I/O error during matting: {e}") from e
+    except Exception as e:
+        raise MatteError(f"unexpected error during matting: {e}") from e
     finally:
         for p in (src_proc, enc_proc):
             if p is not None and p.poll() is None:

@@ -14,19 +14,60 @@ Generate the ffmpeg `filter_complex` command from a Brief and run it. Port the e
 ```python
 # src/smm/compositor/ffmpeg_graph.py
 
-def compose(
-    brief: Brief,
-    matted_speaker: Path,
-    back_overlays: dict[int, Path],   # state_idx → back PNG
-    front_overlays: dict[int, Path],  # state_idx → front PNG
-    out_path: Path,
-    sfx_paths: list[Path] | None = None,
-) -> Path:
-    """Run ffmpeg compositing per the Brief. Returns out_path on success."""
+@dataclass(frozen=True)
+class FilterInputs:
+    bg_idx: int                    # clean source video (blurred bg + audio)
+    speaker_idx: int               # matted speaker MOV (RGBA)
+    back_idxs: tuple[int, ...]     # back-overlay PNGs, one per state
+    front_idxs: tuple[int, ...]    # front-overlay PNGs, one per state
 
-def build_filter_complex(brief: Brief, n_back: int, n_front: int) -> str:
-    """Pure function: Brief → filter_complex string. Snapshot-tested."""
+
+def brief_to_state_specs(brief: Brief, srt_cues: list[SrtCue]) -> list[StateSpec]: ...
+
+
+def build_filter_complex(
+    state_specs: list[StateSpec],
+    inputs: FilterInputs,
+    *,
+    transition_s: float = 0.4,
+    blur_sigma: float = 24,
+    fps: int = 25,
+) -> str: ...
+
+
+def build_compose_argv(
+    *,
+    brief: Brief,
+    state_specs: list[StateSpec],
+    matted_speaker: Path,
+    back_overlays: list[Path],
+    front_overlays: list[Path],
+    out: Path,
+    transition_s: float = 0.4,
+    blur_sigma: float = 24,
+    fps: int = 25,
+) -> tuple[list[str], FilterInputs]: ...
+
+
+def compose(
+    *,
+    brief: Brief,
+    srt_cues: list[SrtCue],
+    matted_speaker: Path,
+    back_overlays: list[Path],
+    front_overlays: list[Path],
+    out: Path,
+    transition_s: float = 0.4,
+    blur_sigma: float = 24,
+    fps: int = 25,
+) -> Path: ...
 ```
+
+### `FilterInputs` — explicit ffmpeg input-index map
+
+`FilterInputs` records the 0-based `-i` position of every stream in the argv produced by `build_compose_argv`. It exists to decouple the argv builder (`build_compose_argv`) from the filter-graph builder (`build_filter_complex`): both functions receive the same `FilterInputs`, so adding future inputs (audio tracks, transition assets) only requires updating the one place that assembles `-i` flags — the filter graph never has to guess positions.
+
+**Invariant:** every value in `bg_idx`, `speaker_idx`, `back_idxs`, and `front_idxs` is the 0-based index of a corresponding `-i` flag in the argv returned by `build_compose_argv`. The default assignment is `bg=0`, `speaker=1`, `back=2…N+1`, `front=N+2…2N+1` where N = number of states.
 
 `build_filter_complex` is the heart of the snapshot test — pure function, deterministic, easy to diff when graph logic changes.
 
@@ -81,21 +122,28 @@ SFX library at `assets/smm/sfx/whoosh_*.mp3` (3–5 short samples). Pick determi
 ## Tests
 
 ```
-tests/test_compositor_graph.py
-  - test_build_filter_complex_snapshot           # known brief → known string
-  - test_filter_complex_segment_count_matches_brief
-  - test_filter_complex_includes_sfx_when_enabled
-  - test_filter_complex_no_sfx_when_disabled
-  - test_compute_model_positions
-  - test_caption_y_avoids_model_row_collision
-  - test_transition_factory_alpha_fade
-  - test_transition_factory_light_leak
+tests/test_smm_compositor_graph.py
+  - test_brief_to_state_specs_two_segments
+  - test_brief_to_state_specs_with_outro_appends_outro_state
+  - test_build_filter_complex_snapshot           # diffs against tests/fixtures/smm/expected_filter_complex.txt
+  - test_build_filter_complex_includes_bg_and_speaker
+  - test_build_filter_complex_state_count_matches
+  - test_build_filter_complex_empty_state_specs_raises
+  - test_build_compose_argv_snapshot             # diffs against tests/fixtures/smm/expected_compose_argv.txt
+  - test_build_compose_argv_overlay_count_mismatch_raises
+  - test_build_filter_complex_index_map_mismatch_raises
 
 tests/integration/test_compositor_render.py
   - test_render_minimal_brief_produces_mp4      # 5s fixture brief, real ffmpeg
 ```
 
-Snapshot test is the linchpin — any change to graph generation diffs against the golden string. Update with `pytest --snapshot-update` and review the diff in code review.
+**Snapshot fixtures:**
+- `tests/fixtures/smm/expected_filter_complex.txt` — golden filter_complex string; regenerate with `pytest --snapshot-update` and review the diff in code review.
+- `tests/fixtures/smm/expected_compose_argv.txt` — golden ffmpeg argv with the `-filter_complex` argument stripped out (filter graph is snapshot-tested separately).
+
+### CLI surface
+
+`cli_render.py` consumes `compose()` as the final step of the `smm render` subcommand. Before calling `compose()`, the CLI renders per-state overlay PNGs via `render_back_state` / `render_front_state` and ensures the speaker matte exists via `matte_speaker`. Orchestration details are in sub-spec 07.
 
 ## Out of scope
 

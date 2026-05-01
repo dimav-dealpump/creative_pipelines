@@ -28,8 +28,9 @@ pytestmark = pytest.mark.skipif(
     reason="set RUN_PNG_BASELINE=1 to run pixel-baseline test",
 )
 
+from smm.paths import OVERLAYS_DIR
+
 FIX = Path(__file__).parent / "fixtures" / "smm"
-OVERLAYS_DIR = Path("assets/smm/combo_overlays")
 
 
 def test_overlay_md5_baseline():
