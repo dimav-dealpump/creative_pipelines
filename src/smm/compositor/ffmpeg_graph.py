@@ -28,6 +28,24 @@ class FilterInputs:
     back_idxs: tuple[int, ...]     # back-overlay PNGs, one per state
     front_idxs: tuple[int, ...]    # front-overlay PNGs, one per state
 
+    def __post_init__(self) -> None:
+        # All indices must be non-negative ints
+        all_idxs = (self.bg_idx, self.speaker_idx, *self.back_idxs, *self.front_idxs)
+        for idx in all_idxs:
+            if not isinstance(idx, int) or isinstance(idx, bool):
+                raise TypeError(
+                    f"FilterInputs indices must be int (not bool); got {idx!r}"
+                )
+            if idx < 0:
+                raise ValueError(
+                    f"FilterInputs indices must be non-negative; got {idx}"
+                )
+        # No duplicates — every -i position is consumed by exactly one stream tag
+        if len(set(all_idxs)) != len(all_idxs):
+            raise ValueError(
+                f"FilterInputs contains duplicate input indices: {all_idxs!r}"
+            )
+
 
 def brief_to_state_specs(brief: Brief, srt_cues: list[SrtCue]) -> list[StateSpec]:
     """Brief.segments + SRT cues → flat list of StateSpec (halfA, halfB, ..., outro)."""

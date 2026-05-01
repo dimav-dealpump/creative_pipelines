@@ -146,3 +146,37 @@ def test_build_filter_complex_index_map_mismatch_raises():
     )
     with pytest.raises(ValueError, match="input-index map mismatch"):
         build_filter_complex(specs, bad_inputs)
+
+
+def test_filter_inputs_rejects_negative_index():
+    with pytest.raises(ValueError, match="non-negative"):
+        FilterInputs(bg_idx=0, speaker_idx=1,
+                     back_idxs=(-1, 3, 4, 5), front_idxs=(6, 7, 8, 9))
+
+
+def test_filter_inputs_rejects_duplicate_indices():
+    with pytest.raises(ValueError, match="duplicate"):
+        FilterInputs(bg_idx=0, speaker_idx=1,
+                     back_idxs=(2, 2, 4, 5), front_idxs=(6, 7, 8, 9))
+
+
+def test_filter_inputs_rejects_speaker_eq_bg():
+    """bg and speaker must be distinct (otherwise they collide as the same -i)."""
+    with pytest.raises(ValueError, match="duplicate"):
+        FilterInputs(bg_idx=0, speaker_idx=0,
+                     back_idxs=(2, 3, 4, 5), front_idxs=(6, 7, 8, 9))
+
+
+def test_filter_inputs_rejects_bool_index():
+    """bool is technically int subclass; explicitly reject."""
+    with pytest.raises(TypeError, match="int"):
+        FilterInputs(bg_idx=True, speaker_idx=1,
+                     back_idxs=(2, 3, 4, 5), front_idxs=(6, 7, 8, 9))
+
+
+def test_filter_inputs_accepts_valid_layout():
+    """Sanity: the canonical bg=0, speaker=1, back=2..5, front=6..9 is accepted."""
+    fi = FilterInputs(bg_idx=0, speaker_idx=1,
+                      back_idxs=(2, 3, 4, 5), front_idxs=(6, 7, 8, 9))
+    assert fi.bg_idx == 0
+    assert fi.back_idxs == (2, 3, 4, 5)
