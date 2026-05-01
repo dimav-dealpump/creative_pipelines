@@ -25,8 +25,8 @@ class FilterInputs:
     """
     bg_idx: int                    # clean source video (used for blurred bg + audio)
     speaker_idx: int               # matted speaker MOV (RGBA)
-    back_idxs: list[int]           # back-overlay PNGs, one per state
-    front_idxs: list[int]          # front-overlay PNGs, one per state
+    back_idxs: tuple[int, ...]     # back-overlay PNGs, one per state
+    front_idxs: tuple[int, ...]    # front-overlay PNGs, one per state
 
 
 def brief_to_state_specs(brief: Brief, srt_cues: list[SrtCue]) -> list[StateSpec]:
@@ -180,7 +180,7 @@ def build_compose_argv(
 
     inputs = FilterInputs(
         bg_idx=bg_idx, speaker_idx=speaker_idx,
-        back_idxs=back_idxs, front_idxs=front_idxs,
+        back_idxs=tuple(back_idxs), front_idxs=tuple(front_idxs),
     )
     fc = build_filter_complex(
         state_specs, inputs,
@@ -212,7 +212,11 @@ def compose(
     blur_sigma: float = 24,
     fps: int = 25,
 ) -> Path:
-    """Run the ffmpeg compositor for a Brief + pre-rendered overlay PNGs."""
+    """Run the ffmpeg compositor for a Brief + pre-rendered overlay PNGs.
+
+    ``back_overlays[i]`` and ``front_overlays[i]`` correspond to state i in
+    ``brief_to_state_specs(brief, srt_cues)``.
+    """
     state_specs = brief_to_state_specs(brief, srt_cues)
     cmd, _ = build_compose_argv(
         brief=brief, state_specs=state_specs,

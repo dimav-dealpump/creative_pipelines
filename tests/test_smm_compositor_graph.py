@@ -16,8 +16,8 @@ def _default_inputs(n: int) -> FilterInputs:
     """Same index assignment that build_compose_argv produces — bg=0, speaker=1, back=2..n+1, front=n+2..2n+1."""
     return FilterInputs(
         bg_idx=0, speaker_idx=1,
-        back_idxs=list(range(2, 2 + n)),
-        front_idxs=list(range(2 + n, 2 + 2 * n)),
+        back_idxs=tuple(range(2, 2 + n)),
+        front_idxs=tuple(range(2 + n, 2 + 2 * n)),
     )
 
 
@@ -112,8 +112,8 @@ def test_build_compose_argv_snapshot():
     # Also assert the default index assignment:
     assert inputs.bg_idx == 0
     assert inputs.speaker_idx == 1
-    assert inputs.back_idxs == [2, 3, 4, 5]   # 4 states in sample_brief
-    assert inputs.front_idxs == [6, 7, 8, 9]
+    assert inputs.back_idxs == (2, 3, 4, 5)   # 4 states in sample_brief
+    assert inputs.front_idxs == (6, 7, 8, 9)
 
 
 def test_build_compose_argv_overlay_count_mismatch_raises():
@@ -129,3 +129,20 @@ def test_build_compose_argv_overlay_count_mismatch_raises():
             out=Path("/tmp/o.mp4"),
             transition_s=0.4, blur_sigma=24, fps=25,
         )
+
+
+def test_build_filter_complex_index_map_mismatch_raises():
+    """The internal validation in build_filter_complex protects direct callers
+    that construct FilterInputs by hand (not via build_compose_argv)."""
+    specs = brief_to_state_specs(
+        load_brief(FIX / "sample_brief.yaml"),
+        parse_srt(FIX / "full_sample.srt"),
+    )
+    # Mismatched: 2 back but only 1 state → should raise
+    bad_inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        back_idxs=tuple(range(2, 2 + len(specs) + 1)),   # one too many
+        front_idxs=tuple(range(2 + len(specs) + 1, 2 + 2 * len(specs) + 1)),
+    )
+    with pytest.raises(ValueError, match="input-index map mismatch"):
+        build_filter_complex(specs, bad_inputs)
