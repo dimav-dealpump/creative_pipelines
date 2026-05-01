@@ -24,9 +24,18 @@ def _stable_seed(spec, n_cutouts: int) -> int:
 
     Uses MD5 (not Python's hash()) to ensure cross-process reproducibility
     regardless of PYTHONHASHSEED.
+
+    Length-prefixed encoding makes the hash collision-safe: field values
+    containing the old ``|`` separator can no longer produce identical keys.
+    E.g. ("red|black", "white") vs ("red", "black|white") are distinct.
     """
-    key = f"{spec.base}|{spec.contrast}|{spec.adj}|{n_cutouts}".encode()
-    return int.from_bytes(hashlib.md5(key).digest()[:4], "big")
+    parts = (spec.base, spec.contrast, spec.adj, str(n_cutouts))
+    h = hashlib.md5()
+    for p in parts:
+        b = p.encode("utf-8")
+        h.update(len(b).to_bytes(4, "big"))
+        h.update(b)
+    return int.from_bytes(h.digest()[:4], "big")
 
 
 def render_cmd(args: argparse.Namespace) -> int:

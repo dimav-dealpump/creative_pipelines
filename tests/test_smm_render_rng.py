@@ -1,4 +1,5 @@
 import os
+import random
 import sys
 from pathlib import Path
 
@@ -59,3 +60,53 @@ def test_stable_seed_returns_uint32():
     """Seed must fit in a 32-bit unsigned int."""
     seed = _stable_seed(_Spec("navy", "cream", "soft"), 6)
     assert 0 <= seed < 2**32
+
+
+def test_stable_seed_no_separator_collision():
+    """Field values that collide under the old ``|`` separator must NOT collide
+    with the length-prefixed encoding."""
+    s1 = _stable_seed(_Spec("red|black", "white", "bold"), 10)
+    s2 = _stable_seed(_Spec("red", "black|white", "bold"), 10)
+    assert s1 != s2, f"separator collision: {s1} == {s2}"
+
+
+def test_per_state_rng_independent_of_call_order():
+    """Per-state RNG must be independent — sample(N) for state X must NOT
+    depend on whether other states were drawn before/after."""
+    cutouts = [f"cutout_{i}.png" for i in range(20)]
+
+    spec_a = _Spec("red", "black", "bold")
+    spec_b = _Spec("pink", "white", "soft")
+    spec_c = _Spec("blue", "white", "fresh")
+
+    def draw(spec):
+        seed = _stable_seed(spec, len(cutouts))
+        return random.Random(seed).sample(cutouts, k=4)
+
+    # Draw in order A, B, C
+    a1, b1, c1 = draw(spec_a), draw(spec_b), draw(spec_c)
+    # Draw in order C, B, A — different call order
+    c2, b2, a2 = draw(spec_c), draw(spec_b), draw(spec_a)
+    # Draw skipping B (e.g., partial cache invalidation)
+    a3, c3 = draw(spec_a), draw(spec_c)
+
+    assert a1 == a2 == a3, "spec_a's sample shifted with call order"
+    assert b1 == b2, "spec_b's sample shifted with call order"
+    assert c1 == c2 == c3, "spec_c's sample shifted with call order"
+
+
+def test_per_state_rng_independent_of_neighbor_specs():
+    """A state's sample must NOT depend on what OTHER states are in the brief.
+    Adding/removing a different state should not shift this one's cutouts."""
+    cutouts = [f"cutout_{i}.png" for i in range(20)]
+    spec = _Spec("red", "black", "bold")
+
+    sample = random.Random(_stable_seed(spec, len(cutouts))).sample(cutouts, k=4)
+
+    # Computing for an unrelated spec must not consume any RNG state shared with `spec`
+    _other = random.Random(
+        _stable_seed(_Spec("blue", "white", "fresh"), len(cutouts))
+    ).sample(cutouts, k=4)
+
+    sample_again = random.Random(_stable_seed(spec, len(cutouts))).sample(cutouts, k=4)
+    assert sample == sample_again
