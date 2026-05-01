@@ -284,3 +284,27 @@ def test_validate_brief_rejects_outro_bool_cue_range():
     # Note: the type-check fires before the uncovered-cues warning, so no UserWarning here
     with pytest.raises(BriefValidationError, match="cue_range entries must be int"):
         validate_brief(b, palette=load_palette(), srt_cues=cues)
+
+
+def test_validate_brief_rejects_empty_adj():
+    """Half.adj must be non-empty (LLM extractor must emit valid adjectives)."""
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    palette = load_palette()
+    brief = _make_brief_with_outro()
+    brief.segments[0].halves[0] = Half(contrast="black", adj="")
+    # adj validation fires in the per-segment loop, before the coverage-warning
+    # block — no UserWarning is emitted
+    with pytest.raises(BriefValidationError, match="adj must be a non-empty"):
+        validate_brief(brief, palette=palette, srt_cues=cues)
+
+
+def test_validate_brief_rejects_whitespace_only_adj():
+    """Half.adj of only whitespace is also rejected."""
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    palette = load_palette()
+    brief = _make_brief_with_outro()
+    brief.segments[0].halves[0] = Half(contrast="black", adj="   ")
+    # adj validation fires in the per-segment loop, before the coverage-warning
+    # block — no UserWarning is emitted
+    with pytest.raises(BriefValidationError, match="adj must be a non-empty"):
+        validate_brief(brief, palette=palette, srt_cues=cues)
