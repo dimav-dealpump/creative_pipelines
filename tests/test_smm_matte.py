@@ -107,8 +107,16 @@ def test_matte_speaker_unlinks_corrupt_cache(tmp_path, monkeypatch):
 
 
 def test_matte_speaker_atomic_write_no_partial_files(tmp_path, monkeypatch):
-    """On subprocess failure, neither out nor tmp_out should exist."""
+    """On subprocess failure, neither out nor tmp_out should exist.
+
+    tmp_out is pre-created to simulate a partial file left by a previous
+    crashed ffmpeg run, ensuring the finally block's unlink is actually
+    exercised rather than passing vacuously on a file that never existed.
+    """
     out = tmp_path / "result.mov"
+    tmp_out = out.with_suffix(out.suffix + ".tmp")
+    tmp_out.write_bytes(b"partial encoder output left by previous crashed run")
+
     src = tmp_path / "src.mp4"
     src.write_bytes(b"fake source")
 
@@ -154,6 +162,5 @@ def test_matte_speaker_atomic_write_no_partial_files(tmp_path, monkeypatch):
     with pytest.raises(MatteError):
         matte_speaker(src=src, out=out, force=True)
 
-    assert not out.exists(), "out must not exist after failure"
-    tmp_out = out.with_suffix(out.suffix + ".tmp")
-    assert not tmp_out.exists(), "tmp_out must be cleaned up after failure"
+    assert not out.exists(), "out must not be created on failure"
+    assert not tmp_out.exists(), "tmp_out must be cleaned up by the finally block"

@@ -30,6 +30,11 @@ def _matte_is_valid(p: Path) -> bool:
 
     Uses container-metadata ``nb_frames`` (no decode) so it is fast even on
     large ProRes files.  Falls back to False on any ffprobe error.
+
+    Safe for the project's own ProRes output because moov is written last
+    (no -movflags faststart); a truncated mdat would still present valid
+    nb_frames metadata if moov came first, in which case this fast-path
+    check would miss the corruption.
     """
     try:
         out = subprocess.run(
@@ -42,7 +47,7 @@ def _matte_is_valid(p: Path) -> bool:
         if not value or value == "N/A":
             return False
         return int(value) > 0
-    except (subprocess.SubprocessError, ValueError):
+    except (subprocess.SubprocessError, ValueError, OSError):
         return False
 
 
@@ -84,7 +89,6 @@ def matte_speaker(
 
     tmp_out = out.with_suffix(out.suffix + ".tmp")
     src_proc = enc_proc = None
-    i = 0
     try:
         src_proc = subprocess.Popen(
             ["ffmpeg", "-loglevel", "error", "-i", str(src),
@@ -116,7 +120,6 @@ def matte_speaker(
                 pha_np = (pha.squeeze().clamp(0, 1) * 255).byte().cpu().numpy()
                 rgba = np.dstack([fgr_np, pha_np])
                 enc_proc.stdin.write(rgba.tobytes())
-                i += 1
 
         if enc_proc.stdin is not None:
             enc_proc.stdin.close()
