@@ -180,3 +180,31 @@ def test_filter_inputs_accepts_valid_layout():
                       back_idxs=(2, 3, 4, 5), front_idxs=(6, 7, 8, 9))
     assert fi.bg_idx == 0
     assert fi.back_idxs == (2, 3, 4, 5)
+
+
+def test_build_compose_argv_passes_transition_s_through_to_filter_complex():
+    """transition_s set in the brief must reach build_filter_complex (and thus the encode)."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    back = [Path(f"/tmp/back_{i}.png") for i in range(len(specs))]
+    front = [Path(f"/tmp/front_{i}.png") for i in range(len(specs))]
+    cmd_default, _ = build_compose_argv(
+        brief=brief, state_specs=specs,
+        matted_speaker=Path("/tmp/m.mov"),
+        back_overlays=back, front_overlays=front,
+        out=Path("/tmp/o.mp4"),
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
+    cmd_long, _ = build_compose_argv(
+        brief=brief, state_specs=specs,
+        matted_speaker=Path("/tmp/m.mov"),
+        back_overlays=back, front_overlays=front,
+        out=Path("/tmp/o.mp4"),
+        transition_s=0.7, blur_sigma=24, fps=25,
+    )
+    fc_default = cmd_default[cmd_default.index("-filter_complex") + 1]
+    fc_long = cmd_long[cmd_long.index("-filter_complex") + 1]
+    # The fade duration should appear in the filter graph differently:
+    assert "d=0.4" in fc_default and "d=0.4" not in fc_long
+    assert "d=0.7" in fc_long and "d=0.7" not in fc_default

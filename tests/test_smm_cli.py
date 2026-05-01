@@ -65,3 +65,49 @@ def test_render_cmd_validates_brief(monkeypatch, tmp_path):
     )
     rc = render_cmd(args)
     assert rc != 0
+
+
+def test_render_cmd_passes_brief_transition_s_to_compose(tmp_path, monkeypatch):
+    """cli_render.render_cmd must thread brief.compositor.transition_s into compose()."""
+    import argparse
+    import smm.cli_render as cli_render
+
+    captured = {}
+
+    def fake_compose(**kwargs):
+        captured.update(kwargs)
+        return kwargs["out"]
+
+    # Mock the heavy steps so we don't actually render
+    monkeypatch.setattr(cli_render, "compose", fake_compose)
+    monkeypatch.setattr(cli_render, "matte_speaker", lambda **kw: kw["out"])
+    # Skip overlay generation by claiming overlays already exist
+    monkeypatch.setattr("pathlib.Path.exists", lambda self: True)
+    # Ensure cutouts dir glob returns enough fake paths
+    monkeypatch.setattr(
+        "pathlib.Path.glob",
+        lambda self, p: [Path(f"c{i}.png") for i in range(10)],
+    )
+
+    # Build a brief in memory with transition_s=0.7
+    fix = PROJECT_ROOT / "tests" / "fixtures" / "smm" / "sample_brief.yaml"
+    src = fix.read_text()
+    # Inject transition_s under the compositor block
+    src = src.replace(
+        "  transitions: { default: alpha_fade, segment_boundary: alpha_fade }",
+        "  transitions: { default: alpha_fade, segment_boundary: alpha_fade }\n  transition_s: 0.7",
+    )
+    brief_path = tmp_path / "b.yaml"
+    brief_path.write_text(src)
+
+    args = argparse.Namespace(
+        brief=str(brief_path),
+        out=str(tmp_path / "test.mp4"),
+        rebuild_matte=False,
+        rebuild_overlays=False,
+        legacy_rng=False,
+    )
+    cli_render.render_cmd(args)
+    assert captured.get("transition_s") == 0.7, (
+        f"compose() was called with transition_s={captured.get('transition_s')!r}, expected 0.7"
+    )

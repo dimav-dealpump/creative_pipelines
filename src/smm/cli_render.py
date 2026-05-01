@@ -30,7 +30,7 @@ def _stable_seed(spec, n_cutouts: int) -> int:
     E.g. ("red|black", "white") vs ("red", "black|white") are distinct.
     """
     parts = (spec.base, spec.contrast, spec.adj, str(n_cutouts))
-    h = hashlib.md5()
+    h = hashlib.md5(usedforsecurity=False)
     for p in parts:
         b = p.encode("utf-8")
         h.update(len(b).to_bytes(4, "big"))
@@ -124,6 +124,7 @@ def render_cmd(args: argparse.Namespace) -> int:
         matted_speaker=MATTED_MOV,
         back_overlays=back_paths, front_overlays=front_paths,
         out=out, fps=FPS,
+        transition_s=brief.compositor.transition_s,
     )
     print(f"DONE: {out}")
     return 0
