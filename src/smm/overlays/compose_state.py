@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -154,7 +154,7 @@ def render_front_state(
     W, H = canvas_size
     front = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     if spec.kind == "outro":
-        cta_kwargs: dict = {"canvas_w": W}
+        cta_kwargs: dict[str, Any] = {"canvas_w": W}
         if cta_title is not None:
             cta_kwargs["title"] = cta_title
         if cta_subtitle is not None:

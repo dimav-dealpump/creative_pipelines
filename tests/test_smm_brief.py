@@ -40,14 +40,6 @@ def _make_segment(cue_range: list) -> Segment:
     )
 
 
-def _make_outro(cue_range: list | None = None) -> Outro:
-    return Outro(
-        cue_range=cue_range or [7, 8],
-        text="FIND YOUR STYLE",
-        cta_subtitle='COMMENT  "QUIZ"  →  BIO',
-    )
-
-
 def _make_brief_with_outro(**outro_kwargs) -> Brief:
     """Brief with two single-cue segments and an outro."""
     return Brief(
@@ -94,7 +86,8 @@ def test_validate_brief_happy_path():
     b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
     palette = load_palette()
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
-    validate_brief(b, palette=palette, srt_cues=cues)  # no raise
+    with pytest.warns(UserWarning):  # fixture only covers cues 1-2 of 8; gap is expected
+        validate_brief(b, palette=palette, srt_cues=cues)
 
 
 def test_validate_brief_unknown_base_raises():
@@ -191,9 +184,10 @@ def test_validate_brief_rejects_multi_cue_segment():
 def test_validate_brief_accepts_multi_cue_outro():
     """Outro is allowed to span multiple cues — [7, 8] must not raise."""
     b = _make_brief_with_outro(cue_range=[7, 8])
-    # Should not raise
-    validate_brief(b, palette=load_palette(),
-                   srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
+    # Should not raise; uncovered-cues warning is expected (brief covers cues 1-2 + outro 7-8)
+    with pytest.warns(UserWarning):
+        validate_brief(b, palette=load_palette(),
+                       srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
 
 
 def test_validate_brief_rejects_float_cue_range():
@@ -222,21 +216,21 @@ def test_validate_brief_rejects_bool_cue_range():
 
 def test_validate_brief_rejects_empty_outro_text():
     b = _make_brief_with_outro(text="   ")
-    with pytest.raises(BriefValidationError, match="text"):
+    with pytest.warns(UserWarning), pytest.raises(BriefValidationError, match="text"):
         validate_brief(b, palette=load_palette(),
                        srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
 
 
 def test_validate_brief_rejects_empty_cta_subtitle():
     b = _make_brief_with_outro(cta_subtitle="")
-    with pytest.raises(BriefValidationError, match="cta_subtitle"):
+    with pytest.warns(UserWarning), pytest.raises(BriefValidationError, match="cta_subtitle"):
         validate_brief(b, palette=load_palette(),
                        srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
 
 
 def test_validate_brief_rejects_overlong_outro_text():
     b = _make_brief_with_outro(text="X" * 41)
-    with pytest.raises(BriefValidationError, match="too long"):
+    with pytest.warns(UserWarning), pytest.raises(BriefValidationError, match="too long"):
         validate_brief(b, palette=load_palette(),
                        srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
 
@@ -273,3 +267,20 @@ def test_compositor_transition_s_override(tmp_path):
     save_brief(b, out)
     b2 = load_brief(out)
     assert b2.compositor.transition_s == 0.7
+
+
+def test_validate_brief_rejects_overlong_cta_subtitle():
+    """cta_subtitle over _MAX_CTA_SUBTITLE_LEN (60) must raise."""
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    b = _make_brief_with_outro(cta_subtitle="x" * 61)
+    with pytest.warns(UserWarning), pytest.raises(BriefValidationError, match="cta_subtitle too long"):
+        validate_brief(b, palette=load_palette(), srt_cues=cues)
+
+
+def test_validate_brief_rejects_outro_bool_cue_range():
+    """bool entries in outro cue_range must be rejected (parity with segment check)."""
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    b = _make_brief_with_outro(cue_range=[True, False])
+    # Note: the type-check fires before the uncovered-cues warning, so no UserWarning here
+    with pytest.raises(BriefValidationError, match="cue_range entries must be int"):
+        validate_brief(b, palette=load_palette(), srt_cues=cues)

@@ -5,6 +5,7 @@ and the deterministic rendering half. See src/smm/specs/00-architecture.md.
 """
 from __future__ import annotations
 
+import warnings
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -247,7 +248,6 @@ def validate_brief(
         prev_end = end
 
     # 1.6 Timeline-coverage warning (gaps allowed but reported)
-    import warnings
     uncovered: list[int] = []
     _prev_end = 0
     for seg in brief.segments:
@@ -271,6 +271,11 @@ def validate_brief(
         if len(brief.outro.cue_range) != 2:
             raise BriefValidationError(
                 f"outro: cue_range must be [start, end]; got {brief.outro.cue_range!r}"
+            )
+        if not all(isinstance(x, int) and not isinstance(x, bool)
+                   for x in brief.outro.cue_range):
+            raise BriefValidationError(
+                f"outro: cue_range entries must be int; got {brief.outro.cue_range!r}"
             )
         start, end = brief.outro.cue_range
         if start < 1 or end > n_cues:
