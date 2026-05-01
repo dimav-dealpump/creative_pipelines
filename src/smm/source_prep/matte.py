@@ -25,6 +25,27 @@ def _pick_device() -> str:
     return "cpu"
 
 
+def _matte_is_valid(p: Path) -> bool:
+    """Return True if ffprobe can read the file and it has non-zero frames.
+
+    Uses container-metadata ``nb_frames`` (no decode) so it is fast even on
+    large ProRes files.  Falls back to False on any ffprobe error.
+    """
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=nb_frames",
+             "-of", "csv=p=0", str(p)],
+            capture_output=True, timeout=30, check=True, text=True,
+        )
+        value = out.stdout.strip()
+        if not value or value == "N/A":
+            return False
+        return int(value) > 0
+    except (subprocess.SubprocessError, ValueError):
+        return False
+
+
 def matte_speaker(
     *,
     src: Path,
@@ -38,7 +59,10 @@ def matte_speaker(
     """Generate a matted MOV with alpha. Cached at `out`; pass force=True to rebuild."""
     out = Path(out)
     if out.exists() and not force:
-        return out
+        if _matte_is_valid(out):
+            return out
+        print(f"[matte] cached matte invalid; rebuilding: {out}")
+        out.unlink()
 
     src = Path(src)
     if not src.exists():
@@ -58,24 +82,26 @@ def matte_speaker(
     except Exception as e:
         raise MatteError(f"failed to load RVM model: {e}") from e
 
-    src_proc = subprocess.Popen(
-        ["ffmpeg", "-loglevel", "error", "-i", str(src),
-         "-r", str(fps), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-        stdout=subprocess.PIPE, bufsize=10**8,
-    )
-    enc_proc = subprocess.Popen(
-        ["ffmpeg", "-y", "-loglevel", "error",
-         "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{width}x{height}", "-r", str(fps),
-         "-i", "-",
-         "-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le",
-         "-vendor", "ap10", str(out)],
-        stdin=subprocess.PIPE,
-    )
-
-    fbytes = width * height * 3
-    rec = [None] * 4
+    tmp_out = out.with_suffix(out.suffix + ".tmp")
+    src_proc = enc_proc = None
     i = 0
     try:
+        src_proc = subprocess.Popen(
+            ["ffmpeg", "-loglevel", "error", "-i", str(src),
+             "-r", str(fps), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            stdout=subprocess.PIPE, bufsize=10**8,
+        )
+        enc_proc = subprocess.Popen(
+            ["ffmpeg", "-y", "-loglevel", "error",
+             "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{width}x{height}", "-r", str(fps),
+             "-i", "-",
+             "-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le",
+             "-vendor", "ap10", str(tmp_out)],
+            stdin=subprocess.PIPE,
+        )
+
+        fbytes = width * height * 3
+        rec = [None] * 4
         with torch.no_grad():
             while True:
                 sb = src_proc.stdout.read(fbytes)
@@ -91,15 +117,28 @@ def matte_speaker(
                 rgba = np.dstack([fgr_np, pha_np])
                 enc_proc.stdin.write(rgba.tobytes())
                 i += 1
-        enc_proc.stdin.close()
-        enc_proc.wait()
-        src_proc.wait()
-    except Exception as e:
-        enc_proc.kill()
-        src_proc.kill()
-        raise MatteError(f"matting failed at frame {i}: {e}") from e
 
-    if not out.exists() or out.stat().st_size == 0:
-        raise MatteError(f"matte produced empty output: {out}")
+        if enc_proc.stdin is not None:
+            enc_proc.stdin.close()
+        rc = enc_proc.wait()
+        src_proc.wait()
+        if rc != 0:
+            raise MatteError(f"ffmpeg encode exited non-zero: {rc}")
+        if not _matte_is_valid(tmp_out):
+            raise MatteError(f"matte produced incomplete/corrupt output")
+        tmp_out.rename(out)
+    finally:
+        for p in (src_proc, enc_proc):
+            if p is not None and p.poll() is None:
+                p.kill()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+        if tmp_out.exists():
+            try:
+                tmp_out.unlink()
+            except OSError:
+                pass
 
     return out
