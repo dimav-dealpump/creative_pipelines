@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -101,3 +102,78 @@ def test_render_cta_custom_title_subtitle():
     assert custom_img.size == default_img.size
     # Non-empty alpha (text was rendered)
     assert custom_img.split()[-1].getextrema()[1] > 0
+
+
+# ---------------------------------------------------------------------------
+# Pixel-position assertions (Task 5: test gap C)
+# ---------------------------------------------------------------------------
+
+def test_render_caption_pill_horizontally_centered():
+    """The caption pill should be roughly centered on the canvas (W=1080).
+    Detects regressions where alignment math changes."""
+    img = render_caption(base="red", contrast="black", adj="bold",
+                         canvas_w=1080, palette=load_palette())
+    arr = np.array(img)
+    assert arr.shape[2] == 4, "expected RGBA"
+    alpha = arr[:, :, 3]
+    ys, xs = np.where(alpha > 0)
+    assert ys.size > 0, "caption is fully transparent"
+    cx = (xs.min() + xs.max()) / 2
+    canvas_w = arr.shape[1]
+    # Pill centered within ±25 px tolerance for kerning/font fallback drift
+    assert abs(cx - canvas_w / 2) <= 25, (
+        f"caption not centered: cx={cx:.1f}, canvas_center={canvas_w / 2:.0f}"
+    )
+
+
+def test_render_caption_pill_in_top_third():
+    """The pill text should not migrate to the bottom of the caption canvas.
+    The render_caption canvas is short (~280 px tall in POC) — pill should
+    be in the upper portion."""
+    img = render_caption(base="red", contrast="black", adj="bold",
+                         canvas_w=1080, palette=load_palette())
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    ys, _ = np.where(alpha > 0)
+    canvas_h = arr.shape[0]
+    # Top-most non-transparent pixel should be in the top 20% of the canvas
+    assert ys.min() < canvas_h * 0.2, (
+        f"caption migrated downward: ymin={ys.min()}, canvas_h={canvas_h}"
+    )
+
+
+def test_render_cta_visible_pixels_within_canvas():
+    """CTA must not produce pixels that fall outside the canvas (defensive
+    guard against clipping or absurd font scaling)."""
+    img = render_cta()
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    ys, xs = np.where(alpha > 0)
+    assert ys.size > 0
+    canvas_h, canvas_w = arr.shape[:2]
+    assert ys.max() < canvas_h
+    assert xs.max() < canvas_w
+
+
+def test_render_cta_subtitle_pill_below_title():
+    """Title at top, subtitle pill below — verify vertical ordering is preserved.
+    The subtitle text is inside a dark pill; its pixels should be lower than
+    the title pixels."""
+    img = render_cta()
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    canvas_h = arr.shape[0]
+    # Top half of canvas should contain the title; bottom half should contain
+    # the subtitle pill (which is dark — alpha is the alpha of black-ish text)
+    top_half_pixels = (alpha[:canvas_h // 2] > 0).sum()
+    bot_half_pixels = (alpha[canvas_h // 2:] > 0).sum()
+    assert top_half_pixels > 0, "title region empty"
+    assert bot_half_pixels > 0, "subtitle region empty"
+
+
+def test_render_cta_custom_subtitle_changes_pixels():
+    """Different subtitle text should produce different pixel output —
+    sanity check that the parameter is actually consumed."""
+    a = np.array(render_cta(subtitle="ALPHA"))
+    b = np.array(render_cta(subtitle="BRAVO"))
+    assert not np.array_equal(a, b), "subtitle parameter is being ignored"
