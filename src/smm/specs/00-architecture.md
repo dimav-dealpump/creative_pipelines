@@ -72,6 +72,7 @@ src/smm/
 - Each subpackage has one public surface; orchestrator only touches public surfaces.
 - POC scripts in `scripts/` stay as thin entry points that import `src/smm/` modules — preserves single-thing-runnable for debugging without code duplication.
 - Tests use host venv pytest (no docker compose), one ffmpeg `filter_complex` pass for compositing, Python only for ML steps.
+- All asset paths anchor at `smm.paths.PROJECT_ROOT` (resolved from `__file__`); `smm render` works from any CWD. User-supplied paths in the Brief itself (e.g. `source.artifacts.video_path`) are still interpreted relative to CWD — that's the user's path, not a project constant.
 
 ## Brief schema
 
@@ -100,12 +101,12 @@ trim:                            # populated by silence-trim stage
   retimed_srt_path:   "assets/smm/runs/.../trimmed.srt"
 
 segments:                        # populated by extractor; consumed by compositor
-  - cue_range: [1, 3]            # SRT cue indices (inclusive)
+  - cue_range: [1, 1]            # SRT cue index (v1: single-cue, start == end)
     base: "red"                  # must exist in palette.json
     halves:
       - { contrast: "black", adj: "bold" }
       - { contrast: "cream", adj: "elegant" }
-  - cue_range: [4, 6]
+  - cue_range: [2, 2]
     base: "pink"
     halves:
       - { contrast: "white", adj: "soft" }
@@ -113,13 +114,22 @@ segments:                        # populated by extractor; consumed by composito
 
 outro:                           # optional
   cue_range: [19, 20]
-  text: "which combo wins for you?"
+  text: "FIND YOUR STYLE"        # large CTA title (≤40 chars, non-empty)
+  cta_subtitle: 'COMMENT  "QUIZ"  →  BIO'  # smaller pill subtitle (≤60 chars, non-empty)
 
 compositor:
   model_row: { slot_w: 460, slot_h: 700, overlap: 0.35, y_offset: 60 }
   transitions: { default: "alpha_fade", segment_boundary: "light_leak" }
   sfx: { enabled: true, volume_db: -10 }
+  transition_s: 0.4              # cross-fade duration in seconds (default 0.4)
 ```
+
+**v1 contract**
+
+- Each segment must span exactly one SRT cue (`cue_range[start] == cue_range[end]`). Multi-cue segments are reserved for schema_version >= 2.
+- Outro is exempt from this rule and may span multiple cues.
+- `outro.text` and `outro.cta_subtitle` are both required when `outro` is present. Max lengths: `text` ≤ 40, `cta_subtitle` ≤ 60.
+- `transitions.default`, `transitions.segment_boundary`, and `sfx` fields are informational in v1 (LLM-emitted metadata); only `model_row` and `transition_s` affect rendering.
 
 **Three load-bearing decisions**
 1. **`cue_range` instead of seconds.** Timing is computed from `(srt_path, cue_range)` at compositor time. Brief survives a re-render of the source — different HeyGen take, same script → same cue structure → same brief still works.
@@ -135,8 +145,11 @@ smm extract <script.txt> <srt_path> [-o brief.yaml]
 smm render-source <script.txt> [-o run_dir/] [--avatar X --voice Y]
     HeyGen render → source.mp4 + source.srt → optional silence trim.
 
-smm render <brief.yaml> [-o reel.mp4] [--no-cache] [--rebuild-matte]
+smm render <brief.yaml> [-o reel.mp4] [--rebuild-matte] [--rebuild-overlays] [--legacy-rng]
     End-to-end render from a finalized brief. Pure rendering — no LLM calls.
+    --legacy-rng reproduces the original POC byte-equivalent output by using
+    the shared Random(42) cutout RNG; default uses per-state deterministic
+    seeds derived from (base, contrast, adj) for cache-stable independent samples.
 
 smm reel <script.txt> [-o reel.mp4]
     Full orchestrator: render-source → extract → render.
@@ -155,7 +168,10 @@ Each step is independently runnable; orchestrator is the wrapper.
 | `test_extraction.py` | Extractor parses LLM output; rejects bad colors/cue ranges; one-retry behavior | LLM stubbed with canned responses |
 | `test_srt.py` | Cue index ↔ timestamp; cue-range → seconds | none |
 | `test_cache.py` | Manifest read/write, key lookup, prompt-version invalidation | filesystem only |
-| `test_compositor_graph.py` | filter_complex string is correctly generated for a given brief | snapshot test |
+| `test_compositor_graph.py` | filter_complex string + ffmpeg argv are correctly generated for a given brief | two snapshot tests (filter graph + argv) |
+| `test_smm_overlay_baseline.py` | PNG md5 baseline for compose_state output; catches sub-pixel drift | gated by `RUN_PNG_BASELINE=1` (env-bound) |
+| `test_smm_paths.py` | All path constants are absolute; load_palette works from any CWD | none |
+| `test_smm_render_rng.py` | `_stable_seed` is process-stable, collision-safe, and per-state independent | none |
 | `tests/integration/test_full_render.py` | End-to-end: fixture brief → video of expected duration/dimensions | real ffmpeg + RVM, cached HeyGen+recolor |
 
 External-API tests (HeyGen, Gemini) live behind `RUN_EXTERNAL=1` — not in default CI run, since they cost money and need credentials.

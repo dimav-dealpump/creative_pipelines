@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -63,26 +63,29 @@ def render_caption(
     return canvas
 
 
-def render_cta(*, canvas_w: int) -> Image.Image:
-    """Outro CTA: 'FIND YOUR STYLE' + 'COMMENT QUIZ → BIO' pill."""
+def render_cta(
+    *,
+    title: str = "FIND YOUR STYLE",
+    subtitle: str = 'COMMENT  "QUIZ"  →  BIO',
+    canvas_w: int = 1080,
+) -> Image.Image:
+    """Outro CTA overlay with configurable title and subtitle pill."""
     canvas = Image.new("RGBA", (canvas_w, 380), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
-    title = "FIND YOUR STYLE"
     f1 = _font(94)
     bb1 = draw.textbbox((0, 0), title, font=f1)
     tx = (canvas_w - (bb1[2] - bb1[0])) // 2
     draw.text((tx + 3, 5 - bb1[1]), title, font=f1, fill=(0, 0, 0, 200))
     draw.text((tx, 0 - bb1[1]), title, font=f1, fill=(255, 255, 255))
-    sub = 'COMMENT  "QUIZ"  →  BIO'
     f2 = _font(72)
-    bb2 = draw.textbbox((0, 0), sub, font=f2)
+    bb2 = draw.textbbox((0, 0), subtitle, font=f2)
     sw, sh = bb2[2] - bb2[0], bb2[3] - bb2[1]
     sx = (canvas_w - sw) // 2
     sy = 130
     pad = 28
     draw.rounded_rectangle((sx - pad, sy - 10, sx + sw + pad, sy + sh + 24),
                             radius=24, fill=(15, 15, 15, 235))
-    draw.text((sx, sy - bb2[1]), sub, font=f2, fill=(255, 255, 255))
+    draw.text((sx, sy - bb2[1]), subtitle, font=f2, fill=(255, 255, 255))
     return canvas
 
 
@@ -144,12 +147,19 @@ def render_front_state(
     slot_w: int, slot_h: int, overlap: float, y_offset: int,
     caption_y: int = 920,
     cta_y: int = 1380,
+    cta_title: str | None = None,
+    cta_subtitle: str | None = None,
 ) -> Image.Image:
     """Front-layer overlay (caption + model row OR CTA for outro)."""
     W, H = canvas_size
     front = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     if spec.kind == "outro":
-        cta = render_cta(canvas_w=W)
+        cta_kwargs: dict[str, Any] = {"canvas_w": W}
+        if cta_title is not None:
+            cta_kwargs["title"] = cta_title
+        if cta_subtitle is not None:
+            cta_kwargs["subtitle"] = cta_subtitle
+        cta = render_cta(**cta_kwargs)
         _alpha_paste(front, cta, ((W - cta.size[0]) // 2, cta_y))
     else:
         assert spec.base and spec.contrast and spec.adj

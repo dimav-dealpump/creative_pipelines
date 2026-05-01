@@ -4,12 +4,21 @@ import pytest
 
 from smm.brief import load_brief
 from smm.compositor.ffmpeg_graph import (
-    build_filter_complex, brief_to_state_specs,
+    FilterInputs, build_compose_argv, build_filter_complex, brief_to_state_specs,
 )
 from smm.heygen.srt import parse_srt
 from smm.overlays.compose_state import StateSpec
 
 FIX = Path(__file__).parent / "fixtures" / "smm"
+
+
+def _default_inputs(n: int) -> FilterInputs:
+    """Same index assignment that build_compose_argv produces — bg=0, speaker=1, back=2..n+1, front=n+2..2n+1."""
+    return FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        back_idxs=tuple(range(2, 2 + n)),
+        front_idxs=tuple(range(2 + n, 2 + 2 * n)),
+    )
 
 
 def test_brief_to_state_specs_two_segments():
@@ -34,7 +43,7 @@ def test_brief_to_state_specs_two_segments():
 
 def test_brief_to_state_specs_with_outro_appends_outro_state(tmp_path):
     src = (FIX / "sample_brief.yaml").read_text()
-    src += "\noutro:\n  cue_range: [3, 3]\n  text: hi\n"
+    src += "\noutro:\n  cue_range: [3, 3]\n  text: hi\n  cta_subtitle: bye\n"
     p = tmp_path / "with_outro.yaml"
     p.write_text(src)
     brief = load_brief(p)
@@ -48,7 +57,7 @@ def test_build_filter_complex_snapshot():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
-    out = build_filter_complex(specs, transition_s=0.4, blur_sigma=24, fps=25)
+    out = build_filter_complex(specs, _default_inputs(len(specs)), transition_s=0.4, blur_sigma=24, fps=25)
     expected = (FIX / "expected_filter_complex.txt").read_text().strip()
     assert out.strip() == expected, (
         "filter_complex changed. If intentional, regenerate "
@@ -60,7 +69,7 @@ def test_build_filter_complex_includes_bg_and_speaker():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
-    out = build_filter_complex(specs, transition_s=0.4, blur_sigma=24, fps=25)
+    out = build_filter_complex(specs, _default_inputs(len(specs)), transition_s=0.4, blur_sigma=24, fps=25)
     assert "[0:v]gblur=sigma=24" in out
     assert "[1:v]overlay=format=auto[withSpk]" in out
 
@@ -69,7 +78,7 @@ def test_build_filter_complex_state_count_matches():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
-    out = build_filter_complex(specs, transition_s=0.4, blur_sigma=24, fps=25)
+    out = build_filter_complex(specs, _default_inputs(len(specs)), transition_s=0.4, blur_sigma=24, fps=25)
     n = len(specs)
     # one back-overlay setpts node per state, one front-overlay setpts node per state
     assert out.count(",setpts=PTS+") == 2 * n
@@ -77,4 +86,63 @@ def test_build_filter_complex_state_count_matches():
 
 def test_build_filter_complex_empty_state_specs_raises():
     with pytest.raises(ValueError, match="empty"):
-        build_filter_complex([], transition_s=0.4, blur_sigma=24, fps=25)
+        build_filter_complex([], _default_inputs(0), transition_s=0.4, blur_sigma=24, fps=25)
+
+
+def test_build_compose_argv_snapshot():
+    """Verify ffmpeg argv structure (excluding the filter_complex string,
+    which is snapshot-tested elsewhere)."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    back = [Path(f"/tmp/back_{i}.png") for i in range(len(specs))]
+    front = [Path(f"/tmp/front_{i}.png") for i in range(len(specs))]
+    cmd, inputs = build_compose_argv(
+        brief=brief, state_specs=specs,
+        matted_speaker=Path("/tmp/m.mov"),
+        back_overlays=back, front_overlays=front,
+        out=Path("/tmp/o.mp4"),
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
+    # Drop the filter_complex string (already snapshot-tested) — compare the rest line by line:
+    fc_idx = cmd.index("-filter_complex")
+    argv_without_fc = cmd[:fc_idx] + cmd[fc_idx + 2:]
+    expected = (FIX / "expected_compose_argv.txt").read_text().strip()
+    assert "\n".join(argv_without_fc) == expected
+    # Also assert the default index assignment:
+    assert inputs.bg_idx == 0
+    assert inputs.speaker_idx == 1
+    assert inputs.back_idxs == (2, 3, 4, 5)   # 4 states in sample_brief
+    assert inputs.front_idxs == (6, 7, 8, 9)
+
+
+def test_build_compose_argv_overlay_count_mismatch_raises():
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    with pytest.raises(ValueError, match="overlay count mismatch"):
+        build_compose_argv(
+            brief=brief, state_specs=specs,
+            matted_speaker=Path("/tmp/m.mov"),
+            back_overlays=[Path("/tmp/back_0.png")],  # too few
+            front_overlays=[Path(f"/tmp/front_{i}.png") for i in range(len(specs))],
+            out=Path("/tmp/o.mp4"),
+            transition_s=0.4, blur_sigma=24, fps=25,
+        )
+
+
+def test_build_filter_complex_index_map_mismatch_raises():
+    """The internal validation in build_filter_complex protects direct callers
+    that construct FilterInputs by hand (not via build_compose_argv)."""
+    specs = brief_to_state_specs(
+        load_brief(FIX / "sample_brief.yaml"),
+        parse_srt(FIX / "full_sample.srt"),
+    )
+    # Mismatched: 2 back but only 1 state → should raise
+    bad_inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        back_idxs=tuple(range(2, 2 + len(specs) + 1)),   # one too many
+        front_idxs=tuple(range(2 + len(specs) + 1, 2 + 2 * len(specs) + 1)),
+    )
+    with pytest.raises(ValueError, match="input-index map mismatch"):
+        build_filter_complex(specs, bad_inputs)

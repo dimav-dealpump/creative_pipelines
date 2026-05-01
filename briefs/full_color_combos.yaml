@@ -1,0 +1,61 @@
+schema_version: 1
+
+source:
+  script: |
+    Red with black feels bold, but with cream, it feels elegant.
+    Pink with white feels soft, but with navy, it feels refined.
+    Blue with white feels fresh, but with brown, it feels expensive.
+    Yellow with white feels bright, but with black, it feels powerful.
+    Gray with black feels minimal, but with burgundy, it feels rich.
+    Purple with white feels dreamy, but with black, it feels dramatic.
+    And if you want to find your style, comment "quiz" or find it in my bio — it's faster.
+  heygen:
+    avatar_id: "stub-avatar"
+    voice_id: "stub-voice"
+    aspect_ratio: "9:16"
+  artifacts:
+    video_path: "assets/full_sample.mp4"
+    srt_path: "assets/full_sample_text.srt"
+    duration_s: 33.802
+
+segments:
+  - cue_range: [1, 1]
+    base: red
+    halves:
+      - { contrast: black, adj: bold }
+      - { contrast: cream, adj: elegant }
+  - cue_range: [2, 2]
+    base: pink
+    halves:
+      - { contrast: white, adj: soft }
+      - { contrast: navy, adj: refined }
+  - cue_range: [3, 3]
+    base: blue
+    halves:
+      - { contrast: white, adj: fresh }
+      - { contrast: brown, adj: expensive }
+  - cue_range: [4, 4]
+    base: yellow
+    halves:
+      - { contrast: white, adj: bright }
+      - { contrast: black, adj: powerful }
+  - cue_range: [5, 5]
+    base: gray
+    halves:
+      - { contrast: black, adj: minimal }
+      - { contrast: burgundy, adj: rich }
+  - cue_range: [6, 6]
+    base: purple
+    halves:
+      - { contrast: white, adj: dreamy }
+      - { contrast: black, adj: dramatic }
+
+outro:
+  cue_range: [7, 8]
+  text: "FIND YOUR STYLE"
+  cta_subtitle: 'COMMENT  "QUIZ"  →  BIO'
+
+compositor:
+  model_row: { slot_w: 360, slot_h: 540, overlap: 0.28, y_offset: 20 }
+  transitions: { default: alpha_fade, segment_boundary: alpha_fade }
+  sfx: { enabled: false, volume_db: -10 }

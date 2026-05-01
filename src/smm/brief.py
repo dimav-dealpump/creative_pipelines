@@ -5,6 +5,7 @@ and the deterministic rendering half. See src/smm/specs/00-architecture.md.
 """
 from __future__ import annotations
 
+import warnings
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -62,7 +63,8 @@ class Segment:
 @dataclass
 class Outro:
     cue_range: list[int]
-    text: str
+    text: str           # large CTA title (e.g. "FIND YOUR STYLE")
+    cta_subtitle: str   # smaller pill subtitle (e.g. 'COMMENT  "QUIZ"  →  BIO')
 
 
 @dataclass
@@ -75,6 +77,9 @@ class ModelRowConfig:
 
 @dataclass
 class TransitionsConfig:
+    # Currently informational only; `transition_s` (on CompositorConfig) controls
+    # duration. Future work wires `default`/`segment_boundary` to per-boundary
+    # transition kinds.
     default: str = "alpha_fade"
     segment_boundary: str = "alpha_fade"
 
@@ -90,6 +95,7 @@ class CompositorConfig:
     model_row: ModelRowConfig = field(default_factory=ModelRowConfig)
     transitions: TransitionsConfig = field(default_factory=TransitionsConfig)
     sfx: SfxConfig = field(default_factory=SfxConfig)
+    transition_s: float = 0.4
 
 
 @dataclass
@@ -104,6 +110,10 @@ class Brief:
 
 class BriefValidationError(ValueError):
     """Raised when a Brief fails validation against palette/cues/schema."""
+
+
+_MAX_CTA_TITLE_LEN = 40
+_MAX_CTA_SUBTITLE_LEN = 60
 
 
 def _half_from_dict(d: dict) -> Half:
@@ -130,11 +140,18 @@ def _brief_from_dict(d: dict) -> Brief:
         model_row=ModelRowConfig(**comp_d.get("model_row", {})),
         transitions=TransitionsConfig(**comp_d.get("transitions", {})),
         sfx=SfxConfig(**comp_d.get("sfx", {})),
+        transition_s=float(comp_d.get("transition_s", 0.4)),
     )
     trim = TrimConfig(**d["trim"]) if d.get("trim") else None
     outro_d = d.get("outro")
-    outro = Outro(cue_range=list(outro_d["cue_range"]), text=outro_d["text"]) \
-        if outro_d else None
+    if outro_d is not None:
+        outro = Outro(
+            cue_range=list(outro_d["cue_range"]),
+            text=outro_d["text"],
+            cta_subtitle=outro_d["cta_subtitle"],  # required; KeyError if missing
+        )
+    else:
+        outro = None
     return Brief(
         schema_version=int(d["schema_version"]),
         source=source,
@@ -194,6 +211,12 @@ def validate_brief(
             raise BriefValidationError(
                 f"segment {i}: cue_range must be [start, end]; got {seg.cue_range!r}"
             )
+        # 1.4 Type-check cue_range entries (reject bool subclass too)
+        if not all(isinstance(x, int) and not isinstance(x, bool)
+                   for x in seg.cue_range):
+            raise BriefValidationError(
+                f"segment {i}: cue_range entries must be int; got {seg.cue_range!r}"
+            )
         start, end = seg.cue_range
         if start < 1 or end > n_cues:
             raise BriefValidationError(
@@ -204,6 +227,13 @@ def validate_brief(
             raise BriefValidationError(
                 f"segment {i}: cue_range {seg.cue_range} is inverted "
                 f"(start > end)"
+            )
+        # 1.3 Enforce v1 single-cue contract
+        if start != end:
+            raise BriefValidationError(
+                f"segment {i}: cue_range {seg.cue_range} spans multiple cues; "
+                f"v1 schema requires segments to be exactly one cue. "
+                f"For multi-cue segments use schema_version >= 2 (not yet defined)."
             )
 
     # Cross-segment: no overlap, ordering monotonic
@@ -217,11 +247,35 @@ def validate_brief(
             )
         prev_end = end
 
+    # 1.6 Timeline-coverage warning (gaps allowed but reported)
+    uncovered: list[int] = []
+    _prev_end = 0
+    for seg in brief.segments:
+        s, e = seg.cue_range
+        if s > _prev_end + 1:
+            uncovered.extend(range(_prev_end + 1, s))
+        _prev_end = e
+    outro_start = brief.outro.cue_range[0] if brief.outro else n_cues + 1
+    if outro_start > _prev_end + 1:
+        uncovered.extend(range(_prev_end + 1, outro_start))
+    if uncovered:
+        warnings.warn(
+            f"brief leaves cues {uncovered} uncovered (no segment or outro). "
+            f"Compositor will show blurred-bg with no overlay during those cues.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     # Outro (if present)
     if brief.outro is not None:
         if len(brief.outro.cue_range) != 2:
             raise BriefValidationError(
                 f"outro: cue_range must be [start, end]; got {brief.outro.cue_range!r}"
+            )
+        if not all(isinstance(x, int) and not isinstance(x, bool)
+                   for x in brief.outro.cue_range):
+            raise BriefValidationError(
+                f"outro: cue_range entries must be int; got {brief.outro.cue_range!r}"
             )
         start, end = brief.outro.cue_range
         if start < 1 or end > n_cues:
@@ -239,3 +293,14 @@ def validate_brief(
                 f"outro: cue_range {brief.outro.cue_range} overlaps last "
                 f"segment (ended at {prev_end})"
             )
+        # 1.5 Validate outro text and cta_subtitle length + non-empty
+        for label, value, max_len in (
+            ("text", brief.outro.text, _MAX_CTA_TITLE_LEN),
+            ("cta_subtitle", brief.outro.cta_subtitle, _MAX_CTA_SUBTITLE_LEN),
+        ):
+            if not value.strip():
+                raise BriefValidationError(f"outro.{label} must be non-empty")
+            if len(value) > max_len:
+                raise BriefValidationError(
+                    f"outro.{label} too long ({len(value)} > {max_len})"
+                )
