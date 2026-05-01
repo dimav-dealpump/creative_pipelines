@@ -52,7 +52,7 @@ Caller: orchestrator. The orchestrator combines `ExtractionResult` with `source`
 {
   "segments": [
     {
-      "cue_range": [1, 3],
+      "cue_range": [1, 1],
       "base": "red",
       "halves": [
         { "contrast": "black", "adj": "bold" },
@@ -61,13 +61,19 @@ Caller: orchestrator. The orchestrator combines `ExtractionResult` with `source`
     }
   ],
   "outro": {
-    "cue_range": [19, 20],
-    "text": "which combo wins for you?"
+    "cue_range": [7, 8],
+    "text": "FIND YOUR STYLE",
+    "cta_subtitle": "COMMENT  \"QUIZ\"  →  BIO"
   }
 }
 ```
 
 `outro` is optional. When present, it covers cues *after* the last segment's `cue_range` and represents a closing line with no color content (e.g., a CTA). If absent, the last segment runs to the end of the timeline.
+
+**Extractor v1 contract:**
+
+- Every segment MUST have `cue_range[start] == cue_range[end]` in v1. The extractor must split source text such that each segment maps to a single SRT cue.
+- Always emit `outro.text` and `outro.cta_subtitle` when an outro is present. Defaults if the script doesn't specify: `text: "FIND YOUR STYLE"`, `cta_subtitle: 'COMMENT  "QUIZ"  →  BIO'`.
 
 ## Validation pipeline
 

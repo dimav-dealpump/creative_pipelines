@@ -70,6 +70,11 @@ def render_cmd(args: argparse.Namespace) -> int:
                               canvas_size=(CANVAS_W, CANVAS_H)).save(back_p)
         if args.rebuild_overlays or not front_p.exists():
             seg_models = rng.sample(cutouts, k=4) if spec.kind != "outro" else []
+            if spec.kind == "outro" and brief.outro is not None:
+                cta_title = brief.outro.text
+                cta_subtitle = brief.outro.cta_subtitle
+            else:
+                cta_title = cta_subtitle = None
             render_front_state(
                 spec, cutouts=seg_models, palette=palette,
                 canvas_size=(CANVAS_W, CANVAS_H),
@@ -77,6 +82,8 @@ def render_cmd(args: argparse.Namespace) -> int:
                 slot_h=brief.compositor.model_row.slot_h,
                 overlap=brief.compositor.model_row.overlap,
                 y_offset=brief.compositor.model_row.y_offset,
+                cta_title=cta_title,
+                cta_subtitle=cta_subtitle,
             ).save(front_p)
         back_paths.append(back_p)
         front_paths.append(front_p)

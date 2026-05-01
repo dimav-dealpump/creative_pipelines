@@ -34,7 +34,7 @@ def test_brief_to_state_specs_two_segments():
 
 def test_brief_to_state_specs_with_outro_appends_outro_state(tmp_path):
     src = (FIX / "sample_brief.yaml").read_text()
-    src += "\noutro:\n  cue_range: [3, 3]\n  text: hi\n"
+    src += "\noutro:\n  cue_range: [3, 3]\n  text: hi\n  cta_subtitle: bye\n"
     p = tmp_path / "with_outro.yaml"
     p.write_text(src)
     brief = load_brief(p)

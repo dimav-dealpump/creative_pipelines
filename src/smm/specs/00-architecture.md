@@ -113,13 +113,22 @@ segments:                        # populated by extractor; consumed by composito
 
 outro:                           # optional
   cue_range: [19, 20]
-  text: "which combo wins for you?"
+  text: "FIND YOUR STYLE"        # large CTA title (≤40 chars, non-empty)
+  cta_subtitle: 'COMMENT  "QUIZ"  →  BIO'  # smaller pill subtitle (≤60 chars, non-empty)
 
 compositor:
   model_row: { slot_w: 460, slot_h: 700, overlap: 0.35, y_offset: 60 }
   transitions: { default: "alpha_fade", segment_boundary: "light_leak" }
   sfx: { enabled: true, volume_db: -10 }
+  transition_s: 0.4              # cross-fade duration in seconds (default 0.4)
 ```
+
+**v1 contract**
+
+- Each segment must span exactly one SRT cue (`cue_range[start] == cue_range[end]`). Multi-cue segments are reserved for schema_version >= 2.
+- Outro is exempt from this rule and may span multiple cues.
+- `outro.text` and `outro.cta_subtitle` are both required when `outro` is present. Max lengths: `text` ≤ 40, `cta_subtitle` ≤ 60.
+- `transitions.default`, `transitions.segment_boundary`, and `sfx` fields are informational in v1 (LLM-emitted metadata); only `model_row` and `transition_s` affect rendering.
 
 **Three load-bearing decisions**
 1. **`cue_range` instead of seconds.** Timing is computed from `(srt_path, cue_range)` at compositor time. Brief survives a re-render of the source — different HeyGen take, same script → same cue structure → same brief still works.

@@ -77,3 +77,27 @@ def test_render_front_state_outro_has_cta():
                              slot_w=360, slot_h=540, overlap=0.28, y_offset=20)
     # CTA exists → non-transparent pixels exist
     assert img.split()[-1].getextrema()[1] > 0
+
+
+# ---------------------------------------------------------------------------
+# New tests (Task 1: parametrized render_cta)
+# ---------------------------------------------------------------------------
+
+def test_render_cta_default_text_unchanged():
+    """Calling render_cta() with no args produces a non-empty RGBA image."""
+    img = render_cta()
+    assert img.mode == "RGBA"
+    assert img.size[0] == 1080
+    # Non-empty alpha (text was rendered)
+    assert img.split()[-1].getextrema()[1] > 0
+
+
+def test_render_cta_custom_title_subtitle():
+    """Custom title/subtitle produce an image with the same dimensions as defaults."""
+    default_img = render_cta()
+    custom_img = render_cta(title="HELLO", subtitle="WORLD")
+    assert custom_img.mode == "RGBA"
+    # Same canvas dimensions
+    assert custom_img.size == default_img.size
+    # Non-empty alpha (text was rendered)
+    assert custom_img.split()[-1].getextrema()[1] > 0
