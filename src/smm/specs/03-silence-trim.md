@@ -1,5 +1,7 @@
 # Sub-spec 03 — Silence trim + SRT re-time (R2)
 
+**Status:** implemented 2026-05-04
+
 **Parent:** `00-architecture.md`
 **Module:** `src/smm/source_prep/silence_trim.py`
 **Roadmap reference:** R2 in `docs/color_combos_ffmpeg_pipeline.md`.
@@ -21,6 +23,7 @@ def trim_silence(
     *,
     threshold_db: float = -30.0,
     min_silence_s: float = 0.4,
+    max_remove_ratio: float = 0.5,
 ) -> TrimResult:
     """Cut silence regions from src_video; re-time SRT cues.
 
@@ -28,11 +31,14 @@ def trim_silence(
         TrimError: ffmpeg failure or SRT misalignment.
     """
 
-@dataclass
+@dataclass(frozen=True)
 class TrimResult:
+    out_video: Path
+    out_srt: Path
     removed_total_s: float
     speech_regions: list[tuple[float, float]]   # [(start, end), ...] in original timeline
     new_duration_s: float
+    dropped_cue_indices: list[int]              # 1-based; cues that fell entirely in silence
 ```
 
 ## Approach
@@ -51,7 +57,7 @@ class TrimResult:
 4. **Re-time SRT.** For each cue:
    - Find which speech region(s) it overlaps.
    - New start = original start − cumulative_silence_before(original_start).
-   - New end = same formula. If the cue spanned a silence region (rare for HeyGen), split or shrink — log a warning.
+   - New end = same formula. Cues partially overlapping silence are silently clipped to the nearest speech-region boundary; cues entirely inside silence are dropped and reported in `TrimResult.dropped_cue_indices`. Surviving cues keep their original 1-based indices (the extractor's `cue_range` contract requires stable indexing).
 5. Write retimed SRT.
 
 ## Why pre-cut over inline `select`
@@ -84,6 +90,20 @@ Integration test uses a 10s fixture mp4 with a known 1s silence at t=4s; asserts
 | Failure | Behavior |
 |---|---|
 | `silencedetect` finds no silence | No-op: copy input → output, log info |
-| `silencedetect` removes >50% of duration | Raise `TrimError` (sanity check; threshold likely wrong) |
+| `silencedetect` removes >50% of duration | Raise `TrimError` (sanity check; threshold likely wrong; override via `max_remove_ratio`) |
 | ffmpeg concat fails | Raise with stderr |
-| SRT cue lands entirely inside silence region | Drop the cue, log warning |
+| SRT cue lands entirely inside silence region | Drop the cue (recorded in `TrimResult.dropped_cue_indices`) |
+| SRT cue partially overlaps silence | Clip the cue to the speech region. Surviving cues keep original 1-based indices (extractor's `cue_range` contract) |
+| `src_video` has no audio stream | Raise `TrimError` (probed up-front) |
+| `src_video` or `src_srt` does not exist | Raise `TrimError` |
+
+## Module layout
+
+- `src/smm/source_prep/silence_trim.py` — `trim_silence`, `TrimResult`, `TrimError`,
+  `parse_silencedetect_stderr`, `invert_to_speech_regions`, `retime_cues`, plus
+  private subprocess wrappers `_probe_duration_s`, `_probe_has_audio`,
+  `_run_silencedetect`, `_build_filter_complex`, `_run_trim_concat`.
+- `src/smm/heygen/srt.py` — adds `write_srt(cues, path)` (atomic, .tmp+rename, OSError-cleanup).
+- `src/smm/source_prep/__init__.py` — re-exports `TrimError`, `TrimResult`, `trim_silence` next to existing matte symbols.
+- `tests/test_smm_silence_trim.py` — 42 unit tests (subprocess mocked).
+- `tests/integration/test_smm_silence_trim_real.py` — gated `RUN_FFMPEG=1` smoke (lavfi-generated 10s fixture).

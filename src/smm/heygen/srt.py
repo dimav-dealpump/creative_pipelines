@@ -79,3 +79,47 @@ def cue_range_to_seconds(
             f"cue_range {cue_range} outside [1, {len(cues)}]"
         )
     return cues[a - 1].start_s, cues[b - 1].end_s
+
+
+def _format_timestamp(t_s: float) -> str:
+    """Seconds → `HH:MM:SS,mmm`. Negative times raise ValueError."""
+    if t_s < 0:
+        raise ValueError(f"timestamp must be non-negative, got {t_s}")
+    total_ms = round(t_s * 1000)
+    h, rem = divmod(total_ms, 3600 * 1000)
+    m, rem = divmod(rem, 60 * 1000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def write_srt(cues: list[SrtCue], path: Path) -> None:
+    """Serialize cues to UTF-8 SRT at `path`. Atomic via .tmp + replace.
+
+    Cue indices are written as-is (1-based by convention). Empty cue list raises.
+    """
+    if not cues:
+        raise ValueError("write_srt: cues must be non-empty")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    blocks: list[str] = []
+    for c in cues:
+        if c.end_s < c.start_s:
+            raise ValueError(
+                f"cue {c.index}: end ({c.end_s}) before start ({c.start_s})"
+            )
+        blocks.append(
+            f"{c.index}\n"
+            f"{_format_timestamp(c.start_s)} --> {_format_timestamp(c.end_s)}\n"
+            f"{c.text}\n"
+        )
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    try:
+        tmp.write_text("\n".join(blocks), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise
