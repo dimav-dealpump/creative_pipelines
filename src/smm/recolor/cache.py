@@ -99,7 +99,12 @@ class RecolorCache:
 
     @staticmethod
     def _validate_color_key(name: str, *, field: str) -> None:
-        if not name or "_" in name or " " in name or name != name.lower():
+        if (
+            not name
+            or "_" in name
+            or any(c.isspace() for c in name)
+            or name != name.lower()
+        ):
             raise CacheError(
                 f"invalid {field} {name!r}: must be lower-case, no underscores, no whitespace"
             )
@@ -172,8 +177,11 @@ class RecolorCache:
             prompt_version=prompt_version,
         )
 
-        # Atomic manifest rewrite via .tmp + replace.
-        existing = self.load()
+        # Atomic manifest rewrite via .tmp + replace. Filter out any prior row
+        # with the same key so re-writes (e.g. prompt-template iteration with the
+        # same _PROMPT_VERSION) leave the manifest with one row per key — the
+        # PNG is always overwritten atomically above, so the manifest must follow.
+        existing = [e for e in self.load() if e.key != entry.key]
         existing.append(entry)
         manifest_rows = [asdict(e) for e in existing]
         tmp_manifest = self.manifest_path.with_suffix(self.manifest_path.suffix + ".tmp")

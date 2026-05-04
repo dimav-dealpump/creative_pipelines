@@ -186,3 +186,36 @@ def test_lookup_after_write_round_trip(tmp_path):
     )
     hits = cache.lookup(base="pink", contrast="navy", prompt_version=1)
     assert len(hits) == 1 and hits[0].src_idx == 4
+
+
+def test_write_entry_invalid_color_key_with_tab_raises(tmp_path):
+    cache = RecolorCache(tmp_path)
+    with pytest.raises(CacheError, match="invalid"):
+        cache.write_entry(
+            rematted_rgba=_make_rgba(), base="red\t", contrast="black", src_idx=1,
+            src_cutout_path="x", gemini_model="g", prompt_version=1,
+        )
+
+
+def test_write_entry_overwrites_same_key_in_manifest(tmp_path):
+    """Re-writing the same (base, contrast, src_idx) leaves exactly one manifest row.
+
+    Without dedup the manifest would grow on every re-render, and lookup() would
+    return duplicate entries for the same src_idx.
+    """
+    cache = RecolorCache(tmp_path)
+    first = cache.write_entry(
+        rematted_rgba=_make_rgba(color=(208, 28, 31, 255)),
+        base="red", contrast="black", src_idx=1,
+        src_cutout_path="x", gemini_model="gA", prompt_version=1,
+    )
+    second = cache.write_entry(
+        rematted_rgba=_make_rgba(color=(0, 0, 0, 255)),
+        base="red", contrast="black", src_idx=1,
+        src_cutout_path="x", gemini_model="gB", prompt_version=1,
+    )
+    rows = json.loads((tmp_path / "manifest.json").read_text())
+    assert len(rows) == 1
+    # Last write wins
+    assert rows[0]["gemini_model"] == "gB"
+    assert first.key == second.key == "red__black__01"
