@@ -72,8 +72,9 @@ fences, or commentary.
 def build_system_prompt(palette: Palette) -> str:
     """Build the system prompt with the canonical color list embedded.
 
-    The result is constant per palette, so it is the prompt-cache target on
-    the AnthropicClient side.
+    The result is constant per palette. GeminiClient does not require explicit
+    caching at current call volume; this stability matters mainly for test
+    snapshots and any future provider that does support prompt caching.
     """
     color_list = "\n".join(f"- {name}" for name in sorted(palette))
     return _SYSTEM_PROMPT_TEMPLATE.format(

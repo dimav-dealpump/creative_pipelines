@@ -271,7 +271,7 @@ def _build_half(h: Any, *, seg_idx: int, half_idx: int) -> Half:
 
 
 def _build_outro(raw: Any) -> Outro | None:
-    """Build Outro with default text/subtitle if missing. Full validation in _validate_outro (Task 5)."""
+    """Build Outro with default text/subtitle if missing. Length checks in `_validate_outro`."""
     if raw is None:
         return None
     if not isinstance(raw, dict):

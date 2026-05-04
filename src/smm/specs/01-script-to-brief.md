@@ -117,7 +117,7 @@ tests/test_extraction.py
   - test_extract_gap_in_cue_ranges_raises
   - test_extract_no_color_mentions_raises
   - test_prompt_includes_canonical_color_list
-  - test_prompt_caching_enabled                  # prompt-cache markers on system prompt
+  - test_gemini_client_passes_json_mime_and_temperature_zero  # JSON-mode + temperature 0
 ```
 
 LLM stubbed via dependency injection (a `LLMClient` protocol). Real google-genai SDK used only behind `RUN_EXTERNAL=1`.
