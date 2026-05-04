@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import dataclasses
+
 import pytest
 
 from smm.recolor.cache import CacheEntry, RecolorCache
@@ -26,8 +28,7 @@ def test_cache_entry_is_frozen_dataclass():
         created_at="2026-04-30T12:34:56Z",
         prompt_version=1,
     )
-    with pytest.raises(Exception):
-        # frozen dataclass → assignment must fail
+    with pytest.raises(dataclasses.FrozenInstanceError):
         entry.base = "blue"  # type: ignore[misc]
     assert entry.key == "red__black__01"
     assert entry.prompt_version == 1
