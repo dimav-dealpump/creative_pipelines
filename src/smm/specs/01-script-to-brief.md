@@ -1,5 +1,6 @@
 # Sub-spec 01 — Script → Brief LLM extractor
 
+**Status:** implemented 2026-05-04 (extractor + GeminiClient + `smm extract` CLI)
 **Parent:** `00-architecture.md`
 **Module:** `src/smm/extraction/`
 **Depends on:** `src/smm/brief.py`, `src/smm/pantone.py`, `src/smm/heygen/srt.py` (sub-spec 0)
@@ -38,8 +39,8 @@ Caller: orchestrator. The orchestrator combines `ExtractionResult` with `source`
 
 ## LLM details
 
-- **Model:** Claude 4.7 (already a project dependency).
-- **Anthropic SDK** with prompt caching on the system prompt + canonical color list.
+- **Model:** Gemini 2.5 Flash (`gemini-2.5-flash`). Already a project dependency (`google-genai`); ~50× cheaper than Claude Opus for this structured-extraction task. The system prompt is small (~1.5K tokens) so explicit context caching is unnecessary at the current call volume.
+- **google-genai SDK** with `response_mime_type: "application/json"` + `temperature: 0.0` for deterministic JSON output.
 - **System prompt** (in `prompts.py`):
   - Explains the SMM reel structure: segments → halves → base+contrast+adj.
   - Embeds the canonical color list from `palette.json` as the only valid color names.
@@ -119,7 +120,7 @@ tests/test_extraction.py
   - test_prompt_caching_enabled                  # prompt-cache markers on system prompt
 ```
 
-LLM stubbed via dependency injection (a `LLMClient` protocol). Real Anthropic SDK used only behind `RUN_EXTERNAL=1`.
+LLM stubbed via dependency injection (a `LLMClient` protocol). Real google-genai SDK used only behind `RUN_EXTERNAL=1`.
 
 ## Open questions
 
