@@ -313,6 +313,9 @@ def _run_trim_concat(
              "-filter_complex", fc,
              "-map", "[v]", "-map", "[a]",
              "-c:v", "libx264", "-c:a", "aac",
+             # `-f mp4` is required because we write to <out>.mp4.tmp first
+             # (atomic rename); ffmpeg can't infer the muxer from `.tmp`.
+             "-f", "mp4",
              str(tmp)],
             capture_output=True, text=True, check=True, timeout=600,
         )

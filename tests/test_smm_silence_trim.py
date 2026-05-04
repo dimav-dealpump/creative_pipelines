@@ -383,6 +383,10 @@ def test_run_trim_concat_builds_select_filter(monkeypatch, tmp_path):
     # Codec flags per spec
     assert "-c:v" in cmd and "libx264" in cmd
     assert "-c:a" in cmd and "aac" in cmd
+    # Explicit `-f mp4` muxer (atomic-write writes to .mp4.tmp first; ffmpeg
+    # can't infer the format from `.tmp`).
+    f_idx = cmd.index("-f")
+    assert cmd[f_idx + 1] == "mp4"
 
 
 def test_run_trim_concat_failure_raises(monkeypatch, tmp_path):
