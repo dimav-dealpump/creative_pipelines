@@ -59,6 +59,9 @@ def _load_rvm_model(device: str) -> Any:
     except Exception as e:
         raise MatteError(f"failed to load RVM model: {e}") from e
 
+    # CPU/MPS-only single-device usage today; we don't release the prior
+    # CUDA model here — a future caller cycling devices would need an
+    # explicit torch.cuda.empty_cache() to avoid an allocator leak.
     _RVM_MODEL_CACHE = (model, device)
     return model
 
