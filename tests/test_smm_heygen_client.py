@@ -295,6 +295,39 @@ def test_download_atomic_succeeds_on_retry(tmp_path):
     assert dest.read_bytes() == b"second-try-payload"
 
 
+def test_download_atomic_cleans_tmp_on_midstream_drop(tmp_path):
+    """Mid-stream HTTPError must clean up the partial .tmp file (atomic-write
+    invariant). The other partial-download test fires the error BEFORE the
+    stream context opens; this one fires it after a partial chunk lands."""
+    from smm.heygen import client as cmod
+    from smm.heygen.errors import HeygenDownloadError
+
+    class FakeResp:
+        status_code = 200
+        def iter_bytes(self, chunk_size=None):
+            yield b"first-half-bytes"
+            raise httpx.ReadError("simulated mid-stream drop")
+
+    class FakeStreamCM:
+        def __enter__(self):
+            return FakeResp()
+        def __exit__(self, *exc):
+            return False
+
+    class FakeClient:
+        def stream(self, method, url):
+            return FakeStreamCM()
+
+    dest = tmp_path / "out.bin"
+    with pytest.raises(HeygenDownloadError):
+        cmod._download_atomic(
+            FakeClient(), "https://x.example.com/file.bin", dest,
+            sleep_fn=lambda _: None,
+        )
+    assert not dest.exists()
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
 def _install_mock_transport(monkeypatch, transport: httpx.MockTransport) -> None:
     """Make `smm.heygen._http.make_client` build clients with the given transport.
 

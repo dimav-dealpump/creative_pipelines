@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from smm.paths import PROJECT_ROOT, ASSETS, PALETTE_JSON, MATTED_MOV, OVERLAYS_DIR, CUTOUTS_DIR, CARDS_DIR, HEYGEN_RUNS_DIR
 
 

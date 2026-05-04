@@ -69,7 +69,7 @@ def request_with_retry(
     url: str,
     *,
     json: dict | None = None,
-    sleep_fn: Callable[[float], None] = time.sleep,
+    sleep_fn: Callable[[float], None] | None = None,
 ) -> httpx.Response:
     """Issue an HTTP request, retrying transient 5xx with exponential backoff.
 
@@ -79,6 +79,8 @@ def request_with_retry(
 
     The `sleep_fn` injection keeps tests fast (pass `lambda _: None`).
     """
+    if sleep_fn is None:
+        sleep_fn = time.sleep
     last_resp: httpx.Response | None = None
     for attempt in range(MAX_5XX_RETRIES):
         try:

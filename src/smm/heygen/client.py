@@ -75,8 +75,8 @@ def _poll_until_ready(
     *,
     interval_s: float = POLL_INTERVAL_S,
     timeout_s: float = POLL_TIMEOUT_S,
-    sleep_fn: Callable[[float], None] = time.sleep,
-    monotonic_fn: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] | None = None,
+    monotonic_fn: Callable[[], float] | None = None,
 ) -> dict:
     """Poll GET /v3/videos/{id} until status==completed.
 
@@ -85,6 +85,10 @@ def _poll_until_ready(
     Raises HeygenPollingTimeoutError when elapsed exceeds timeout_s.
     Per-request HTTP errors propagate as HeygenAPIError (from _http).
     """
+    if sleep_fn is None:
+        sleep_fn = time.sleep
+    if monotonic_fn is None:
+        monotonic_fn = time.monotonic
     start = monotonic_fn()
     while True:
         elapsed = monotonic_fn() - start
@@ -111,7 +115,7 @@ def _poll_until_ready(
                 raise HeygenRenderFailedError(
                     video_id,
                     "completed but no subtitle_url in payload "
-                    "(SRT sidecar missing — see sub-spec 02 open Q1)"
+                    "(SRT sidecar should be guaranteed by caption.file_format=srt)"
                 )
             return payload
 
@@ -151,13 +155,15 @@ def _download_atomic(
     url: str,
     dest: Path,
     *,
-    sleep_fn: Callable[[float], None] = time.sleep,
+    sleep_fn: Callable[[float], None] | None = None,
 ) -> None:
     """Stream `url` → `dest`. Atomic rename via .tmp suffix.
 
     Retries once on any non-2xx or transport error, per spec failure-surface
     table. Raises HeygenDownloadError after the retry is exhausted.
     """
+    if sleep_fn is None:
+        sleep_fn = time.sleep
     from smm.heygen.defaults import DOWNLOAD_RETRIES
     from smm.heygen.errors import HeygenDownloadError
 
