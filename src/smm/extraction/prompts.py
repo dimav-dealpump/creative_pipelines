@@ -1,0 +1,108 @@
+"""Prompt-formatting helpers for the SMM extractor. No LLM dependency."""
+from __future__ import annotations
+
+from smm.heygen.srt import SrtCue
+from smm.pantone import Palette
+
+
+# Defaults the extractor injects when LLM omits outro fields.
+# Keep in sync with extractor._DEFAULT_OUTRO_TEXT and _DEFAULT_OUTRO_SUBTITLE.
+_DEFAULT_OUTRO_TEXT = "FIND YOUR STYLE"
+_DEFAULT_OUTRO_SUBTITLE = 'COMMENT  "QUIZ"  →  BIO'
+
+
+_SYSTEM_PROMPT_TEMPLATE = """\
+You convert a short voiceover script into a structured "color combo" segment list \
+for a social-media reel.
+
+# Pipeline context
+A reel narrator describes color combinations (e.g. "Red with black feels bold, \
+but with cream, it feels elegant"). Each SRT cue (a chunk of subtitle text \
+roughly 2-5 seconds long) corresponds to one color segment. A segment names a \
+"base" color and two "halves" — each half pairs the base with a "contrast" \
+color and gives an adjective (e.g. "bold").
+
+# Canonical color list (the ONLY valid color names)
+{color_list}
+
+Any color you emit (in `base` or `contrast`) MUST be drawn from this list \
+exactly. Do not paraphrase, lowercase variants only, no near-matches.
+
+# Output JSON shape (emit ONLY this JSON, no prose)
+{{
+  "segments": [
+    {{
+      "cue_range": [<int>, <int>],
+      "base": "<color from list>",
+      "halves": [
+        {{"contrast": "<color from list>", "adj": "<short adjective>"}},
+        {{"contrast": "<color from list>", "adj": "<short adjective>"}}
+      ]
+    }}
+  ],
+  "outro": {{
+    "cue_range": [<int>, <int>],
+    "text": "<≤40-char CTA title>",
+    "cta_subtitle": "<≤60-char pill subtitle>"
+  }}
+}}
+
+# Hard rules
+- Every segment MUST have cue_range[start] == cue_range[end] (v1 single-cue rule). \
+Split source text so each segment maps to one SRT cue.
+- Segments MUST be contiguous and non-overlapping. The first segment starts at cue 1. \
+Each subsequent segment starts at the previous segment's cue index + 1.
+- `halves` MUST contain exactly 2 entries.
+- `adj` is a short evocative word from the script ("bold", "elegant", "soft"). \
+Free-form — not validated against any list.
+- If the script ends with a CTA / call-to-action that mentions no color (e.g. \
+"comment 'quiz' for a guide"), emit it as `outro` covering those trailing cues. \
+Otherwise omit the `outro` key entirely.
+- If the outro text is not specified by the script, default to:
+  text: "{default_outro_text}"
+  cta_subtitle: '{default_outro_subtitle}'
+- The union of segment cue_ranges and outro cue_range MUST cover ALL SRT cues \
+[1..N]. No gaps, no overlap.
+
+Output MUST be a single valid JSON object. Do not include any prose, code \
+fences, or commentary.
+"""
+
+
+def build_system_prompt(palette: Palette) -> str:
+    """Build the system prompt with the canonical color list embedded.
+
+    The result is constant per palette, so it is the prompt-cache target on
+    the AnthropicClient side.
+    """
+    color_list = "\n".join(f"- {name}" for name in sorted(palette))
+    return _SYSTEM_PROMPT_TEMPLATE.format(
+        color_list=color_list,
+        default_outro_text=_DEFAULT_OUTRO_TEXT,
+        default_outro_subtitle=_DEFAULT_OUTRO_SUBTITLE,
+    )
+
+
+def _format_timestamp(seconds: float) -> str:
+    """Float seconds → 'HH:MM:SS,mmm' (SRT style)."""
+    ms_total = int(round(seconds * 1000))
+    hh, rem = divmod(ms_total, 3_600_000)
+    mm, rem = divmod(rem, 60_000)
+    ss, ms = divmod(rem, 1000)
+    return f"{hh:02d}:{mm:02d}:{ss:02d},{ms:03d}"
+
+
+def format_user_prompt(script: str, srt_cues: list[SrtCue]) -> str:
+    """Format the user message: '{script}\\n\\n---\\n\\n{numbered_cues}'.
+
+    Each cue is collapsed to a single line:
+        [1] 00:00:00,000 → 00:00:04,356 — Red with black feels bold, but with cream, it feels elegant.
+    """
+    lines = []
+    for c in srt_cues:
+        single_line_text = " ".join(c.text.split())  # collapse whitespace + newlines
+        ts0 = _format_timestamp(c.start_s)
+        ts1 = _format_timestamp(c.end_s)
+        lines.append(f"[{c.index}] {ts0} → {ts1} — {single_line_text}")
+    cues_block = "\n".join(lines)
+    return f"{script}\n\n---\n\n{cues_block}"
