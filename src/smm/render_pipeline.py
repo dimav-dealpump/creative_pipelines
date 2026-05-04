@@ -24,7 +24,15 @@ FPS = 25
 
 
 def _stable_seed(spec, n_cutouts: int) -> int:
-    """Process-stable 32-bit seed from state identity (cross-PYTHONHASHSEED safe)."""
+    """Return a stable 32-bit seed derived from state identity.
+
+    Uses MD5 (not Python's hash()) to ensure cross-process reproducibility
+    regardless of PYTHONHASHSEED.
+
+    Length-prefixed encoding makes the hash collision-safe: field values
+    containing the old ``|`` separator can no longer produce identical keys.
+    E.g. ("red|black", "white") vs ("red", "black|white") are distinct.
+    """
     parts = (spec.base, spec.contrast, spec.adj, str(n_cutouts))
     h = hashlib.md5(usedforsecurity=False)
     for p in parts:

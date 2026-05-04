@@ -10,7 +10,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FIX = PROJECT_ROOT / "tests" / "fixtures" / "smm" / "sample_brief.yaml"
 
 
-def test_render_brief_validates_brief(monkeypatch, tmp_path):
+def test_render_brief_validates_brief(tmp_path):
     """Bad brief surfaces as RuntimeError (not silent fallback)."""
     from smm.render_pipeline import render_brief
 
