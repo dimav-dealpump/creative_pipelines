@@ -155,3 +155,88 @@ def test_invert_rejects_unsorted_or_overlapping():
 def test_invert_rejects_silence_past_duration():
     with pytest.raises(TrimError):
         invert_to_speech_regions([(8.0, 11.0)], 10.0)
+
+
+from smm.source_prep.silence_trim import retime_cues
+
+
+# -- cue re-timing ----------------------------------------------------------
+
+def _cue(idx: int, start: float, end: float, text: str = "x") -> SrtCue:
+    return SrtCue(index=idx, start_s=start, end_s=end, text=text)
+
+
+def test_retime_cues_simple_shift_after_silence():
+    """Cue starts after a 1s silence → both timestamps shift back by 1s."""
+    cues = [_cue(1, 5.0, 6.0)]
+    speech = [(0.0, 4.0), (5.0, 10.0)]  # 1s silence at [4, 5]
+    retimed, dropped = retime_cues(cues, speech)
+    assert dropped == []
+    assert len(retimed) == 1
+    assert retimed[0].index == 1
+    assert retimed[0].start_s == pytest.approx(4.0)
+    assert retimed[0].end_s == pytest.approx(5.0)
+    assert retimed[0].text == "x"
+
+
+def test_retime_cues_no_silence_passthrough():
+    cues = [_cue(1, 0.5, 1.0), _cue(2, 1.5, 2.0)]
+    speech = [(0.0, 10.0)]
+    retimed, dropped = retime_cues(cues, speech)
+    assert dropped == []
+    assert retimed == cues
+
+
+def test_retime_cues_inside_silence_is_dropped():
+    cues = [
+        _cue(1, 0.5, 1.0),
+        _cue(2, 4.2, 4.8),  # entirely inside silence [4, 5]
+        _cue(3, 6.0, 7.0),
+    ]
+    speech = [(0.0, 4.0), (5.0, 10.0)]
+    retimed, dropped = retime_cues(cues, speech)
+    assert dropped == [2]
+    assert [c.index for c in retimed] == [1, 3]
+    # cue 1 untouched (before silence)
+    assert retimed[0].start_s == pytest.approx(0.5)
+    assert retimed[0].end_s == pytest.approx(1.0)
+    # cue 3 shifts back by 1.0s (cumulative silence before it = 1)
+    assert retimed[1].start_s == pytest.approx(5.0)
+    assert retimed[1].end_s == pytest.approx(6.0)
+
+
+def test_retime_cues_overlapping_silence_is_clipped():
+    """Cue spanning a gap → clipped to the speech region around it.
+
+    Cue [3.5, 5.5] with silence [4, 5]:
+      - start 3.5 is in speech region (0,4) — no shift before, becomes 3.5
+      - end 5.5 is in speech region (5,10) — shift back by 1.0s, becomes 4.5
+    """
+    cues = [_cue(1, 3.5, 5.5)]
+    speech = [(0.0, 4.0), (5.0, 10.0)]
+    retimed, dropped = retime_cues(cues, speech)
+    assert dropped == []
+    assert len(retimed) == 1
+    assert retimed[0].index == 1
+    assert retimed[0].start_s == pytest.approx(3.5)
+    assert retimed[0].end_s == pytest.approx(4.5)
+
+
+def test_retime_cues_starting_in_silence_clipped_to_speech_start():
+    """Cue starting inside silence → start clipped forward to next speech region."""
+    cues = [_cue(1, 4.5, 6.0)]  # starts in silence [4,5], ends in speech [5,10]
+    speech = [(0.0, 4.0), (5.0, 10.0)]
+    retimed, dropped = retime_cues(cues, speech)
+    assert dropped == []
+    # start clipped to 5.0; new timeline: 5.0 - 1.0 = 4.0
+    # end 6.0 - 1.0 = 5.0
+    assert retimed[0].start_s == pytest.approx(4.0)
+    assert retimed[0].end_s == pytest.approx(5.0)
+
+
+def test_retime_cues_preserves_original_index_after_drop():
+    """Surviving cues keep original 1-based indices (extractor cue_range contract)."""
+    cues = [_cue(1, 0.5, 1.0), _cue(2, 4.2, 4.8), _cue(3, 6.0, 7.0)]
+    speech = [(0.0, 4.0), (5.0, 10.0)]
+    retimed, _ = retime_cues(cues, speech)
+    assert [c.index for c in retimed] == [1, 3]  # NOT renumbered to [1, 2]
