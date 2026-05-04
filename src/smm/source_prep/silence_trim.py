@@ -324,3 +324,88 @@ def _run_trim_concat(
                 pass
         raise TrimError(f"ffmpeg trim+concat failed for {src}: {e}") from e
     tmp.replace(out)
+
+
+def trim_silence(
+    src_video: Path,
+    src_srt: Path,
+    out_video: Path,
+    out_srt: Path,
+    *,
+    threshold_db: float = -30.0,
+    min_silence_s: float = 0.4,
+    max_remove_ratio: float = 0.5,
+) -> TrimResult:
+    """Cut silence from src_video and re-time src_srt onto the trimmed timeline.
+
+    Defaults match sub-spec 03: -30dB threshold, 0.4s minimum silence,
+    50% maximum removal ratio (above which we raise rather than guess
+    the threshold was wrong).
+
+    Raises:
+        TrimError: missing inputs, no audio stream, ffmpeg/ffprobe failure,
+                   removal ratio exceeds max_remove_ratio, malformed SRT.
+    """
+    src_video = Path(src_video)
+    src_srt = Path(src_srt)
+    out_video = Path(out_video)
+    out_srt = Path(out_srt)
+
+    if not src_video.is_file():
+        raise TrimError(f"src_video does not exist: {src_video}")
+    if not src_srt.is_file():
+        raise TrimError(f"src_srt does not exist: {src_srt}")
+    if not _probe_has_audio(src_video):
+        raise TrimError(f"src_video has no audio stream: {src_video}")
+
+    duration_s = _probe_duration_s(src_video)
+    silence_regions = _run_silencedetect(
+        src_video,
+        threshold_db=threshold_db,
+        min_silence_s=min_silence_s,
+        total_duration_s=duration_s,
+    )
+
+    if not silence_regions:
+        # No-op fast path: copy inputs to outputs.
+        out_video.parent.mkdir(parents=True, exist_ok=True)
+        out_srt.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src_video, out_video)
+        shutil.copyfile(src_srt, out_srt)
+        return TrimResult(
+            out_video=out_video, out_srt=out_srt,
+            removed_total_s=0.0,
+            speech_regions=[(0.0, duration_s)],
+            new_duration_s=duration_s,
+            dropped_cue_indices=[],
+        )
+
+    speech_regions = invert_to_speech_regions(silence_regions, duration_s)
+    removed_total_s = sum(end - start for start, end in silence_regions)
+    # `>` not `>=`: spec wording is "removes >50% of duration", so exactly 50% passes.
+    if removed_total_s / duration_s > max_remove_ratio:
+        raise TrimError(
+            f"silencedetect would remove {removed_total_s:.2f}s of {duration_s:.2f}s "
+            f"({removed_total_s / duration_s:.1%}) which exceeds max_remove_ratio "
+            f"{max_remove_ratio:.1%}; the threshold ({threshold_db} dB) is likely wrong"
+        )
+
+    _run_trim_concat(src=src_video, speech_regions=speech_regions, out=out_video)
+    new_duration_s = _probe_duration_s(out_video)
+
+    cues = parse_srt(src_srt)
+    retimed, dropped = retime_cues(cues, speech_regions)
+    if not retimed:
+        raise TrimError(
+            f"all SRT cues fell into silence regions or were clipped to zero duration; "
+            f"original cue count {len(cues)}, dropped {dropped}"
+        )
+    write_srt(retimed, out_srt)
+
+    return TrimResult(
+        out_video=out_video, out_srt=out_srt,
+        removed_total_s=removed_total_s,
+        speech_regions=speech_regions,
+        new_duration_s=new_duration_s,
+        dropped_cue_indices=dropped,
+    )

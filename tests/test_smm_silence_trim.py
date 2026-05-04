@@ -402,3 +402,142 @@ def test_run_trim_concat_rejects_empty_regions(tmp_path):
         st_mod._run_trim_concat(
             src=Path("/in.mp4"), speech_regions=[], out=tmp_path / "out.mp4",
         )
+
+
+import shutil
+
+from smm.source_prep.silence_trim import trim_silence
+
+
+# -- trim_silence end-to-end (mocked) ---------------------------------------
+
+@pytest.fixture
+def fake_input(tmp_path):
+    """Write a placeholder mp4 + 3-cue SRT in tmp_path."""
+    src_video = tmp_path / "source.mp4"
+    src_srt = tmp_path / "source.srt"
+    src_video.write_bytes(b"\x00" * 1024)
+    src_srt.write_text(
+        "1\n00:00:00,500 --> 00:00:01,000\nCue one\n\n"
+        "2\n00:00:06,000 --> 00:00:07,000\nCue two\n\n"
+        "3\n00:00:08,500 --> 00:00:09,000\nCue three\n",
+        encoding="utf-8",
+    )
+    return src_video, src_srt
+
+
+def _patch_pipeline(monkeypatch, *, duration_s, has_audio, silence_regions, new_duration_s):
+    monkeypatch.setattr(st_mod, "_probe_has_audio", lambda p: has_audio)
+    durations = [duration_s, new_duration_s]
+    monkeypatch.setattr(st_mod, "_probe_duration_s", lambda p: durations.pop(0))
+    monkeypatch.setattr(
+        st_mod, "_run_silencedetect",
+        lambda src, *, threshold_db, min_silence_s, total_duration_s: silence_regions,
+    )
+
+    def fake_concat(*, src, speech_regions, out):
+        out.write_bytes(b"\x00" * 2048)
+    monkeypatch.setattr(st_mod, "_run_trim_concat", fake_concat)
+
+
+def test_trim_silence_end_to_end(monkeypatch, fake_input, tmp_path):
+    src_video, src_srt = fake_input
+    out_video = tmp_path / "trimmed.mp4"
+    out_srt = tmp_path / "retimed.srt"
+    _patch_pipeline(
+        monkeypatch, duration_s=10.0, has_audio=True,
+        silence_regions=[(4.0, 5.0)], new_duration_s=9.0,
+    )
+
+    result = trim_silence(src_video, src_srt, out_video, out_srt)
+
+    assert isinstance(result, TrimResult)
+    assert result.out_video == out_video
+    assert result.out_srt == out_srt
+    assert result.removed_total_s == pytest.approx(1.0)
+    assert result.new_duration_s == pytest.approx(9.0)
+    assert result.speech_regions == [(0.0, 4.0), (5.0, 10.0)]
+    assert result.dropped_cue_indices == []
+    # Output SRT exists and parses; cue 1 unchanged, cue 2 shifted back 1s
+    cues = parse_srt(out_srt)
+    assert [c.index for c in cues] == [1, 2, 3]
+    assert cues[0].start_s == pytest.approx(0.5)
+    assert cues[1].start_s == pytest.approx(5.0)
+    assert cues[2].start_s == pytest.approx(7.5)
+
+
+def test_trim_silence_no_silence_short_circuits(monkeypatch, fake_input, tmp_path):
+    src_video, src_srt = fake_input
+    out_video = tmp_path / "trimmed.mp4"
+    out_srt = tmp_path / "retimed.srt"
+
+    monkeypatch.setattr(st_mod, "_probe_has_audio", lambda p: True)
+    monkeypatch.setattr(st_mod, "_probe_duration_s", lambda p: 10.0)
+    monkeypatch.setattr(
+        st_mod, "_run_silencedetect",
+        lambda src, *, threshold_db, min_silence_s, total_duration_s: [],
+    )
+
+    def must_not_call(**kw):
+        raise AssertionError("_run_trim_concat should not be invoked when no silence")
+    monkeypatch.setattr(st_mod, "_run_trim_concat", must_not_call)
+
+    result = trim_silence(src_video, src_srt, out_video, out_srt)
+
+    assert result.removed_total_s == 0.0
+    assert result.new_duration_s == pytest.approx(10.0)
+    assert result.speech_regions == [(0.0, 10.0)]
+    assert result.dropped_cue_indices == []
+    # Output files are byte-identical copies of the inputs
+    assert out_video.read_bytes() == src_video.read_bytes()
+    assert out_srt.read_bytes() == src_srt.read_bytes()
+
+
+def test_trim_silence_over_threshold_raises(monkeypatch, fake_input, tmp_path):
+    src_video, src_srt = fake_input
+    _patch_pipeline(
+        monkeypatch, duration_s=10.0, has_audio=True,
+        silence_regions=[(0.0, 6.0)],  # 60% silence
+        new_duration_s=4.0,
+    )
+    with pytest.raises(TrimError, match="exceeds max_remove_ratio"):
+        trim_silence(src_video, src_srt, tmp_path / "x.mp4", tmp_path / "x.srt")
+
+
+def test_trim_silence_custom_max_remove_ratio_allows_high_silence(monkeypatch, fake_input, tmp_path):
+    src_video, src_srt = fake_input
+    _patch_pipeline(
+        monkeypatch, duration_s=10.0, has_audio=True,
+        silence_regions=[(0.0, 6.0)], new_duration_s=4.0,
+    )
+    result = trim_silence(
+        src_video, src_srt, tmp_path / "x.mp4", tmp_path / "x.srt",
+        max_remove_ratio=0.9,
+    )
+    assert result.removed_total_s == pytest.approx(6.0)
+
+
+def test_trim_silence_no_audio_raises(monkeypatch, fake_input, tmp_path):
+    src_video, src_srt = fake_input
+    monkeypatch.setattr(st_mod, "_probe_has_audio", lambda p: False)
+    monkeypatch.setattr(st_mod, "_probe_duration_s", lambda p: 10.0)
+    with pytest.raises(TrimError, match="no audio"):
+        trim_silence(src_video, src_srt, tmp_path / "x.mp4", tmp_path / "x.srt")
+
+
+def test_trim_silence_missing_input_raises(tmp_path):
+    with pytest.raises(TrimError, match="src_video"):
+        trim_silence(
+            tmp_path / "missing.mp4", tmp_path / "x.srt",
+            tmp_path / "out.mp4", tmp_path / "out.srt",
+        )
+
+
+def test_trim_silence_missing_srt_raises(tmp_path):
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"\x00")
+    with pytest.raises(TrimError, match="src_srt"):
+        trim_silence(
+            src, tmp_path / "missing.srt",
+            tmp_path / "out.mp4", tmp_path / "out.srt",
+        )
