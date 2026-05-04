@@ -106,11 +106,27 @@ def extract(
     return _build_result(data, palette=palette, n_cues=len(srt_cues))
 
 
+def _strip_json_fences(s: str) -> str:
+    """Strip ```json...``` fences and surrounding whitespace.
+
+    Common LLM output idiom: '```json\n{...}\n```' or '```\n{...}\n```'.
+    Does NOT attempt prose-extraction; let the retry handle prose.
+    """
+    s = s.strip()
+    if s.startswith("```"):
+        # Drop opening fence (with optional language tag)
+        first_newline = s.find("\n")
+        s = s[first_newline + 1:] if first_newline != -1 else s[3:]
+        if s.endswith("```"):
+            s = s[:-3]
+    return s.strip()
+
+
 def _parse_json(raw: str) -> Any:
     """Strict JSON parse. Returns whatever `json.loads` produces (caller validates shape)."""
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("empty LLM response")
-    return json.loads(raw)
+    return json.loads(_strip_json_fences(raw))
 
 
 def _build_result(

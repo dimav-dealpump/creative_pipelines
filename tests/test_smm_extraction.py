@@ -280,3 +280,39 @@ def test_extract_halves_must_be_length_two():
     llm = FakeLLMClient([bad])
     with pytest.raises(ExtractionError, match="halves"):
         extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_strips_json_code_fence_with_language_tag():
+    """LLM responses wrapped in ```json ... ``` must parse without retry."""
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    body = _load_canned("canned_response_happy.json")
+    fenced = "```json\n" + body + "\n```"
+    llm = FakeLLMClient([fenced])
+    result = extract("dummy script", cues, load_palette(), llm=llm)
+    assert len(result.segments) == 6
+    assert len(llm.calls) == 1
+
+
+def test_extract_strips_bare_code_fence():
+    """LLM responses wrapped in bare ``` ... ``` (no language tag) must parse without retry."""
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    body = _load_canned("canned_response_happy.json")
+    fenced = "```\n" + body + "\n```"
+    llm = FakeLLMClient([fenced])
+    result = extract("dummy script", cues, load_palette(), llm=llm)
+    assert len(result.segments) == 6
+    assert len(llm.calls) == 1
+
+
+def test_extract_with_surrounding_whitespace():
+    """Fences plus extra leading/trailing whitespace must still parse without retry."""
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    body = _load_canned("canned_response_happy.json")
+    fenced = "   \n\n```json\n" + body + "\n```\n  \n"
+    llm = FakeLLMClient([fenced])
+    result = extract("dummy script", cues, load_palette(), llm=llm)
+    assert len(result.segments) == 6
+    assert len(llm.calls) == 1
