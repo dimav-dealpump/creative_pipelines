@@ -1,0 +1,106 @@
+"""Tests for `smm extract` subcommand."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+SRC_PATH = str(PROJECT_ROOT / "src")
+ENV = {**os.environ, "PYTHONPATH": SRC_PATH}
+FIXTURE_DIR = PROJECT_ROOT / "tests" / "fixtures" / "smm"
+EXTRACTION_FIX = FIXTURE_DIR / "extraction"
+
+
+def test_smm_extract_help_runs():
+    r = subprocess.run([sys.executable, "-m", "smm", "extract", "--help"],
+                       capture_output=True, text=True, env=ENV,
+                       cwd=str(PROJECT_ROOT))
+    assert r.returncode == 0
+    assert "script" in r.stdout
+    assert "srt" in r.stdout.lower()
+
+
+def test_extract_cmd_writes_yaml_with_segments_and_outro(tmp_path, monkeypatch):
+    """Inject a fake LLM and verify the CLI emits valid segments+outro YAML."""
+    from smm.cli_extract import extract_cmd
+    from argparse import Namespace
+
+    canned = (EXTRACTION_FIX / "canned_response_happy.json").read_text()
+
+    class FakeLLM:
+        def complete(self, *, system: str, user: str) -> str:
+            return canned
+
+    monkeypatch.setattr(
+        "smm.cli_extract._build_default_llm_client", lambda: FakeLLM()
+    )
+
+    out_path = tmp_path / "extracted.yaml"
+    args = Namespace(
+        script=str(EXTRACTION_FIX / "sample_script.txt"),
+        srt=str(FIXTURE_DIR / "full_sample.srt"),
+        out=str(out_path),
+    )
+    rc = extract_cmd(args)
+    assert rc == 0
+    assert out_path.exists()
+    data = yaml.safe_load(out_path.read_text())
+    assert "segments" in data
+    assert len(data["segments"]) == 6
+    assert data["segments"][0]["base"] == "red"
+    assert "outro" in data
+    assert data["outro"]["text"] == "FIND YOUR STYLE"
+
+
+def test_extract_cmd_stdout_when_no_out_arg(tmp_path, monkeypatch, capsys):
+    from smm.cli_extract import extract_cmd
+    from argparse import Namespace
+
+    canned = (EXTRACTION_FIX / "canned_response_happy.json").read_text()
+
+    class FakeLLM:
+        def complete(self, *, system: str, user: str) -> str:
+            return canned
+
+    monkeypatch.setattr(
+        "smm.cli_extract._build_default_llm_client", lambda: FakeLLM()
+    )
+
+    args = Namespace(
+        script=str(EXTRACTION_FIX / "sample_script.txt"),
+        srt=str(FIXTURE_DIR / "full_sample.srt"),
+        out=None,
+    )
+    rc = extract_cmd(args)
+    assert rc == 0
+    captured = capsys.readouterr()
+    data = yaml.safe_load(captured.out)
+    assert "segments" in data
+
+
+def test_extract_cmd_propagates_extraction_error(tmp_path, monkeypatch):
+    """A malformed LLM response surfaces as a non-zero exit."""
+    from smm.cli_extract import extract_cmd
+    from argparse import Namespace
+
+    class BrokenLLM:
+        def complete(self, *, system: str, user: str) -> str:
+            return "not json"
+
+    monkeypatch.setattr(
+        "smm.cli_extract._build_default_llm_client", lambda: BrokenLLM()
+    )
+
+    args = Namespace(
+        script=str(EXTRACTION_FIX / "sample_script.txt"),
+        srt=str(FIXTURE_DIR / "full_sample.srt"),
+        out=str(tmp_path / "out.yaml"),
+    )
+    rc = extract_cmd(args)
+    assert rc != 0

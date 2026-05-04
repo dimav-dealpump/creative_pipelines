@@ -21,11 +21,24 @@ def main(argv: list[str] | None = None) -> int:
                           help="Use the legacy shared Random(42) cutout RNG "
                                "(reproduces the original POC byte-equivalent output)")
 
+    p_extract = sub.add_parser(
+        "extract",
+        help="LLM-extract segments+outro from a script + SRT",
+    )
+    p_extract.add_argument("script", help="Path to script.txt")
+    p_extract.add_argument("srt", help="Path to source.srt (SRT cues)")
+    p_extract.add_argument("-o", "--out", default=None,
+                           help="Output YAML path (default: stdout)")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "render":
         from smm.cli_render import render_cmd
         return render_cmd(args)
+
+    if args.cmd == "extract":
+        from smm.cli_extract import extract_cmd
+        return extract_cmd(args)
     return 1
 
 
