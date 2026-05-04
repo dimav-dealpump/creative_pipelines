@@ -10,6 +10,7 @@ PALETTE_JSON = ASSETS / "smm" / "palette.json"
 MATTED_MOV = ASSETS / "full_sample_matted.mov"
 OVERLAYS_DIR = ASSETS / "smm" / "combo_overlays"
 CUTOUTS_DIR = ASSETS / "smm" / "models" / "cutouts"
+RECOLORED_CACHE_DIR = ASSETS / "smm" / "recolored_cache"
 CARDS_DIR = ASSETS / "smm" / "combo_cards"
 # Where smm.heygen.client.render() writes source.mp4 + source.srt by default.
 # Callers normally pass an explicit out_dir; this constant is the suggested
