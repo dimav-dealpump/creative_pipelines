@@ -11,7 +11,7 @@ import dataclasses
 
 import pytest
 
-from smm.recolor.cache import CacheEntry, RecolorCache
+from smm.recolor.cache import CacheEntry, CacheError, RecolorCache
 
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "smm" / "recolor"
@@ -101,5 +101,5 @@ def test_lookup_does_not_cross_color_pairs(tmp_path):
 def test_load_malformed_manifest_raises(tmp_path):
     (tmp_path).mkdir(parents=True, exist_ok=True)
     (tmp_path / "manifest.json").write_text("{ not json ]", encoding="utf-8")
-    with pytest.raises(Exception):  # CacheError
+    with pytest.raises(CacheError):
         RecolorCache(tmp_path).load()
