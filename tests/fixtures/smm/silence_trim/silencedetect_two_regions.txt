@@ -1,0 +1,7 @@
+ffmpeg version 6.0 Copyright (c) 2000-2023 the FFmpeg developers
+  Stream #0:0: Audio: aac, 44100 Hz, mono, fltp, 128 kb/s
+[silencedetect @ 0x7f8a4c00] silence_start: 4.000000
+[silencedetect @ 0x7f8a4c00] silence_end: 5.000000 | silence_duration: 1.000000
+[silencedetect @ 0x7f8a4c00] silence_start: 7.500000
+[silencedetect @ 0x7f8a4c00] silence_end: 8.200000 | silence_duration: 0.700000
+size=     N/A time=00:00:10.00 bitrate=N/A speed= 100x
