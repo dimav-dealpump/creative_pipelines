@@ -10,9 +10,11 @@ and stage table.
 from __future__ import annotations
 
 import datetime as _dt
+import logging
 import re
 from dataclasses import dataclass  # noqa: F401 — used in Task 2 stage records
 from pathlib import Path
+from typing import Callable, TypeVar
 
 from smm.brief import (
     Brief,
@@ -25,6 +27,10 @@ from smm.brief import (
 from smm.extraction import ExtractionResult
 from smm.paths import HEYGEN_RUNS_DIR
 from smm.source_prep import TrimResult
+
+_log = logging.getLogger("smm.orchestrator")
+
+_T = TypeVar("_T")
 
 
 class OrchestratorError(RuntimeError):
@@ -128,3 +134,34 @@ def _assemble_brief(
         trim=trim,
         outro=extraction.outro,
     )
+
+
+def _run_stage(
+    *,
+    name: str,
+    artifacts: list[Path],
+    run_dir: Path,
+    no_cache: bool,
+    fn: Callable[[], _T],
+) -> _T | None:
+    """Execute `fn()` unless every path in `artifacts` already exists.
+
+    Resume rule: stage is skipped iff `not no_cache and all(a.exists() for a in artifacts)`.
+    Returns `fn`'s return value when run, or `None` when skipped.
+
+    Wraps any non-`OrchestratorError` exception as `OrchestratorError(stage=name,
+    run_dir=run_dir, cause=e)`. `OrchestratorError` instances re-raised as-is.
+    """
+    if not no_cache and artifacts and all(a.exists() for a in artifacts):
+        _log.info("[%s] skip — artifacts present: %s",
+                  name, [str(a) for a in artifacts])
+        return None
+    _log.info("[%s] start", name)
+    try:
+        result = fn()
+    except OrchestratorError:
+        raise
+    except BaseException as e:
+        raise OrchestratorError(stage=name, run_dir=run_dir, cause=e) from e
+    _log.info("[%s] done", name)
+    return result

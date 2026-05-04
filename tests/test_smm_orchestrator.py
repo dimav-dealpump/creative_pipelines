@@ -21,6 +21,7 @@ from smm.orchestrator import (
     OrchestratorError,
     _assemble_brief,
     _default_run_dir,
+    _run_stage,
     _slugify,
 )
 
@@ -213,3 +214,118 @@ def test_assemble_brief_aspect_ratio_kw_overrides_default():
         aspect_ratio="16:9",
     )
     assert brief.source.heygen.aspect_ratio == "16:9"
+
+
+# -- _run_stage -------------------------------------------------------------
+
+def test_run_stage_invokes_callable_when_artifacts_missing(tmp_path):
+    """Artifact missing → callable runs; return value propagates."""
+    art = tmp_path / "out.mp4"
+    calls = []
+
+    def stage_fn():
+        art.write_bytes(b"x")
+        calls.append(1)
+        return "stage-output"
+
+    result = _run_stage(
+        name="render-source",
+        artifacts=[art],
+        run_dir=tmp_path,
+        no_cache=False,
+        fn=stage_fn,
+    )
+    assert calls == [1]
+    assert result == "stage-output"
+
+
+def test_run_stage_skips_when_all_artifacts_exist(tmp_path):
+    """All artifacts present + no_cache=False → fn never called, returns None."""
+    art = tmp_path / "out.mp4"
+    art.write_bytes(b"x")
+    calls = []
+
+    def stage_fn():
+        calls.append(1)
+        return "should-not-see-this"
+
+    result = _run_stage(
+        name="render-source",
+        artifacts=[art],
+        run_dir=tmp_path,
+        no_cache=False,
+        fn=stage_fn,
+    )
+    assert calls == []
+    assert result is None
+
+
+def test_run_stage_runs_when_only_some_artifacts_present(tmp_path):
+    """If any required artifact is missing → run."""
+    art1 = tmp_path / "a.mp4"
+    art2 = tmp_path / "b.srt"
+    art1.write_bytes(b"x")
+    # art2 missing
+    calls = []
+
+    def stage_fn():
+        art2.write_bytes(b"y")
+        calls.append(1)
+        return "ran"
+
+    result = _run_stage(
+        name="silence-trim", artifacts=[art1, art2],
+        run_dir=tmp_path, no_cache=False, fn=stage_fn,
+    )
+    assert calls == [1]
+    assert result == "ran"
+
+
+def test_run_stage_no_cache_forces_rerun(tmp_path):
+    """no_cache=True → fn always called regardless of artifact existence."""
+    art = tmp_path / "out.mp4"
+    art.write_bytes(b"x")
+    calls = []
+
+    def stage_fn():
+        calls.append(1)
+        return "rerun"
+
+    result = _run_stage(
+        name="extract", artifacts=[art],
+        run_dir=tmp_path, no_cache=True, fn=stage_fn,
+    )
+    assert calls == [1]
+    assert result == "rerun"
+
+
+def test_run_stage_wraps_exceptions_in_orchestrator_error(tmp_path):
+    """Any exception from fn becomes OrchestratorError(stage=name, run_dir=run_dir)."""
+    def boom():
+        raise RuntimeError("HeyGen 500")
+
+    with pytest.raises(OrchestratorError) as ei:
+        _run_stage(
+            name="render-source",
+            artifacts=[tmp_path / "missing.mp4"],
+            run_dir=tmp_path, no_cache=False, fn=boom,
+        )
+    assert ei.value.stage == "render-source"
+    assert ei.value.run_dir == tmp_path
+    assert isinstance(ei.value.cause, RuntimeError)
+    assert "HeyGen 500" in str(ei.value)
+
+
+def test_run_stage_does_not_wrap_orchestrator_error(tmp_path):
+    """Already-wrapped errors propagate unchanged (no double-wrapping)."""
+    inner = OrchestratorError(stage="x", run_dir=tmp_path, cause=RuntimeError("y"))
+
+    def boom():
+        raise inner
+
+    with pytest.raises(OrchestratorError) as ei:
+        _run_stage(
+            name="extract", artifacts=[tmp_path / "missing.yaml"],
+            run_dir=tmp_path, no_cache=False, fn=boom,
+        )
+    assert ei.value is inner
