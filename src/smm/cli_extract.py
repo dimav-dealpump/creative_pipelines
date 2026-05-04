@@ -47,6 +47,9 @@ def extract_cmd(args: argparse.Namespace) -> int:
     except ExtractionError as e:
         print(f"error: extraction failed: {e}", file=sys.stderr)
         return 1
+    except (ValueError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
     payload: dict = {"segments": [asdict(s) for s in result.segments]}
     if result.outro is not None:
