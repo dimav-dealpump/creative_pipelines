@@ -1,5 +1,6 @@
 # Sub-spec 07 — End-to-end orchestrator
 
+**Status:** implemented 2026-05-04
 **Parent:** `00-architecture.md`
 **Module:** `src/smm/orchestrator.py` + `src/smm/cli.py`
 **Depends on:** every other sub-spec.
@@ -57,15 +58,16 @@ assets/smm/runs/2026-04-30_color-combos/
 
 For each stage, check whether its primary artifact already exists in run_dir. If yes, skip the stage and log; if no, run it.
 
-| Stage | Primary artifact | Re-run trigger |
+| Stage | Primary artifacts (must all exist to skip) | Re-run trigger |
 |---|---|---|
-| `render-source` | `source.mp4` + `source.srt` | both missing |
+| `render-source` | `source.mp4` + `source.srt` | either missing |
 | `silence-trim` | `trimmed.mp4` + `trimmed.srt` | either missing |
-| `matter` | `matted.mov` | missing or `--rebuild-matte` |
-| `extract` | `brief.yaml` | missing |
-| `pantone-cards` | all `combo_cards/card_*.png` | any missing |
-| `recolor` | per-segment cutouts in cache | per-segment check |
-| `compose` | `reel.mp4` | missing |
+| `extract` | `brief.yaml` (and not older than `trimmed.srt`) | missing or stale |
+| `compose` | `reel.mp4` (the final output) | missing |
+
+The matter / pantone-cards / recolor stages from the original spec table are
+internal to `render_brief` and have their own caching (matte cache, overlay
+PNGs); the orchestrator delegates those decisions.
 
 `--no-cache` flag forces re-run of all stages (still uses the run_dir, just overwrites).
 
@@ -138,6 +140,30 @@ Integration test in `tests/integration/test_reel_end_to_end.py` runs the full pi
 - Each stage raises its own typed error.
 - Orchestrator catches at stage boundaries and re-raises as `OrchestratorError(stage=..., run_dir=..., cause=...)` with a clear message: `"render-source failed in run /path/to/run_dir: <cause>. Inspect artifacts and re-run smm reel to resume."`
 - Logs every stage start/end + duration to `orchestrator.log` in the run_dir.
+
+## Module layout (implemented)
+
+- `src/smm/orchestrator.py` — `reel`, `OrchestratorError`, `_assemble_brief`,
+  `_run_stage`, `_attach_run_log`, `_default_run_dir`, `_slugify`.
+- `src/smm/render_pipeline.py` — `render_brief()` callable extracted from
+  `cli_render.render_cmd` so the orchestrator can invoke rendering as a
+  function (no argparse round-trip).
+- `src/smm/cli_reel.py`, `src/smm/cli_render_source.py`, `src/smm/cli_prebake.py`
+  — argparse handlers for the three new subcommands. `prebake` is a stub
+  (returns rc=2 with an actionable message); the real implementation lands
+  with sub-spec 05.
+- `tests/test_smm_orchestrator.py` — 33 unit tests with all stage boundaries
+  mocked.
+- `tests/integration/test_smm_orchestrator_real.py` — gated `RUN_FFMPEG=1`
+  smoke (2 tests: full run + resume).
+
+## Deferred from v1
+
+- **Recolor wiring (sub-spec 05).** Orchestrator routes through the existing
+  random-cutout path in `render_pipeline.render_brief`. When sub-spec 05 lands,
+  swap the cutout-selection step inside `render_brief` to consume recolored
+  PNGs from the recolor cache.
+- **`prebake` command.** Stub only; full implementation lands with sub-spec 05.
 
 ## Out of scope
 
