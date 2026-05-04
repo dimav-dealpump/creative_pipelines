@@ -14,7 +14,6 @@ import logging
 import re
 import shutil
 from contextlib import contextmanager
-from dataclasses import dataclass  # noqa: F401 — used in Task 2 stage records
 from pathlib import Path
 from typing import Callable, TypeVar
 
@@ -27,7 +26,7 @@ from smm.brief import (
     TrimConfig,
     save_brief,
 )
-from smm.extraction import ExtractionError, ExtractionResult, extract as _extract
+from smm.extraction import ExtractionResult, extract as _extract
 from smm.heygen.client import render as _heygen_render
 from smm.heygen.defaults import (
     DEFAULT_ASPECT_RATIO,
@@ -174,7 +173,7 @@ def _run_stage(
         result = fn()
     except OrchestratorError:
         raise
-    except BaseException as e:
+    except Exception as e:
         raise OrchestratorError(stage=name, run_dir=run_dir, cause=e) from e
     _log.info("[%s] done", name)
     return result
@@ -339,7 +338,8 @@ def reel(
             and trimmed_srt.exists()
             and trimmed_srt.stat().st_mtime > brief_path.stat().st_mtime
         ):
-            # Force re-run by passing an empty artifact list.
+            # Force re-run by adding a non-existent sentinel to the artifact list
+            # (so `all(a.exists() for a in artifacts)` is False).
             extract_artifacts = [brief_path, run_dir / "_force_reextract"]
 
         def stage_extract():
@@ -347,10 +347,7 @@ def reel(
             cues = parse_srt(srt_for_extract)
             palette = load_palette()
             llm = _build_default_llm_client()
-            try:
-                er = _extract(script_text, cues, palette, llm=llm)
-            except ExtractionError:
-                raise
+            er = _extract(script_text, cues, palette, llm=llm)
             brief = _assemble_brief(
                 script=script_text,
                 avatar_id=avatar, voice_id=voice,
