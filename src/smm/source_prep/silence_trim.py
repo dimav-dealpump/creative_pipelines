@@ -216,3 +216,111 @@ def retime_cues(
         ))
 
     return retimed, dropped
+
+
+def _probe_duration_s(path: Path) -> float:
+    """Return duration in seconds via ffprobe. Raises TrimError on failure."""
+    try:
+        out = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(path),
+            ],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+    except (subprocess.SubprocessError, OSError) as e:
+        raise TrimError(f"ffprobe failed for {path}: {e}") from e
+    try:
+        return float(out.stdout.strip())
+    except ValueError as e:
+        raise TrimError(
+            f"ffprobe gave non-float duration for {path}: {out.stdout!r}"
+        ) from e
+
+
+def _probe_has_audio(path: Path) -> bool:
+    """True iff ffprobe reports at least one audio stream."""
+    try:
+        out = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-select_streams", "a",
+                "-show_entries", "stream=codec_type",
+                "-of", "csv=p=0",
+                str(path),
+            ],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+    except (subprocess.SubprocessError, OSError) as e:
+        raise TrimError(f"ffprobe (audio probe) failed for {path}: {e}") from e
+    return bool(out.stdout.strip())
+
+
+def _run_silencedetect(
+    src: Path, *,
+    threshold_db: float, min_silence_s: float, total_duration_s: float,
+) -> list[tuple[float, float]]:
+    """Run ffmpeg silencedetect; return parsed silence regions.
+
+    timeout=60 (silencedetect on a 30s mp4 takes <1s in practice; 60s
+    leaves headroom for slow disks / cold filesystem caches).
+    """
+    af = f"silencedetect=n={threshold_db}dB:d={min_silence_s}"
+    try:
+        out = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-i", str(src),
+             "-af", af, "-f", "null", "-"],
+            capture_output=True, text=True, check=True, timeout=60,
+        )
+    except (subprocess.SubprocessError, OSError) as e:
+        raise TrimError(f"ffmpeg silencedetect failed for {src}: {e}") from e
+    return parse_silencedetect_stderr(out.stderr, total_duration_s=total_duration_s)
+
+
+def _build_filter_complex(speech_regions: list[tuple[float, float]]) -> str:
+    """Build the select+aselect+concat filter_complex string.
+
+    Assumes input 0 has at least one video stream and at least one audio
+    stream (the [0:v] / [0:a] selectors). HeyGen v3 output guarantees both.
+    """
+    expr = "+".join(f"between(t,{s},{e})" for s, e in speech_regions)
+    return (
+        f"[0:v]select='{expr}',setpts=N/FRAME_RATE/TB[v];"
+        f"[0:a]aselect='{expr}',asetpts=N/SR/TB[a]"
+    )
+
+
+def _run_trim_concat(
+    *, src: Path, speech_regions: list[tuple[float, float]], out: Path,
+) -> None:
+    """Run ffmpeg select+aselect+concat → re-encoded mp4 at `out`.
+
+    Atomic via .tmp + os.replace. Raises TrimError if speech_regions is
+    empty (caller's job to handle the no-speech edge case) or ffmpeg fails.
+    """
+    if not speech_regions:
+        raise TrimError("_run_trim_concat: speech_regions must be non-empty")
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".tmp")
+    fc = _build_filter_complex(speech_regions)
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-nostdin", "-hide_banner",
+             "-i", str(src),
+             "-filter_complex", fc,
+             "-map", "[v]", "-map", "[a]",
+             "-c:v", "libx264", "-c:a", "aac",
+             str(tmp)],
+            capture_output=True, text=True, check=True, timeout=600,
+        )
+    except (subprocess.SubprocessError, OSError) as e:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise TrimError(f"ffmpeg trim+concat failed for {src}: {e}") from e
+    tmp.replace(out)

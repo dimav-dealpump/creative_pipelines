@@ -258,3 +258,147 @@ def test_retime_cues_wrapping_whole_speech_region_is_clipped():
     assert retimed[0].index == 1
     assert retimed[0].start_s == pytest.approx(4.0)
     assert retimed[0].end_s == pytest.approx(9.0)
+
+
+import subprocess
+from unittest.mock import MagicMock
+
+from smm.source_prep import silence_trim as st_mod
+
+
+# -- _probe_duration_s -------------------------------------------------------
+
+def test_probe_duration_parses_ffprobe_output(monkeypatch):
+    fake = subprocess.CompletedProcess(args=[], returncode=0, stdout="12.345\n", stderr="")
+    monkeypatch.setattr(st_mod.subprocess, "run", lambda *a, **k: fake)
+    assert st_mod._probe_duration_s(Path("/x")) == pytest.approx(12.345)
+
+
+def test_probe_duration_subprocess_error_raises_trim_error(monkeypatch):
+    def boom(*a, **k):
+        raise subprocess.CalledProcessError(1, "ffprobe", stderr="boom")
+    monkeypatch.setattr(st_mod.subprocess, "run", boom)
+    with pytest.raises(TrimError):
+        st_mod._probe_duration_s(Path("/x"))
+
+
+def test_probe_duration_non_float_raises(monkeypatch):
+    fake = subprocess.CompletedProcess(args=[], returncode=0, stdout="N/A\n", stderr="")
+    monkeypatch.setattr(st_mod.subprocess, "run", lambda *a, **k: fake)
+    with pytest.raises(TrimError):
+        st_mod._probe_duration_s(Path("/x"))
+
+
+# -- _probe_has_audio --------------------------------------------------------
+
+def test_probe_has_audio_true(monkeypatch):
+    fake = subprocess.CompletedProcess(args=[], returncode=0, stdout="audio\n", stderr="")
+    monkeypatch.setattr(st_mod.subprocess, "run", lambda *a, **k: fake)
+    assert st_mod._probe_has_audio(Path("/x")) is True
+
+
+def test_probe_has_audio_false_when_empty(monkeypatch):
+    fake = subprocess.CompletedProcess(args=[], returncode=0, stdout="\n", stderr="")
+    monkeypatch.setattr(st_mod.subprocess, "run", lambda *a, **k: fake)
+    assert st_mod._probe_has_audio(Path("/x")) is False
+
+
+# -- _run_silencedetect ------------------------------------------------------
+
+def test_run_silencedetect_invokes_ffmpeg_with_filter(monkeypatch):
+    captured: dict = {}
+
+    def fake_run(cmd, **kw):
+        captured["cmd"] = cmd
+        captured["kw"] = kw
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout="",
+            stderr="[silencedetect] silence_start: 4.0\n"
+                   "[silencedetect] silence_end: 5.0 | silence_duration: 1.0\n",
+        )
+    monkeypatch.setattr(st_mod.subprocess, "run", fake_run)
+
+    regions = st_mod._run_silencedetect(
+        Path("/in.mp4"), threshold_db=-30.0, min_silence_s=0.4,
+        total_duration_s=10.0,
+    )
+    assert regions == [(4.0, 5.0)]
+    cmd = captured["cmd"]
+    assert "ffmpeg" in cmd[0]
+    assert "-af" in cmd
+    af_idx = cmd.index("-af")
+    assert "silencedetect" in cmd[af_idx + 1]
+    assert "n=-30" in cmd[af_idx + 1] or "n=-30.0" in cmd[af_idx + 1]
+    assert "d=0.4" in cmd[af_idx + 1]
+    assert "-f" in cmd and "null" in cmd
+    # subprocess kwargs sanity
+    assert captured["kw"].get("capture_output") is True
+    assert captured["kw"].get("text") is True
+    assert captured["kw"].get("check") is True
+    assert captured["kw"].get("timeout") == 60
+
+
+def test_run_silencedetect_propagates_ffmpeg_failure(monkeypatch):
+    def boom(*a, **k):
+        raise subprocess.CalledProcessError(1, "ffmpeg", stderr="ffmpeg error")
+    monkeypatch.setattr(st_mod.subprocess, "run", boom)
+    with pytest.raises(TrimError):
+        st_mod._run_silencedetect(
+            Path("/in.mp4"), threshold_db=-30.0, min_silence_s=0.4,
+            total_duration_s=10.0,
+        )
+
+
+# -- _run_trim_concat --------------------------------------------------------
+
+def test_run_trim_concat_builds_select_filter(monkeypatch, tmp_path):
+    captured: dict = {}
+    out = tmp_path / "trimmed.mp4"
+
+    def fake_run(cmd, **kw):
+        captured["cmd"] = cmd
+        # Production passes the .tmp path as the final argv element; write
+        # there so the subsequent .replace() finds it (atomic-write contract).
+        Path(cmd[-1]).write_bytes(b"\x00" * 1024)
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(st_mod.subprocess, "run", fake_run)
+
+    st_mod._run_trim_concat(
+        src=Path("/in.mp4"),
+        speech_regions=[(0.0, 4.0), (5.0, 10.0)],
+        out=out,
+    )
+    # Atomic-rename succeeded → final output exists, .tmp gone
+    assert out.exists()
+    assert not out.with_suffix(".mp4.tmp").exists()
+    cmd = captured["cmd"]
+    fc_idx = cmd.index("-filter_complex")
+    fc = cmd[fc_idx + 1]
+    # Filter references both speech regions exactly (substring is the rendered
+    # float form so a future format change is caught).
+    assert "between(t,0.0,4.0)" in fc
+    assert "between(t,5.0,10.0)" in fc
+    assert "select=" in fc and "aselect=" in fc
+    assert "setpts=" in fc and "asetpts=" in fc
+    # Codec flags per spec
+    assert "-c:v" in cmd and "libx264" in cmd
+    assert "-c:a" in cmd and "aac" in cmd
+
+
+def test_run_trim_concat_failure_raises(monkeypatch, tmp_path):
+    def boom(*a, **k):
+        raise subprocess.CalledProcessError(2, "ffmpeg", stderr="bad")
+    monkeypatch.setattr(st_mod.subprocess, "run", boom)
+    with pytest.raises(TrimError):
+        st_mod._run_trim_concat(
+            src=Path("/in.mp4"),
+            speech_regions=[(0.0, 5.0)],
+            out=tmp_path / "out.mp4",
+        )
+
+
+def test_run_trim_concat_rejects_empty_regions(tmp_path):
+    with pytest.raises(TrimError):
+        st_mod._run_trim_concat(
+            src=Path("/in.mp4"), speech_regions=[], out=tmp_path / "out.mp4",
+        )
