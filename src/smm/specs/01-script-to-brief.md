@@ -82,7 +82,7 @@ After LLM response:
 1. Parse JSON. On parse failure → one retry with a stricter system prompt suffix (`"Output MUST be valid JSON. Do not include any prose."`). Second failure → `ExtractionError`.
 2. Schema-validate (cue_range present, halves length 1–2, etc.).
 3. For every `base` and `contrast`: must exist in `pantone_colors`. Else → `ExtractionError("color not in canonical list: {color}")`.
-4. Cue ranges must be (a) contiguous, (b) within `[1, len(srt_cues)]`, (c) non-overlapping, (d) total coverage covers all cues OR final segment runs to end.
+4. Cue ranges must be (a) start at cue 1 and be contiguous (no gaps between consecutive segments), (b) within `[1, len(srt_cues)]`, (c) non-overlapping, (d) when an outro is present, the outro's cue_range must be exactly `[last_segment_end + 1, len(srt_cues)]`; when no outro is present, the final segment must end at `len(srt_cues)`. The extractor enforces these as `ExtractionError`. The render-time `validate_brief()` is intentionally laxer (gap → `UserWarning`) to allow hand-edited briefs; do not rely on that laxness — extracted briefs must be strict.
 5. If no segments emitted → `NoColorContentError`.
 
 No silent retries with different prompts. Failure is loud and points at the offending input.
