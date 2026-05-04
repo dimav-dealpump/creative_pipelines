@@ -181,8 +181,12 @@ SRT file as a sidecar.
 
 ## R2. Silence trimming on the speaker source
 
-**Goal:** cut the dead air where the speaker pauses or breathes between
-phrases, so the reel feels tight (TikTok pacing).
+**Status:** implemented 2026-05-04 (sub-spec 03, merge commit `00eb4cc`).
+See `src/smm/source_prep/silence_trim.py` and `src/smm/specs/03-silence-trim.md`.
+Adopted approach (a) (pre-cut + re-time). Defaults match this design doc:
+`-30 dB / 0.4 s`. Tunable via `threshold_db` / `min_silence_s` kwargs;
+hard-fails if removed ratio exceeds `max_remove_ratio` (default 0.5).
+Open-question on tail silence resolved as: trim aggressively (no `keep_tail_ms`).
 
 **Implementation:**
 - Detect silence: `ffmpeg -i src.mp4 -af silencedetect=n=-30dB:d=0.4 -f null -`
@@ -336,12 +340,12 @@ If we tackle these in order:
 
 1. **R3 (bigger model row)** — trivial code change, big visual impact, no
    external deps. Knock this out first and re-render to validate.
-2. **R2 (silence trimming)** — second-easiest, makes the reel feel pro
-   without changing any creative decisions.
-3. **R1 (HeyGen source)** — replaces the manual upload step with an API
-   call. Bigger lift but unblocks scripted/batch generation.
+2. ~~**R2 (silence trimming)**~~ — **DONE 2026-05-04 (`00eb4cc`).** sub-spec 03.
+3. ~~**R1 (HeyGen source)**~~ — **DONE 2026-05-04 (`234f082`).** sub-spec 02.
 4. **R5 (transitions + SFX)** — polish layer. Worth doing once the rest
    is locked.
 5. **R4 (color-matched models)** — most impact creatively, biggest
    ML/asset-curation lift. Decide between 4a (curate) and 4b (Gemini)
    based on how often we plan to use this template.
+
+**Updated end-state (2026-05-04):** R1 + R2 done; remaining work is R3 (compositor extension), R4 (sub-spec 05), R5 (sub-spec 06 extension), and the orchestrator (sub-spec 07) that wires extract + heygen + silence-trim into a single CLI.

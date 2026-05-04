@@ -54,9 +54,9 @@ src/smm/
 │   ├── defaults.py              # API_BASE, polling/retry constants, default IDs
 │   ├── errors.py                # HeygenError + 4 subclasses
 │   ├── _http.py                 # internal: httpx.Client factory + load_api_key + 5xx retry
-│   └── srt.py                   # SRT parse helpers (cue index ↔ timestamps)
+│   └── srt.py                   # parse_srt + write_srt + SrtCue + cue_range_to_seconds
 ├── source_prep/
-│   ├── silence_trim.py          # ffmpeg silencedetect → cut + retime SRT
+│   ├── silence_trim.py          # trim_silence(): ffmpeg silencedetect → cut + retime SRT
 │   └── matte.py                 # RVM matting wrapper (port from POC)
 ├── overlays/
 │   ├── pantone_card.py          # PIL card renderer (port from existing)
@@ -190,16 +190,16 @@ External-API tests (HeyGen, Gemini) live behind `RUN_EXTERNAL=1` — not in defa
 
 ## Sub-spec index
 
-| # | Workstream | Spec |
-|---|---|---|
-| 0 | Architecture + module bootstrap (this doc) | `00-architecture.md` |
-| 1 | Script → brief LLM extractor | `01-script-to-brief.md` |
-| 2 | HeyGen speaker render | `02-heygen-source.md` |
-| 3 | Silence trim + SRT re-time | `03-silence-trim.md` |
-| 4 | Pantone card generator (port) | `04-pantone-cards.md` |
-| 5 | Color-matched models (Gemini+cache) | `05-color-matched-models.md` |
-| 6 | Compositor (port + extend with R3/R5) | `06-compositor.md` |
-| 7 | End-to-end orchestrator | `07-orchestrator.md` |
+| # | Workstream | Spec | Status |
+|---|---|---|---|
+| 0 | Architecture + module bootstrap (this doc) | `00-architecture.md` | implemented 2026-05-01 (`9325d3a`) + render-cleanup (`0e47500`) + cleanup-v2 (`7396483`) |
+| 1 | Script → brief LLM extractor | `01-script-to-brief.md` | implemented 2026-05-04 (`67410e0`) |
+| 2 | HeyGen speaker render | `02-heygen-source.md` | implemented 2026-05-04 (`234f082`) |
+| 3 | Silence trim + SRT re-time | `03-silence-trim.md` | implemented 2026-05-04 (`00eb4cc`) |
+| 4 | Pantone card generator (port) | `04-pantone-cards.md` | implemented via bootstrap (`9325d3a`) — spec doc only |
+| 5 | Color-matched models (Gemini+cache) | `05-color-matched-models.md` | not started |
+| 6 | Compositor (port + extend with R3/R5) | `06-compositor.md` | port implemented via bootstrap (`9325d3a`); R3/R5 extensions not started |
+| 7 | End-to-end orchestrator | `07-orchestrator.md` | not started |
 
 ## Sequencing
 
