@@ -1,0 +1,5 @@
+{
+  "id": "vid_42",
+  "status": "failed",
+  "error": {"message": "audio synthesis failed"}
+}
