@@ -3,8 +3,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 
 # Project quirk: the source layout requires PYTHONPATH=src for
 # `python -m smm` invocations. All subprocess CLI tests need this.
@@ -71,6 +69,7 @@ def test_render_cmd_passes_brief_transition_s_to_compose(tmp_path, monkeypatch):
     """cli_render.render_cmd must thread brief.compositor.transition_s into compose()."""
     import argparse
     import smm.cli_render as cli_render
+    import smm.render_pipeline as rp
 
     captured = {}
 
@@ -78,9 +77,9 @@ def test_render_cmd_passes_brief_transition_s_to_compose(tmp_path, monkeypatch):
         captured.update(kwargs)
         return kwargs["out"]
 
-    # Mock the heavy steps so we don't actually render
-    monkeypatch.setattr(cli_render, "compose", fake_compose)
-    monkeypatch.setattr(cli_render, "matte_speaker", lambda **kw: kw["out"])
+    # Mock the heavy steps in render_pipeline (where they now live)
+    monkeypatch.setattr(rp, "compose", fake_compose)
+    monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
     # Skip overlay generation by claiming overlays already exist
     monkeypatch.setattr("pathlib.Path.exists", lambda self: True)
     # Ensure cutouts dir glob returns enough fake paths
