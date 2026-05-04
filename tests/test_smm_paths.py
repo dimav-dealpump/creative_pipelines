@@ -1,6 +1,4 @@
-from pathlib import Path
-
-from smm.paths import PROJECT_ROOT, ASSETS, PALETTE_JSON, MATTED_MOV, OVERLAYS_DIR, CUTOUTS_DIR, CARDS_DIR
+from smm.paths import PROJECT_ROOT, ASSETS, PALETTE_JSON, MATTED_MOV, OVERLAYS_DIR, CUTOUTS_DIR, CARDS_DIR, HEYGEN_RUNS_DIR
 
 
 def test_project_root_contains_pyproject():
@@ -19,7 +17,7 @@ def test_palette_json_under_assets():
 
 def test_path_constants_are_absolute():
     """All exported paths should be absolute, not CWD-relative."""
-    for p in (PALETTE_JSON, MATTED_MOV, OVERLAYS_DIR, CUTOUTS_DIR, CARDS_DIR):
+    for p in (PROJECT_ROOT, ASSETS, PALETTE_JSON, MATTED_MOV, OVERLAYS_DIR, CUTOUTS_DIR, CARDS_DIR, HEYGEN_RUNS_DIR):
         assert p.is_absolute(), f"{p} is not absolute"
 
 
@@ -32,3 +30,8 @@ def test_load_palette_works_from_arbitrary_cwd(tmp_path, monkeypatch):
     p = load_palette()
     assert "red" in p, "palette did not load from non-repo CWD"
     assert PROJECT_ROOT.exists()
+
+
+def test_heygen_runs_dir_under_assets():
+    """HEYGEN_RUNS_DIR should be nested under ASSETS / "smm"."""
+    assert HEYGEN_RUNS_DIR.parent == ASSETS / "smm"
