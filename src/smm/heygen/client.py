@@ -144,3 +144,118 @@ def _probe_duration_s(path: Path) -> float:
         raise HeygenError(
             f"ffprobe gave non-float duration for {path}: {out.stdout!r}"
         ) from e
+
+
+def _download_atomic(
+    client: httpx.Client,
+    url: str,
+    dest: Path,
+    *,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> None:
+    """Stream `url` → `dest`. Atomic rename via .tmp suffix.
+
+    Retries once on any non-2xx or transport error, per spec failure-surface
+    table. Raises HeygenDownloadError after the retry is exhausted.
+    """
+    from smm.heygen.defaults import DOWNLOAD_RETRIES
+    from smm.heygen.errors import HeygenDownloadError
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+
+    last_reason: str | None = None
+    for attempt in range(DOWNLOAD_RETRIES + 1):
+        try:
+            with client.stream("GET", url) as resp:
+                if resp.status_code >= 400:
+                    last_reason = f"HTTP {resp.status_code}"
+                    if attempt < DOWNLOAD_RETRIES:
+                        sleep_fn(1.0)
+                        continue
+                    raise HeygenDownloadError(url, dest, last_reason)
+                with tmp.open("wb") as f:
+                    for chunk in resp.iter_bytes(chunk_size=64 * 1024):
+                        f.write(chunk)
+            tmp.replace(dest)
+            return
+        except httpx.HTTPError as e:
+            last_reason = str(e)
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            if attempt < DOWNLOAD_RETRIES:
+                sleep_fn(1.0)
+                continue
+            raise HeygenDownloadError(url, dest, last_reason) from e
+        except OSError as e:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            raise HeygenDownloadError(url, dest, f"OS error: {e}") from e
+
+    raise HeygenDownloadError(url, dest, last_reason or "unknown")
+
+
+def render(
+    script: str,
+    avatar_id: str,
+    voice_id: str,
+    out_dir: Path,
+    *,
+    aspect_ratio: str = "9:16",
+    resolution: str = "1080p",
+) -> HeygenArtifacts:
+    """Render a HeyGen avatar speaking the script.
+
+    Writes <out_dir>/source.mp4 and <out_dir>/source.srt. Returns artifact
+    paths + ffprobe-measured duration.
+
+    Raises:
+        HeygenAPIError: 4xx, or 5xx after retries (from request_with_retry).
+        HeygenRenderFailedError: status=failed, missing video_url/subtitle_url.
+        HeygenPollingTimeoutError: render exceeds POLL_TIMEOUT_S.
+        HeygenDownloadError: video/srt download fails after one retry.
+        HeygenError: ffprobe / API-key / unexpected payload shape.
+    """
+    from smm.heygen._http import load_api_key, make_client
+    from smm.heygen.defaults import create_url
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    api_key = load_api_key()
+
+    payload = _build_create_payload(
+        script=script, avatar_id=avatar_id, voice_id=voice_id,
+        aspect_ratio=aspect_ratio, resolution=resolution,
+    )
+
+    with make_client(api_key=api_key) as client:
+        # 1. Create video
+        resp = request_with_retry(client, "POST", create_url(), json=payload)
+        body = _unwrap(resp.json())
+        if not isinstance(body, dict):
+            raise HeygenError(f"unexpected create-response shape: {body!r}")
+        video_id = body.get("video_id") or body.get("id")
+        if not video_id:
+            raise HeygenError(f"create-response missing video_id: {body!r}")
+
+        # 2. Poll
+        completed = _poll_until_ready(client, video_id)
+
+        # 3. Download mp4 + srt
+        video_path = out_dir / "source.mp4"
+        srt_path = out_dir / "source.srt"
+        _download_atomic(client, completed["video_url"], video_path)
+        _download_atomic(client, completed["subtitle_url"], srt_path)
+
+    # 4. Probe duration
+    duration_s = _probe_duration_s(video_path)
+    return HeygenArtifacts(
+        video_path=video_path, srt_path=srt_path, duration_s=duration_s,
+    )

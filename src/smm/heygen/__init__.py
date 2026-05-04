@@ -8,6 +8,7 @@ Public API:
 """
 from __future__ import annotations
 
+from smm.heygen.client import HeygenArtifacts, render
 from smm.heygen.errors import (
     HeygenAPIError,
     HeygenDownloadError,
@@ -25,6 +26,7 @@ from smm.heygen.srt import (
 
 __all__ = [
     "HeygenAPIError",
+    "HeygenArtifacts",
     "HeygenDownloadError",
     "HeygenError",
     "HeygenPollingTimeoutError",
@@ -34,4 +36,5 @@ __all__ = [
     "cue_range_to_seconds",
     "parse_srt",
     "parse_timestamp",
+    "render",
 ]
