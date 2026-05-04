@@ -240,3 +240,21 @@ def test_retime_cues_preserves_original_index_after_drop():
     speech = [(0.0, 4.0), (5.0, 10.0)]
     retimed, _ = retime_cues(cues, speech)
     assert [c.index for c in retimed] == [1, 3]  # NOT renumbered to [1, 2]
+
+
+def test_retime_cues_wrapping_whole_speech_region_is_clipped():
+    """Cue both endpoints in silence but wrapping a whole speech region → clipped, not dropped.
+
+    Cue [4.5, 11.0] with speech [(0,4), (5,10)]:
+      - start 4.5 is in silence [4,5] → clip forward to 5.0 → trimmed 4.0
+      - end 11.0 is past last speech → clip back to 10.0 → trimmed 9.0
+    Cue spans the whole [5,10] speech region, so it must NOT be dropped.
+    """
+    cues = [_cue(1, 4.5, 11.0)]
+    speech = [(0.0, 4.0), (5.0, 10.0)]
+    retimed, dropped = retime_cues(cues, speech)
+    assert dropped == []
+    assert len(retimed) == 1
+    assert retimed[0].index == 1
+    assert retimed[0].start_s == pytest.approx(4.0)
+    assert retimed[0].end_s == pytest.approx(9.0)

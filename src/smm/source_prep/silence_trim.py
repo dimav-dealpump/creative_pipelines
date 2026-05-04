@@ -177,8 +177,11 @@ def retime_cues(
         new_end = _shift_to_new_timeline(c.end_s, speech_regions)
 
         if new_start is None and new_end is None:
-            # Both endpoints in silence (and same silence region) → drop.
-            # Edge case: cue spans an entire speech region — handled below.
+            # Both endpoints in silence. If the cue wraps an entire speech region
+            # (start before that region, end after), it should NOT be dropped —
+            # the wrapped speech is the cue's actual content. Fall through to the
+            # start-clip and end-clip branches below, which will pull both
+            # endpoints to the wrapped region's boundaries.
             spans_speech = any(
                 c.start_s <= s and c.end_s >= e for s, e in speech_regions
             )
