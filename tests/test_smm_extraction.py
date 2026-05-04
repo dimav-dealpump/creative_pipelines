@@ -1,8 +1,6 @@
 """Unit tests for src/smm/extraction. Real LLM calls gated by RUN_EXTERNAL=1."""
 from __future__ import annotations
 
-import pytest
-
 from smm.brief import Half, Outro, Segment
 
 
