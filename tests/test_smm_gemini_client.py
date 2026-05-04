@@ -95,6 +95,23 @@ def test_gemini_client_empty_candidates_raises():
             client.complete(system="s", user="u")
 
 
+def test_gemini_client_wraps_sdk_exception_as_runtime_error():
+    """SDK APIError (subclass of Exception, not RuntimeError) must be wrapped."""
+    from smm.extraction.gemini_client import GeminiClient
+
+    class FakeAPIError(Exception):
+        """Stands in for google.genai.errors.APIError (also Exception, not RuntimeError)."""
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = FakeAPIError("rate limited")
+
+    with patch("smm.extraction.gemini_client.genai.Client",
+               return_value=mock_client):
+        client = GeminiClient(api_key="fake")
+        with pytest.raises(RuntimeError, match="Gemini transport error.*FakeAPIError.*rate limited"):
+            client.complete(system="s", user="u")
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_EXTERNAL") != "1",
     reason="RUN_EXTERNAL=1 required for live Gemini call",

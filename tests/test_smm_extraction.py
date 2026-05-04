@@ -86,11 +86,13 @@ def test_extract_invalid_json_retries_once():
     result = extract("dummy script", cues, load_palette(), llm=llm)
     assert len(result.segments) == 6
     assert len(llm.calls) == 2
-    # The retry must use a stricter system prompt
+    # The retry must end with the explicit retry suffix
+    from smm.extraction.extractor import _RETRY_SYSTEM_SUFFIX
     first_system, _ = llm.calls[0]
     second_system, _ = llm.calls[1]
     assert second_system != first_system
-    assert "valid JSON" in second_system or "MUST" in second_system
+    assert second_system.endswith(_RETRY_SYSTEM_SUFFIX), \
+        "retry call did not append _RETRY_SYSTEM_SUFFIX to the system prompt"
 
 
 def test_extract_invalid_json_fails_after_retry():
@@ -437,4 +439,59 @@ def test_extract_outro_bool_cue_range_raises():
     bad_outro = {"cue_range": [True, False], "text": "OK", "cta_subtitle": "OK"}
     llm = FakeLLMClient([_canned_with(segments, outro=bad_outro)])
     with pytest.raises(ExtractionError, match="cue_range entries must be int"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_base_must_be_string():
+    """base as list/int/None must be ExtractionError, not TypeError."""
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    for bad_base in [["red"], 1, None, {"red": True}]:
+        bad = _canned_with([
+            {"cue_range": [1, 1], "base": bad_base,
+             "halves": [{"contrast": "black", "adj": "x"},
+                        {"contrast": "cream", "adj": "y"}]}
+        ])
+        llm = FakeLLMClient([bad])
+        with pytest.raises(ExtractionError, match="base must be a string"):
+            extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_contrast_must_be_string():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with([
+        {"cue_range": [1, 1], "base": "red",
+         "halves": [{"contrast": ["black"], "adj": "x"},
+                    {"contrast": "cream", "adj": "y"}]}
+    ])
+    llm = FakeLLMClient([bad])
+    with pytest.raises(ExtractionError, match="contrast must be a string"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_adj_must_be_string():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    for bad_adj in [None, 1, True, {"x": 1}]:
+        bad = _canned_with([
+            {"cue_range": [1, 1], "base": "red",
+             "halves": [{"contrast": "black", "adj": bad_adj},
+                        {"contrast": "cream", "adj": "y"}]}
+        ])
+        llm = FakeLLMClient([bad])
+        with pytest.raises(ExtractionError, match="adj must be a string"):
+            extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_adj_must_be_non_empty():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with([
+        {"cue_range": [1, 1], "base": "red",
+         "halves": [{"contrast": "black", "adj": "   "},
+                    {"contrast": "cream", "adj": "y"}]}
+    ])
+    llm = FakeLLMClient([bad])
+    with pytest.raises(ExtractionError, match="adj must be non-empty"):
         extract("scr", cues, load_palette(), llm=llm)

@@ -167,6 +167,28 @@ def test_extract_cmd_omits_outro_when_no_outro(tmp_path, monkeypatch):
     assert len(data["segments"]) == 8
 
 
+def test_extract_cmd_unexpected_exception_returns_1(tmp_path, monkeypatch):
+    """LLM raising a bare Exception (e.g. SDK APIError before our wrap) → rc=1, no traceback."""
+    from smm.cli_extract import extract_cmd
+    from argparse import Namespace
+
+    class WeirdLLM:
+        def complete(self, *, system: str, user: str) -> str:
+            raise Exception("totally unexpected SDK error")
+
+    monkeypatch.setattr(
+        "smm.cli_extract._build_default_llm_client", lambda: WeirdLLM()
+    )
+
+    args = Namespace(
+        script=str(EXTRACTION_FIX / "sample_script.txt"),
+        srt=str(FIXTURE_DIR / "full_sample.srt"),
+        out=str(tmp_path / "out.yaml"),
+    )
+    rc = extract_cmd(args)
+    assert rc == 1
+
+
 def test_extract_cmd_missing_api_key_returns_1(tmp_path, monkeypatch):
     """Missing GEMINI_API_KEY → ValueError caught → exit 1 with clean message."""
     from smm.cli_extract import extract_cmd

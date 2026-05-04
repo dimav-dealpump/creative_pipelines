@@ -14,7 +14,12 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from smm.brief import Half, Outro, Segment
-from smm.extraction.prompts import build_system_prompt, format_user_prompt
+from smm.extraction.prompts import (
+    DEFAULT_OUTRO_SUBTITLE as _DEFAULT_OUTRO_SUBTITLE,
+    DEFAULT_OUTRO_TEXT as _DEFAULT_OUTRO_TEXT,
+    build_system_prompt,
+    format_user_prompt,
+)
 from smm.heygen.srt import SrtCue
 from smm.pantone import Palette
 
@@ -23,8 +28,6 @@ _RETRY_SYSTEM_SUFFIX = (
     "\n\nIMPORTANT: Output MUST be a single valid JSON object. "
     "Do not include any prose, code fences, or commentary."
 )
-_DEFAULT_OUTRO_TEXT = "FIND YOUR STYLE"
-_DEFAULT_OUTRO_SUBTITLE = 'COMMENT  "QUIZ"  →  BIO'
 _MAX_OUTRO_TEXT = 40
 _MAX_OUTRO_SUBTITLE = 60
 
@@ -153,7 +156,7 @@ def _build_result(
     _validate_segments(segments, palette=palette, n_cues=n_cues)
     _validate_coverage(segments, outro=outro, n_cues=n_cues)
     if outro is not None:
-        _validate_outro(outro, n_cues=n_cues, last_segment_end=segments[-1].cue_range[1])
+        _validate_outro(outro, n_cues=n_cues)
 
     return ExtractionResult(segments=segments, outro=outro)
 
@@ -170,6 +173,10 @@ def _build_segment(s: Any, *, idx: int) -> Segment:
     if not isinstance(cue_range_raw, list) or len(cue_range_raw) != 2:
         raise ExtractionError(
             f"segment {idx}: cue_range must be [start, end]; got {cue_range_raw!r}"
+        )
+    if not isinstance(base, str):
+        raise ExtractionError(
+            f"segment {idx}: base must be a string; got {type(base).__name__}"
         )
     if not isinstance(halves_raw, list):
         raise ExtractionError(f"segment {idx}: `halves` must be a list")
@@ -263,11 +270,27 @@ def _build_half(h: Any, *, seg_idx: int, half_idx: int) -> Half:
             f"segment {seg_idx} half {half_idx}: must be an object; got {type(h).__name__}"
         )
     try:
-        return Half(contrast=h["contrast"], adj=h["adj"])
+        contrast = h["contrast"]
+        adj = h["adj"]
     except KeyError as e:
         raise ExtractionError(
             f"segment {seg_idx} half {half_idx}: missing required field {e}"
         ) from e
+    if not isinstance(contrast, str):
+        raise ExtractionError(
+            f"segment {seg_idx} half {half_idx}: contrast must be a string; "
+            f"got {type(contrast).__name__}"
+        )
+    if not isinstance(adj, str):
+        raise ExtractionError(
+            f"segment {seg_idx} half {half_idx}: adj must be a string; "
+            f"got {type(adj).__name__}"
+        )
+    if not adj.strip():
+        raise ExtractionError(
+            f"segment {seg_idx} half {half_idx}: adj must be non-empty"
+        )
+    return Half(contrast=contrast, adj=adj)
 
 
 def _build_outro(raw: Any) -> Outro | None:
@@ -291,10 +314,11 @@ def _build_outro(raw: Any) -> Outro | None:
     return Outro(cue_range=list(cue_range_raw), text=text, cta_subtitle=subtitle)
 
 
-def _validate_outro(outro: Outro, *, n_cues: int, last_segment_end: int) -> None:
-    """Length checks for outro text/subtitle. Coverage already enforced upstream.
+def _validate_outro(outro: Outro, *, n_cues: int) -> None:
+    """Length checks for outro text/subtitle.
 
-    `last_segment_end` is reserved for a future per-field adjacency check.
+    Coverage / placement / cue_range types are already enforced upstream
+    (`_validate_coverage` and `_build_outro`).
     """
     if len(outro.text) > _MAX_OUTRO_TEXT:
         raise ExtractionError(

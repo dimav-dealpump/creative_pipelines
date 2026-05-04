@@ -5,10 +5,12 @@ from smm.heygen.srt import SrtCue
 from smm.pantone import Palette
 
 
-# Defaults the extractor injects when LLM omits outro fields.
-# Keep in sync with extractor._DEFAULT_OUTRO_TEXT and _DEFAULT_OUTRO_SUBTITLE.
-_DEFAULT_OUTRO_TEXT = "FIND YOUR STYLE"
-_DEFAULT_OUTRO_SUBTITLE = 'COMMENT  "QUIZ"  →  BIO'
+# Cross-module canonical defaults — imported by extractor for fallback injection,
+# embedded by build_system_prompt() into the LLM contract. No leading underscore
+# because this is a deliberate cross-module API surface within the extraction
+# package (still package-private; not re-exported via __init__.py).
+DEFAULT_OUTRO_TEXT = "FIND YOUR STYLE"
+DEFAULT_OUTRO_SUBTITLE = 'COMMENT  "QUIZ"  →  BIO'
 
 
 _SYSTEM_PROMPT_TEMPLATE = """\
@@ -79,8 +81,8 @@ def build_system_prompt(palette: Palette) -> str:
     color_list = "\n".join(f"- {name}" for name in sorted(palette))
     return _SYSTEM_PROMPT_TEMPLATE.format(
         color_list=color_list,
-        default_outro_text=_DEFAULT_OUTRO_TEXT,
-        default_outro_subtitle=_DEFAULT_OUTRO_SUBTITLE,
+        default_outro_text=DEFAULT_OUTRO_TEXT,
+        default_outro_subtitle=DEFAULT_OUTRO_SUBTITLE,
     )
 
 

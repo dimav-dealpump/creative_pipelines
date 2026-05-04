@@ -50,15 +50,21 @@ class GeminiClient:
     def complete(self, *, system: str, user: str) -> str:
         """Call Gemini with system_instruction + user message. Return raw JSON text."""
         client = self._get_client()
-        response = client.models.generate_content(
-            model=self.model,
-            contents=user,
-            config={
-                "system_instruction": system,
-                "response_mime_type": "application/json",
-                "temperature": 0.0,
-            },
-        )
+        try:
+            response = client.models.generate_content(
+                model=self.model,
+                contents=user,
+                config={
+                    "system_instruction": system,
+                    "response_mime_type": "application/json",
+                    "temperature": 0.0,
+                },
+            )
+        except Exception as e:
+            # Wrap any SDK / transport error as RuntimeError per LLMClient contract.
+            # Catches google.genai.errors.APIError (Exception subclass, NOT RuntimeError),
+            # httpx.HTTPError, timeouts, and any other unexpected raise.
+            raise RuntimeError(f"Gemini transport error: {type(e).__name__}: {e}") from e
         if not response.candidates:
             raise RuntimeError(
                 "Gemini returned no candidates (possibly content filtered)"

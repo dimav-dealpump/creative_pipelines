@@ -50,6 +50,12 @@ def extract_cmd(args: argparse.Namespace) -> int:
     except (ValueError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+    except Exception as e:
+        # Last-resort guard: should be unreachable since GeminiClient wraps SDK
+        # errors as RuntimeError. Kept so a future LLMClient implementation that
+        # forgets the wrap doesn't blow up the user with a traceback.
+        print(f"error: unexpected: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
 
     payload: dict = {"segments": [asdict(s) for s in result.segments]}
     if result.outro is not None:
