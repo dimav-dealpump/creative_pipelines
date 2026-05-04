@@ -96,3 +96,37 @@ def parse_silencedetect_stderr(
             )
         regions.append((open_start, total_duration_s))
     return regions
+
+
+def invert_to_speech_regions(
+    silence_regions: list[tuple[float, float]],
+    total_duration_s: float,
+) -> list[tuple[float, float]]:
+    """Return [0, total_duration] minus the silence regions.
+
+    silence_regions must be sorted ascending and non-overlapping; raises
+    TrimError otherwise. Zero-length speech gaps (adjacent silences) are
+    omitted from the output.
+    """
+    prev_end = 0.0
+    for start, end in silence_regions:
+        if start < prev_end:
+            raise TrimError(
+                f"silence regions must be sorted and non-overlapping; "
+                f"saw start={start} after previous end={prev_end}"
+            )
+        if end > total_duration_s + 1e-6:
+            raise TrimError(
+                f"silence region ({start}, {end}) extends past total_duration_s={total_duration_s}"
+            )
+        prev_end = end
+
+    result: list[tuple[float, float]] = []
+    cursor = 0.0
+    for start, end in silence_regions:
+        if start > cursor:
+            result.append((cursor, start))
+        cursor = end
+    if cursor < total_duration_s:
+        result.append((cursor, total_duration_s))
+    return result

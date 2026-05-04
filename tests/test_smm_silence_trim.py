@@ -103,3 +103,55 @@ def test_write_srt_cleans_tmp_on_replace_failure(monkeypatch, tmp_path):
     # The .tmp must be gone, and the final path must not exist
     assert not out.exists()
     assert not out.with_suffix(".srt.tmp").exists()
+
+
+from smm.source_prep.silence_trim import invert_to_speech_regions
+
+
+# -- speech-region inversion ------------------------------------------------
+
+def test_invert_no_silence_returns_full_range():
+    assert invert_to_speech_regions([], 10.0) == [(0.0, 10.0)]
+
+
+def test_invert_silence_in_middle():
+    assert invert_to_speech_regions([(4.0, 5.0)], 10.0) == [
+        (0.0, 4.0), (5.0, 10.0),
+    ]
+
+
+def test_invert_silence_at_start():
+    assert invert_to_speech_regions([(0.0, 2.0)], 10.0) == [(2.0, 10.0)]
+
+
+def test_invert_silence_at_end():
+    assert invert_to_speech_regions([(8.0, 10.0)], 10.0) == [(0.0, 8.0)]
+
+
+def test_invert_multiple_silences():
+    silences = [(1.0, 2.0), (4.0, 5.0), (7.0, 8.5)]
+    assert invert_to_speech_regions(silences, 10.0) == [
+        (0.0, 1.0), (2.0, 4.0), (5.0, 7.0), (8.5, 10.0),
+    ]
+
+
+def test_invert_silence_covers_entire_video_returns_empty():
+    assert invert_to_speech_regions([(0.0, 10.0)], 10.0) == []
+
+
+def test_invert_adjacent_silences_merged_implicitly():
+    """Adjacent silences (end_a == start_b) collapse the speech gap to empty."""
+    # invert([(0, 2), (2, 4)], 10) → [(4, 10)] (the (2, 2) zero-length gap is dropped)
+    assert invert_to_speech_regions([(0.0, 2.0), (2.0, 4.0)], 10.0) == [(4.0, 10.0)]
+
+
+def test_invert_rejects_unsorted_or_overlapping():
+    with pytest.raises(TrimError):
+        invert_to_speech_regions([(5.0, 6.0), (4.0, 4.5)], 10.0)
+    with pytest.raises(TrimError):
+        invert_to_speech_regions([(2.0, 5.0), (4.0, 6.0)], 10.0)
+
+
+def test_invert_rejects_silence_past_duration():
+    with pytest.raises(TrimError):
+        invert_to_speech_regions([(8.0, 11.0)], 10.0)
