@@ -64,6 +64,11 @@ def extract(
 ) -> ExtractionResult:
     """Extract color-combo segments from script + SRT cues using `llm`.
 
+    **WARNING (v0.x):** validation steps 3-5 (palette membership, segment
+    shape, cue range coverage) are NOT YET implemented. Do not call this
+    function from production code paths until Tasks 4-5 land. The
+    orchestrator (sub-spec 07) must NOT be wired against this version.
+
     Raises:
         ExtractionError: LLM JSON is invalid after one retry, or the result
             fails schema/color/cue validation.
