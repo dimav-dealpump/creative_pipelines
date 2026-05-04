@@ -52,7 +52,7 @@ class HeygenArtifacts:
 }
 ```
 
-`GET /v3/videos/{video_id}` polled every 5s up to 5 min; expects `video_url` AND `caption_url`.
+`GET /v3/videos/{video_id}` polled every 5s up to 5 min; expects `video_url` AND `subtitle_url`.
 
 ## Polling + download
 
@@ -63,9 +63,12 @@ class HeygenArtifacts:
 
 ## Open questions
 
-1. **SRT sidecar availability.** The doc roadmap notes the v3 API is documented for `caption.style: "default"` (burned-in) but sidecar SRT was implied not explicit. **Verification step before implementation:** make a test call with `caption.file_format: "srt"` and confirm `caption_url` is in the response. If not, fall back to running ASR on the rendered MP4 (whisper-large or similar) — adds ~30s per render.
-2. **Avatar selection.** Sophie / Lara / one of the Jen variants — user picks per project. Config-only decision; default avatar lives in `src/smm/heygen/defaults.py` (initially unset; first reel sets it) and can be overridden per call.
-3. **Transparent-WebM path.** Roadmap notes this needs an `avatar_4`-engine retrain (see project memory `project_heygen_transparent_avatar.md`). When that lands, this module gains an `output_format: "webm_transparent"` branch and downstream RVM matting becomes optional. **Not in v1 scope.**
+1. **Avatar selection.** Sophie / Lara / one of the Jen variants — user picks per project. Config-only decision; default avatar lives in `src/smm/heygen/defaults.py` (initially unset; first reel sets it) and can be overridden per call.
+2. **Transparent-WebM path.** Roadmap notes this needs an `avatar_4`-engine retrain (see project memory `project_heygen_transparent_avatar.md`). When that lands, this module gains an `output_format: "webm_transparent"` branch and downstream RVM matting becomes optional. **Not in v1 scope.**
+
+## Resolved questions
+
+- **SRT sidecar availability** — VERIFIED 2026-05-04 via `scripts/probe_heygen_srt.py`. Posting `caption.file_format: "srt"` returns the sidecar URL under field `subtitle_url` (not `caption_url`). Existing parser at `src/smm/heygen/srt.py` consumes the format unchanged. ASR fallback is no longer needed for v1; reserved as a v2 contingency only if production reveals reliability issues.
 
 ## Tests
 
@@ -74,7 +77,7 @@ tests/test_heygen.py
   - test_render_happy_path                      # mocked httpx → expected artifacts
   - test_render_polling_timeout_raises
   - test_render_failed_status_raises
-  - test_render_missing_caption_url_raises_or_fallback
+  - test_render_missing_subtitle_url_raises_or_fallback
   - test_render_writes_source_mp4_and_srt
 ```
 
@@ -91,7 +94,7 @@ tests/integration/test_heygen_real.py
 | API 4xx (bad avatar_id, malformed script) | Raise immediately with status + body |
 | API 5xx | Three retries with backoff; then raise |
 | Polling exceeds 5 min | Raise (don't infinite-loop) |
-| `caption_url` missing | Raise OR fall back to ASR (decision deferred to verification step) |
+| `subtitle_url` missing | Raise `HeygenRenderError`. ASR fallback deferred to v2. |
 | Download interrupted | Retry once; then raise |
 
 Run directory survives — partial downloads can be inspected and re-attempted manually.

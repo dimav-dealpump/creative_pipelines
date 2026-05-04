@@ -1,5 +1,6 @@
 # Sub-spec 01 — Script → Brief LLM extractor
 
+**Status:** implemented 2026-05-04 (extractor + GeminiClient + `smm extract` CLI)
 **Parent:** `00-architecture.md`
 **Module:** `src/smm/extraction/`
 **Depends on:** `src/smm/brief.py`, `src/smm/pantone.py`, `src/smm/heygen/srt.py` (sub-spec 0)
@@ -22,7 +23,8 @@ class ExtractionResult:
 def extract(
     script: str,
     srt_cues: list[SrtCue],
-    pantone_colors: dict[str, str],   # canonical name → hex (validation set)
+    palette: Palette,                 # canonical color set; exposes __contains__,
+                                      # so validation set semantics are unchanged.
 ) -> ExtractionResult:
     """Extract color-combo segments from a script + SRT cues.
 
@@ -37,8 +39,8 @@ Caller: orchestrator. The orchestrator combines `ExtractionResult` with `source`
 
 ## LLM details
 
-- **Model:** Claude 4.7 (already a project dependency).
-- **Anthropic SDK** with prompt caching on the system prompt + canonical color list.
+- **Model:** Gemini 2.5 Flash (`gemini-2.5-flash`). Already a project dependency (`google-genai`); ~50× cheaper than Claude Opus for this structured-extraction task. The system prompt is small (~1.5K tokens) so explicit context caching is unnecessary at the current call volume.
+- **google-genai SDK** with `response_mime_type: "application/json"` + `temperature: 0.0` for deterministic JSON output.
 - **System prompt** (in `prompts.py`):
   - Explains the SMM reel structure: segments → halves → base+contrast+adj.
   - Embeds the canonical color list from `palette.json` as the only valid color names.
@@ -82,7 +84,7 @@ After LLM response:
 1. Parse JSON. On parse failure → one retry with a stricter system prompt suffix (`"Output MUST be valid JSON. Do not include any prose."`). Second failure → `ExtractionError`.
 2. Schema-validate (cue_range present, halves length 1–2, etc.).
 3. For every `base` and `contrast`: must exist in `pantone_colors`. Else → `ExtractionError("color not in canonical list: {color}")`.
-4. Cue ranges must be (a) contiguous, (b) within `[1, len(srt_cues)]`, (c) non-overlapping, (d) total coverage covers all cues OR final segment runs to end.
+4. Cue ranges must be (a) start at cue 1 and be contiguous (no gaps between consecutive segments), (b) within `[1, len(srt_cues)]`, (c) non-overlapping, (d) when an outro is present, the outro's cue_range must be exactly `[last_segment_end + 1, len(srt_cues)]`; when no outro is present, the final segment must end at `len(srt_cues)`. The extractor enforces these as `ExtractionError`. The render-time `validate_brief()` is intentionally laxer (gap → `UserWarning`) to allow hand-edited briefs; do not rely on that laxness — extracted briefs must be strict.
 5. If no segments emitted → `NoColorContentError`.
 
 No silent retries with different prompts. Failure is loud and points at the offending input.
@@ -115,10 +117,10 @@ tests/test_extraction.py
   - test_extract_gap_in_cue_ranges_raises
   - test_extract_no_color_mentions_raises
   - test_prompt_includes_canonical_color_list
-  - test_prompt_caching_enabled                  # prompt-cache markers on system prompt
+  - test_gemini_client_passes_json_mime_and_temperature_zero  # JSON-mode + temperature 0
 ```
 
-LLM stubbed via dependency injection (a `LLMClient` protocol). Real Anthropic SDK used only behind `RUN_EXTERNAL=1`.
+LLM stubbed via dependency injection (a `LLMClient` protocol). Real google-genai SDK used only behind `RUN_EXTERNAL=1`.
 
 ## Open questions
 

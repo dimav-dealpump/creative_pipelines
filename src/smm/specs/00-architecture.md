@@ -46,8 +46,9 @@ src/smm/
 ├── brief.py                     # Brief dataclass + YAML/JSON load/save + validate
 ├── pantone.py                   # color name → hex lookup, palette validation
 ├── extraction/
-│   ├── extractor.py             # LLM call: (script, srt_cues) → Brief
-│   └── prompts.py               # system prompt + few-shot examples
+│   ├── extractor.py             # LLM call: (script, srt_cues) → ExtractionResult
+│   ├── prompts.py               # system prompt with embedded canonical color list
+│   └── gemini_client.py         # GeminiClient (gemini-2.5-flash, JSON-mode)
 ├── heygen/
 │   ├── client.py                # render + poll + download MP4 + SRT
 │   └── srt.py                   # SRT parse helpers (cue index ↔ timestamps)
@@ -139,8 +140,10 @@ compositor:
 ## CLI surface
 
 ```
-smm extract <script.txt> <srt_path> [-o brief.yaml]
-    LLM extraction only; no HeyGen/render side effects.
+smm extract <script.txt> <srt_path> [-o output.yaml]
+    LLM extraction only; emits a `segments:` + `outro:` YAML fragment
+    (NOT a full brief.yaml; the orchestrator stitches it with Source/Compositor).
+    No HeyGen/render side effects.
 
 smm render-source <script.txt> [-o run_dir/] [--avatar X --voice Y]
     HeyGen render → source.mp4 + source.srt → optional silence trim.
