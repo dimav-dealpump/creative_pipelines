@@ -13,6 +13,7 @@ import datetime as _dt
 import logging
 import re
 import shutil
+from contextlib import contextmanager
 from dataclasses import dataclass  # noqa: F401 — used in Task 2 stage records
 from pathlib import Path
 from typing import Callable, TypeVar
@@ -179,6 +180,31 @@ def _run_stage(
     return result
 
 
+@contextmanager
+def _attach_run_log(run_dir: Path):
+    """Attach a FileHandler to the smm.orchestrator logger for the duration of one run.
+
+    Detaches and closes the handler on exit (success or exception) so a second
+    `reel()` call doesn't write to the first run's log.
+    """
+    run_dir.mkdir(parents=True, exist_ok=True)
+    log_path = run_dir / "orchestrator.log"
+    handler = logging.FileHandler(log_path, encoding="utf-8")
+    handler.setLevel(logging.INFO)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger = logging.getLogger("smm.orchestrator")
+    prev_level = logger.level
+    if logger.level == logging.NOTSET or logger.level > logging.INFO:
+        logger.setLevel(logging.INFO)
+    logger.addHandler(handler)
+    try:
+        yield log_path
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+        logger.setLevel(prev_level)
+
+
 def _build_default_llm_client():
     """Lazy import — keeps the LLM SDK optional. Tests monkeypatch this seam."""
     from smm.extraction.gemini_client import GeminiClient
@@ -223,132 +249,133 @@ def reel(
     run_dir = Path(run_dir).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    # 0. Resolve avatar/voice
-    avatar = avatar_id or _DEFAULT_AVATAR_ID
-    voice = voice_id or _DEFAULT_VOICE_ID
-    if not avatar or not voice:
-        raise OrchestratorError(
-            stage="config", run_dir=run_dir,
-            cause=ValueError(
-                "avatar_id and voice_id are required (no DEFAULT_AVATAR_ID / "
-                "DEFAULT_VOICE_ID configured in smm.heygen.defaults)"
-            ),
-        )
-
-    # Copy script into run_dir for provenance.
-    script_dest = run_dir / "script.txt"
-    if not script_dest.exists() or no_cache:
-        shutil.copyfile(script_path, script_dest)
-    script_text = script_path.read_text(encoding="utf-8")
-
-    # 1. render-source ------------------------------------------------------
-    src_video = run_dir / "source.mp4"
-    src_srt = run_dir / "source.srt"
-
-    def stage_render():
-        return _heygen_render(
-            script_text, avatar, voice, run_dir,
-            aspect_ratio=DEFAULT_ASPECT_RATIO,
-        )
-
-    render_result = _run_stage(
-        name="render-source",
-        artifacts=[src_video, src_srt],
-        run_dir=run_dir, no_cache=no_cache, fn=stage_render,
-    )
-    # Skipped → probe the cached MP4 for duration; ran → use returned value
-    if render_result is not None:
-        source_duration_s = render_result.duration_s
-    else:
-        from smm.source_prep.silence_trim import _probe_duration_s
-        try:
-            source_duration_s = _probe_duration_s(src_video)
-        except Exception as e:
+    with _attach_run_log(run_dir):
+        # 0. Resolve avatar/voice
+        avatar = avatar_id or _DEFAULT_AVATAR_ID
+        voice = voice_id or _DEFAULT_VOICE_ID
+        if not avatar or not voice:
             raise OrchestratorError(
-                stage="render-source", run_dir=run_dir, cause=e,
-            ) from e
-
-    # 2. silence-trim -------------------------------------------------------
-    trimmed_video = run_dir / "trimmed.mp4"
-    trimmed_srt = run_dir / "trimmed.srt"
-    trim_result = None
-    if not skip_silence_trim:
-        def stage_trim():
-            return _trim_silence(src_video, src_srt, trimmed_video, trimmed_srt)
-
-        trim_result = _run_stage(
-            name="silence-trim",
-            artifacts=[trimmed_video, trimmed_srt],
-            run_dir=run_dir, no_cache=no_cache, fn=stage_trim,
-        )
-        # Skipped → reconstruct a TrimResult from the cached files (so the
-        # brief still records trim.applied=True). On skip we don't know the
-        # original removed_total_s; reconstruct just enough for brief shape.
-        if trim_result is None:
-            from smm.source_prep.silence_trim import _probe_duration_s
-            try:
-                new_dur = _probe_duration_s(trimmed_video)
-            except Exception as e:
-                raise OrchestratorError(
-                    stage="silence-trim", run_dir=run_dir, cause=e,
-                ) from e
-            trim_result = TrimResult(
-                out_video=trimmed_video, out_srt=trimmed_srt,
-                removed_total_s=max(0.0, source_duration_s - new_dur),
-                speech_regions=[(0.0, new_dur)],
-                new_duration_s=new_dur,
-                dropped_cue_indices=[],
+                stage="config", run_dir=run_dir,
+                cause=ValueError(
+                    "avatar_id and voice_id are required (no DEFAULT_AVATAR_ID / "
+                    "DEFAULT_VOICE_ID configured in smm.heygen.defaults)"
+                ),
             )
 
-    # 3. extract ------------------------------------------------------------
-    brief_path = run_dir / "brief.yaml"
+        # Copy script into run_dir for provenance.
+        script_dest = run_dir / "script.txt"
+        if not script_dest.exists() or no_cache:
+            shutil.copyfile(script_path, script_dest)
+        script_text = script_path.read_text(encoding="utf-8")
 
-    # Re-extract if trimmed.srt is newer than brief.yaml (Q7 mtime resume).
-    extract_artifacts = [brief_path]
-    if (
-        not no_cache
-        and brief_path.exists()
-        and not skip_silence_trim
-        and trimmed_srt.exists()
-        and trimmed_srt.stat().st_mtime > brief_path.stat().st_mtime
-    ):
-        # Force re-run by passing an empty artifact list.
-        extract_artifacts = [brief_path, run_dir / "_force_reextract"]
+        # 1. render-source ------------------------------------------------------
+        src_video = run_dir / "source.mp4"
+        src_srt = run_dir / "source.srt"
 
-    def stage_extract():
-        srt_for_extract = trimmed_srt if not skip_silence_trim else src_srt
-        cues = parse_srt(srt_for_extract)
-        palette = load_palette()
-        llm = _build_default_llm_client()
-        try:
-            er = _extract(script_text, cues, palette, llm=llm)
-        except ExtractionError:
-            raise
-        brief = _assemble_brief(
-            script=script_text,
-            avatar_id=avatar, voice_id=voice,
-            video_path=src_video, srt_path=src_srt,
-            duration_s=source_duration_s,
-            trim_result=trim_result if not skip_silence_trim else None,
-            extraction=er,
-            aspect_ratio=DEFAULT_ASPECT_RATIO,
+        def stage_render():
+            return _heygen_render(
+                script_text, avatar, voice, run_dir,
+                aspect_ratio=DEFAULT_ASPECT_RATIO,
+            )
+
+        render_result = _run_stage(
+            name="render-source",
+            artifacts=[src_video, src_srt],
+            run_dir=run_dir, no_cache=no_cache, fn=stage_render,
         )
-        save_brief(brief, brief_path)
-        return brief
+        # Skipped → probe the cached MP4 for duration; ran → use returned value
+        if render_result is not None:
+            source_duration_s = render_result.duration_s
+        else:
+            from smm.source_prep.silence_trim import _probe_duration_s
+            try:
+                source_duration_s = _probe_duration_s(src_video)
+            except Exception as e:
+                raise OrchestratorError(
+                    stage="render-source", run_dir=run_dir, cause=e,
+                ) from e
 
-    _run_stage(
-        name="extract",
-        artifacts=extract_artifacts,
-        run_dir=run_dir, no_cache=no_cache, fn=stage_extract,
-    )
+        # 2. silence-trim -------------------------------------------------------
+        trimmed_video = run_dir / "trimmed.mp4"
+        trimmed_srt = run_dir / "trimmed.srt"
+        trim_result = None
+        if not skip_silence_trim:
+            def stage_trim():
+                return _trim_silence(src_video, src_srt, trimmed_video, trimmed_srt)
 
-    # 4. compose ------------------------------------------------------------
-    def stage_compose():
-        return _render_brief(brief_path, out_path)
+            trim_result = _run_stage(
+                name="silence-trim",
+                artifacts=[trimmed_video, trimmed_srt],
+                run_dir=run_dir, no_cache=no_cache, fn=stage_trim,
+            )
+            # Skipped → reconstruct a TrimResult from the cached files (so the
+            # brief still records trim.applied=True). On skip we don't know the
+            # original removed_total_s; reconstruct just enough for brief shape.
+            if trim_result is None:
+                from smm.source_prep.silence_trim import _probe_duration_s
+                try:
+                    new_dur = _probe_duration_s(trimmed_video)
+                except Exception as e:
+                    raise OrchestratorError(
+                        stage="silence-trim", run_dir=run_dir, cause=e,
+                    ) from e
+                trim_result = TrimResult(
+                    out_video=trimmed_video, out_srt=trimmed_srt,
+                    removed_total_s=max(0.0, source_duration_s - new_dur),
+                    speech_regions=[(0.0, new_dur)],
+                    new_duration_s=new_dur,
+                    dropped_cue_indices=[],
+                )
 
-    _run_stage(
-        name="compose",
-        artifacts=[out_path],
-        run_dir=run_dir, no_cache=no_cache, fn=stage_compose,
-    )
-    return out_path
+        # 3. extract ------------------------------------------------------------
+        brief_path = run_dir / "brief.yaml"
+
+        # Re-extract if trimmed.srt is newer than brief.yaml (Q7 mtime resume).
+        extract_artifacts = [brief_path]
+        if (
+            not no_cache
+            and brief_path.exists()
+            and not skip_silence_trim
+            and trimmed_srt.exists()
+            and trimmed_srt.stat().st_mtime > brief_path.stat().st_mtime
+        ):
+            # Force re-run by passing an empty artifact list.
+            extract_artifacts = [brief_path, run_dir / "_force_reextract"]
+
+        def stage_extract():
+            srt_for_extract = trimmed_srt if not skip_silence_trim else src_srt
+            cues = parse_srt(srt_for_extract)
+            palette = load_palette()
+            llm = _build_default_llm_client()
+            try:
+                er = _extract(script_text, cues, palette, llm=llm)
+            except ExtractionError:
+                raise
+            brief = _assemble_brief(
+                script=script_text,
+                avatar_id=avatar, voice_id=voice,
+                video_path=src_video, srt_path=src_srt,
+                duration_s=source_duration_s,
+                trim_result=trim_result if not skip_silence_trim else None,
+                extraction=er,
+                aspect_ratio=DEFAULT_ASPECT_RATIO,
+            )
+            save_brief(brief, brief_path)
+            return brief
+
+        _run_stage(
+            name="extract",
+            artifacts=extract_artifacts,
+            run_dir=run_dir, no_cache=no_cache, fn=stage_extract,
+        )
+
+        # 4. compose ------------------------------------------------------------
+        def stage_compose():
+            return _render_brief(brief_path, out_path)
+
+        _run_stage(
+            name="compose",
+            artifacts=[out_path],
+            run_dir=run_dir, no_cache=no_cache, fn=stage_compose,
+        )
+        return out_path

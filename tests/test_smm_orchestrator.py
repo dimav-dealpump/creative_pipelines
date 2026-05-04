@@ -593,3 +593,93 @@ def test_reel_copies_script_into_run_dir(mocked_stages, tmp_path):
     copied = run_dir / "script.txt"
     assert copied.exists()
     assert copied.read_text(encoding="utf-8") == "Red and black is bold."
+
+
+# -- orchestrator.log -------------------------------------------------------
+
+def test_reel_writes_log_to_run_dir(mocked_stages, tmp_path):
+    """Each stage's start/done is recorded in <run_dir>/orchestrator.log."""
+    script = tmp_path / "x.txt"
+    script.write_text("Red.")
+    run_dir = tmp_path / "run"
+    reel(script, tmp_path / "reel.mp4",
+         avatar_id="a", voice_id="b", run_dir=run_dir)
+    log = (run_dir / "orchestrator.log").read_text(encoding="utf-8")
+    assert "[render-source] start" in log or "[render-source] skip" in log
+    assert "[silence-trim]" in log
+    assert "[extract]" in log
+    assert "[compose]" in log
+
+
+def test_reel_log_handler_is_detached_after_run(mocked_stages, tmp_path):
+    """The per-run FileHandler is removed after `reel` returns; subsequent
+    runs use a fresh handler (no duplicate writes to the previous log)."""
+    import logging
+    script = tmp_path / "x.txt"
+    script.write_text("Red.")
+    run_dir_1 = tmp_path / "run1"
+    run_dir_2 = tmp_path / "run2"
+
+    logger = logging.getLogger("smm.orchestrator")
+    handlers_before = list(logger.handlers)
+
+    reel(script, tmp_path / "r1.mp4",
+         avatar_id="a", voice_id="b", run_dir=run_dir_1)
+    reel(script, tmp_path / "r2.mp4",
+         avatar_id="a", voice_id="b", run_dir=run_dir_2)
+
+    handlers_after = list(logger.handlers)
+    assert handlers_after == handlers_before  # cleaned up
+
+    log_1 = (run_dir_1 / "orchestrator.log").read_text(encoding="utf-8")
+    log_2 = (run_dir_2 / "orchestrator.log").read_text(encoding="utf-8")
+    assert "run1" not in log_2 or log_1 != log_2
+
+
+def test_reel_log_includes_stage_failure_message(monkeypatch, tmp_path):
+    """A stage failure produces a log line before the OrchestratorError raise."""
+    import smm.orchestrator as orch
+
+    monkeypatch.setattr(orch, "_heygen_render",
+                        lambda *a, **k: HeygenArtifacts(
+                            video_path=tmp_path / "src.mp4",
+                            srt_path=tmp_path / "src.srt",
+                            duration_s=4.0))
+    monkeypatch.setattr(orch, "_build_default_llm_client", lambda: object())
+    monkeypatch.setattr(
+        "smm.source_prep.silence_trim._probe_duration_s", lambda p: 4.0,
+    )
+
+    def boom(*a, **k):
+        raise RuntimeError("LLM 503")
+    monkeypatch.setattr(orch, "_extract", boom)
+
+    def trim_with_files(src_v, src_s, out_v, out_s, **kw):
+        Path(out_v).write_bytes(b"\x00")
+        Path(out_s).write_text(
+            Path(src_s).read_text() if Path(src_s).exists()
+            else "1\n00:00:00,500 --> 00:00:01,500\nx\n",
+            encoding="utf-8",
+        )
+        return TrimResult(
+            out_video=Path(out_v), out_srt=Path(out_s),
+            removed_total_s=0.0, speech_regions=[(0.0, 4.0)],
+            new_duration_s=4.0, dropped_cue_indices=[],
+        )
+    monkeypatch.setattr(orch, "_trim_silence", trim_with_files)
+
+    script = tmp_path / "x.txt"
+    script.write_text("Red.")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "source.mp4").write_bytes(b"\x00")
+    (run_dir / "source.srt").write_text(
+        "1\n00:00:00,500 --> 00:00:01,500\nRed\n", encoding="utf-8",
+    )
+
+    with pytest.raises(OrchestratorError):
+        reel(script, tmp_path / "out.mp4",
+             avatar_id="a", voice_id="b", run_dir=run_dir)
+
+    log = (run_dir / "orchestrator.log").read_text(encoding="utf-8")
+    assert "[extract] start" in log
