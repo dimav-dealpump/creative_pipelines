@@ -29,8 +29,14 @@ def load_api_key() -> str:
     if DOTENV_PATH.exists():
         for line in DOTENV_PATH.read_text().splitlines():
             line = line.strip()
+            if not line or line.startswith("#"):
+                continue
             if line.startswith("HEYGEN_API_KEY="):
-                return line.split("=", 1)[1].strip().strip('"').strip("'")
+                value = line.split("=", 1)[1].strip().strip('"').strip("'")
+                if value:
+                    return value
+                # Empty value → fall through to "not set" error below
+                break
     raise HeygenError(
         "HEYGEN_API_KEY not set (checked env and PROJECT_ROOT/.env)"
     )

@@ -35,6 +35,18 @@ def test_load_api_key_missing_raises(monkeypatch, tmp_path):
         _http.load_api_key()
 
 
+def test_load_api_key_dotenv_whitespace_value_treated_as_missing(monkeypatch, tmp_path):
+    """HEYGEN_API_KEY=   in .env should NOT silently become empty x-api-key header."""
+    from smm.heygen import _http
+    from smm.heygen.errors import HeygenError
+    monkeypatch.delenv("HEYGEN_API_KEY", raising=False)
+    env = tmp_path / ".env"
+    env.write_text("HEYGEN_API_KEY=   \n")
+    monkeypatch.setattr(_http, "DOTENV_PATH", env)
+    with pytest.raises(HeygenError, match="HEYGEN_API_KEY"):
+        _http.load_api_key()
+
+
 def test_make_client_injects_x_api_key_header():
     from smm.heygen._http import make_client
     with make_client(api_key="key_abc") as c:
@@ -69,11 +81,15 @@ def test_request_with_retry_retries_5xx_then_succeeds():
             return httpx.Response(503, json={"error": "transient"})
         return httpx.Response(200, json={"ok": True})
 
+    sleeps: list[float] = []
     transport = httpx.MockTransport(handler)
     with httpx.Client(transport=transport) as client:
-        resp = request_with_retry(client, "GET", "https://x.y/z", sleep_fn=lambda _: None)
+        resp = request_with_retry(client, "GET", "https://x.y/z", sleep_fn=sleeps.append)
     assert resp.status_code == 200
     assert calls["n"] == 3
+    # exponential backoff: sleep before retry 1 (1s), then before retry 2 (2s).
+    # No sleep after the (successful) third call.
+    assert sleeps == [1.0, 2.0]
 
 
 def test_request_with_retry_gives_up_after_max_5xx():

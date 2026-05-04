@@ -20,7 +20,7 @@ DEFAULT_RESOLUTION: str = "1080p"
 
 # 5xx retry policy
 MAX_5XX_RETRIES: int = 3
-RETRY_BASE_DELAY_S: float = 1.0  # exponential: 1, 2, 4
+RETRY_BASE_DELAY_S: float = 1.0  # exponential: 1s before retry 1, 2s before retry 2 (no sleep after final attempt)
 
 # Download retry policy
 DOWNLOAD_RETRIES: int = 1  # spec: "Retry once; then raise"
