@@ -78,14 +78,17 @@ def extract(
 ) -> ExtractionResult:
     """Extract color-combo segments from script + SRT cues using `llm`.
 
-    **WARNING (v0.x):** validation steps 3-5 (palette membership, segment
-    shape, cue range coverage) are NOT YET implemented. Do not call this
-    function from production code paths until Tasks 4-5 land. The
-    orchestrator (sub-spec 07) must NOT be wired against this version.
+    Pipeline:
+        1. Build system + user prompts (palette-stable system prompt for caching).
+        2. Call llm.complete; parse JSON; one stricter retry on parse failure.
+        3. Schema validate (`segments` is a non-empty list).
+        4. Per-segment + cross-segment validation (palette, single-cue, contiguity, no-overlap).
+        5. Coverage validation (segments + optional outro fully cover [1, n_cues]).
+        6. Outro validation (cue_range types, text/subtitle length).
 
     Raises:
         ExtractionError: LLM JSON is invalid after one retry, or the result
-            fails schema/color/cue validation.
+            fails schema/color/cue/outro validation.
         NoColorContentError: extractor parsed valid JSON but found zero segments.
     """
     system = build_system_prompt(palette)
@@ -278,13 +281,21 @@ def _build_outro(raw: Any) -> Outro | None:
         raise ExtractionError(
             f"outro: cue_range must be [start, end]; got {cue_range_raw!r}"
         )
+    for x in cue_range_raw:
+        if not isinstance(x, int) or isinstance(x, bool):
+            raise ExtractionError(
+                f"outro: cue_range entries must be int; got {cue_range_raw!r}"
+            )
     text = (raw.get("text") or "").strip() or _DEFAULT_OUTRO_TEXT
     subtitle = (raw.get("cta_subtitle") or "").strip() or _DEFAULT_OUTRO_SUBTITLE
     return Outro(cue_range=list(cue_range_raw), text=text, cta_subtitle=subtitle)
 
 
 def _validate_outro(outro: Outro, *, n_cues: int, last_segment_end: int) -> None:
-    """Length checks for outro text/subtitle. Coverage already enforced upstream."""
+    """Length checks for outro text/subtitle. Coverage already enforced upstream.
+
+    `last_segment_end` is reserved for a future per-field adjacency check.
+    """
     if len(outro.text) > _MAX_OUTRO_TEXT:
         raise ExtractionError(
             f"outro.text too long ({len(outro.text)} > {_MAX_OUTRO_TEXT})"

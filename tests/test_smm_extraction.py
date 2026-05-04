@@ -423,3 +423,18 @@ def test_extract_result_passes_brief_validation():
         compositor=CompositorConfig(),
     )
     validate_brief(brief, palette=load_palette(), srt_cues=cues)
+
+
+def test_extract_outro_bool_cue_range_raises():
+    """Regression: bool cue_range entries on the outro must be rejected."""
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    segments = [
+        {"cue_range": [i, i], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]}
+        for i in range(1, 7)
+    ]
+    bad_outro = {"cue_range": [True, False], "text": "OK", "cta_subtitle": "OK"}
+    llm = FakeLLMClient([_canned_with(segments, outro=bad_outro)])
+    with pytest.raises(ExtractionError, match="cue_range entries must be int"):
+        extract("scr", cues, load_palette(), llm=llm)
