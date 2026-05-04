@@ -1,5 +1,4 @@
-"""SMM CLI. Currently exposes only the `render` subcommand;
-others land with their respective sub-spec implementations."""
+"""SMM CLI. Subcommands: render, extract, render-source, reel, prebake."""
 from __future__ import annotations
 
 import argparse
@@ -30,15 +29,54 @@ def main(argv: list[str] | None = None) -> int:
     p_extract.add_argument("-o", "--out", default=None,
                            help="Output YAML path (default: stdout)")
 
+    p_render_source = sub.add_parser(
+        "render-source",
+        help="HeyGen render + optional silence trim",
+    )
+    p_render_source.add_argument("script", help="Path to script.txt")
+    p_render_source.add_argument("-o", "--out", required=True,
+                                 help="Output run directory")
+    p_render_source.add_argument("--avatar", default=None,
+                                 help="HeyGen avatar_id (else defaults)")
+    p_render_source.add_argument("--voice", default=None,
+                                 help="HeyGen voice_id (else defaults)")
+    p_render_source.add_argument("--skip-silence-trim", action="store_true",
+                                 help="Skip the silence-trim stage")
+
+    p_reel = sub.add_parser("reel",
+                            help="End-to-end: text → reel.mp4")
+    p_reel.add_argument("script", help="Path to script.txt")
+    p_reel.add_argument("-o", "--out", required=True, help="Output mp4 path")
+    p_reel.add_argument("--avatar", default=None, help="HeyGen avatar_id")
+    p_reel.add_argument("--voice", default=None, help="HeyGen voice_id")
+    p_reel.add_argument("--run-dir", default=None,
+                        help="Per-run artifact dir (default: derived from script + date)")
+    p_reel.add_argument("--skip-silence-trim", action="store_true",
+                        help="Bypass the silence-trim stage")
+    p_reel.add_argument("--no-cache", action="store_true",
+                        help="Re-run every stage even if artifacts exist")
+
+    p_prebake = sub.add_parser("prebake",
+                               help="Pre-fill the recolor cache (sub-spec 05; not implemented in v1)")
+    p_prebake.add_argument("colors", help="Path to colors.txt (one 'base contrast' per line)")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "render":
         from smm.cli_render import render_cmd
         return render_cmd(args)
-
     if args.cmd == "extract":
         from smm.cli_extract import extract_cmd
         return extract_cmd(args)
+    if args.cmd == "render-source":
+        from smm.cli_render_source import render_source_cmd
+        return render_source_cmd(args)
+    if args.cmd == "reel":
+        from smm.cli_reel import reel_cmd
+        return reel_cmd(args)
+    if args.cmd == "prebake":
+        from smm.cli_prebake import prebake_cmd
+        return prebake_cmd(args)
     return 1
 
 

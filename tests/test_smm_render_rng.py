@@ -3,9 +3,7 @@ import random
 import sys
 from pathlib import Path
 
-import pytest
-
-from smm.cli_render import _stable_seed
+from smm.render_pipeline import _stable_seed
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SRC_PATH = str(PROJECT_ROOT / "src")
@@ -24,7 +22,7 @@ def test_stable_seed_is_deterministic_across_processes():
     import subprocess
     code = (
         "import sys; sys.path.insert(0, 'src')\n"
-        "from smm.cli_render import _stable_seed\n"
+        "from smm.render_pipeline import _stable_seed\n"
         "class S: pass\n"
         "spec = S(); spec.base='red'; spec.contrast='black'; spec.adj='bold'\n"
         "print(_stable_seed(spec, 10))\n"
