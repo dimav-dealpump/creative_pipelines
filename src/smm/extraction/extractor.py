@@ -44,7 +44,21 @@ class LLMClient(Protocol):
     transport errors. They do NOT parse the response — the extractor owns that.
     """
 
-    def complete(self, *, system: str, user: str) -> str: ...
+    def complete(self, *, system: str, user: str) -> str:
+        """Send system + user prompts to the LLM and return the raw text response.
+
+        Transport errors (HTTP 5xx, timeouts, rate limits) MUST propagate as
+        exceptions and SHOULD be subclasses of RuntimeError. The extractor
+        intentionally does NOT retry on transport errors — only on JSON-parse
+        failures. Implementers handling retries internally should bound them
+        and raise on exhaustion.
+
+        The returned string SHOULD be a JSON object (or be parseable as one
+        after stripping common LLM idioms like ```json fences). Truncated
+        responses raising json.JSONDecodeError will trigger the extractor's
+        one-retry policy.
+        """
+        ...
 
 
 @dataclass
