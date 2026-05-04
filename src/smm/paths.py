@@ -11,3 +11,7 @@ MATTED_MOV = ASSETS / "full_sample_matted.mov"
 OVERLAYS_DIR = ASSETS / "smm" / "combo_overlays"
 CUTOUTS_DIR = ASSETS / "smm" / "models" / "cutouts"
 CARDS_DIR = ASSETS / "smm" / "combo_cards"
+# Where smm.heygen.client.render() writes source.mp4 + source.srt by default.
+# Callers normally pass an explicit out_dir; this constant is the suggested
+# parent for per-reel run directories (e.g. <HEYGEN_RUNS_DIR>/2026-05-04-foo/).
+HEYGEN_RUNS_DIR = ASSETS / "smm" / "runs"
