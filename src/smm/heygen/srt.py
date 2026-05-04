@@ -113,5 +113,13 @@ def write_srt(cues: list[SrtCue], path: Path) -> None:
             f"{c.text}\n"
         )
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text("\n".join(blocks), encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp.write_text("\n".join(blocks), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise

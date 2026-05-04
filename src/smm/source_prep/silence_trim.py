@@ -41,8 +41,9 @@ class TrimResult:
     dropped_cue_indices: list[int]  # 1-based cue indices dropped (rare for HeyGen)
 
 
-_SILENCE_START_RE = re.compile(r"silence_start:\s*(-?\d+\.?\d*)")
-_SILENCE_END_RE = re.compile(r"silence_end:\s*(-?\d+\.?\d*)")
+_FLOAT_RE = r"-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?"
+_SILENCE_START_RE = re.compile(rf"silence_start:\s*({_FLOAT_RE})")
+_SILENCE_END_RE = re.compile(rf"silence_end:\s*({_FLOAT_RE})")
 
 
 def parse_silencedetect_stderr(
@@ -88,5 +89,10 @@ def parse_silencedetect_stderr(
 
     if open_start is not None:
         # Trailing silence at EOF — close at total duration.
+        if open_start > total_duration_s:
+            raise TrimError(
+                f"silencedetect: trailing silence_start ({open_start}) "
+                f"past total_duration_s ({total_duration_s})"
+            )
         regions.append((open_start, total_duration_s))
     return regions

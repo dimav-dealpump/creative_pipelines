@@ -49,6 +49,25 @@ def test_parse_silencedetect_invalid_orders_raise():
         parse_silencedetect_stderr(bad, total_duration_s=10.0)
 
 
+def test_parse_silencedetect_handles_scientific_notation():
+    """ffmpeg may emit short regions in scientific notation; parser must not truncate."""
+    stderr = (
+        "[silencedetect] silence_start: 1e-7\n"
+        "[silencedetect] silence_end: 0.4 | silence_duration: 0.4\n"
+    )
+    regions = parse_silencedetect_stderr(stderr, total_duration_s=10.0)
+    assert len(regions) == 1
+    assert regions[0][0] == pytest.approx(1e-7)
+    assert regions[0][1] == pytest.approx(0.4)
+
+
+def test_parse_silencedetect_trailing_open_past_duration_raises():
+    """Trailing silence_start past total_duration_s indicates stale duration; raise."""
+    stderr = "[silencedetect] silence_start: 8.5\n"
+    with pytest.raises(TrimError, match="past total_duration_s"):
+        parse_silencedetect_stderr(stderr, total_duration_s=5.0)
+
+
 # -- write_srt round-trip ---------------------------------------------------
 
 def test_write_srt_roundtrip(tmp_path):
@@ -65,3 +84,22 @@ def test_write_srt_roundtrip(tmp_path):
 def test_write_srt_empty_raises(tmp_path):
     with pytest.raises(ValueError):
         write_srt([], tmp_path / "x.srt")
+
+
+def test_write_srt_cleans_tmp_on_replace_failure(monkeypatch, tmp_path):
+    """If Path.replace fails, the .tmp file must be cleaned up."""
+    cues = [SrtCue(index=1, start_s=0.0, end_s=1.0, text="x")]
+    out = tmp_path / "out.srt"
+
+    real_replace = Path.replace
+
+    def boom_replace(self, target):
+        raise OSError("simulated cross-device move failure")
+
+    monkeypatch.setattr(Path, "replace", boom_replace)
+    with pytest.raises(OSError):
+        write_srt(cues, out)
+
+    # The .tmp must be gone, and the final path must not exist
+    assert not out.exists()
+    assert not out.with_suffix(".srt.tmp").exists()
