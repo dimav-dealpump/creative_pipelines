@@ -74,3 +74,22 @@ class RecolorCache:
             except TypeError as e:
                 raise CacheError(f"manifest entry {i} malformed: {e}") from e
         return entries
+
+    def lookup(
+        self, *, base: str, contrast: str, prompt_version: int,
+    ) -> list[CacheEntry]:
+        """Return entries matching (base, contrast, prompt_version), sorted by src_idx ascending.
+
+        Older or different-version rows are silently filtered out — they remain on disk
+        for manual inspection / rollback but are not served. See _PROMPT_VERSION docs
+        in pipeline.py.
+        """
+        all_entries = self.load()
+        hits = [
+            e for e in all_entries
+            if e.base == base
+            and e.contrast == contrast
+            and e.prompt_version == prompt_version
+        ]
+        hits.sort(key=lambda e: e.src_idx)
+        return hits
