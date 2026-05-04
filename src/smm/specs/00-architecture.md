@@ -50,7 +50,10 @@ src/smm/
 │   ├── prompts.py               # system prompt with embedded canonical color list
 │   └── gemini_client.py         # GeminiClient (gemini-2.5-flash, JSON-mode)
 ├── heygen/
-│   ├── client.py                # render + poll + download MP4 + SRT
+│   ├── client.py                # render(): POST + poll + download MP4 + SRT
+│   ├── defaults.py              # API_BASE, polling/retry constants, default IDs
+│   ├── errors.py                # HeygenError + 4 subclasses
+│   ├── _http.py                 # internal: httpx.Client factory + load_api_key + 5xx retry
 │   └── srt.py                   # SRT parse helpers (cue index ↔ timestamps)
 ├── source_prep/
 │   ├── silence_trim.py          # ffmpeg silencedetect → cut + retime SRT

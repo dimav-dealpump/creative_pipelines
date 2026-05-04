@@ -1,5 +1,7 @@
 # Sub-spec 02 — HeyGen speaker source
 
+**Status:** implemented 2026-05-04 — see `src/smm/heygen/client.py`. Tests at `tests/test_smm_heygen_*.py`. Sidecar-SRT field name (`subtitle_url`) verified against the live API on 2026-05-04 (memory `project_heygen_v3_srt_sidecar_verified.md`).
+
 **Parent:** `00-architecture.md`
 **Module:** `src/smm/heygen/`
 **Replaces:** manual upload of `assets/full_sample.mp4` + matching SRT.
@@ -26,7 +28,11 @@ def render(
     Writes <out_dir>/source.mp4 and <out_dir>/source.srt.
 
     Raises:
-        HeygenRenderError: API rejection, polling timeout, download failure.
+        HeygenAPIError: 4xx, or 5xx after retries.
+        HeygenPollingTimeoutError: render did not complete within POLL_TIMEOUT_S.
+        HeygenRenderFailedError: status=failed or completed-without-urls.
+        HeygenDownloadError: video/srt download failed after one retry.
+        HeygenError: ffprobe / API-key / unexpected payload (base; catch this for any of the above).
     """
 
 @dataclass
@@ -91,10 +97,10 @@ tests/integration/test_heygen_real.py
 
 | Failure | Behavior |
 |---|---|
-| API 4xx (bad avatar_id, malformed script) | Raise immediately with status + body |
-| API 5xx | Three retries with backoff; then raise |
-| Polling exceeds 5 min | Raise (don't infinite-loop) |
-| `subtitle_url` missing | Raise `HeygenRenderError`. ASR fallback deferred to v2. |
-| Download interrupted | Retry once; then raise |
+| API 4xx (bad avatar_id, malformed script) | Raise `HeygenAPIError` immediately with status + body |
+| API 5xx | Three retries with backoff; then raise `HeygenAPIError` |
+| Polling exceeds 5 min | Raise `HeygenPollingTimeoutError` (don't infinite-loop) |
+| `subtitle_url` missing | Raise `HeygenRenderFailedError`. ASR fallback deferred to v2. |
+| Download interrupted | Retry once; then raise `HeygenDownloadError` |
 
 Run directory survives — partial downloads can be inspected and re-attempted manually.
