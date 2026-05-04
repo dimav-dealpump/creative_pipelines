@@ -316,3 +316,110 @@ def test_extract_with_surrounding_whitespace():
     result = extract("dummy script", cues, load_palette(), llm=llm)
     assert len(result.segments) == 6
     assert len(llm.calls) == 1
+
+
+def test_extract_outro_text_defaults_when_missing():
+    """LLM omits `text` → extractor injects FIND YOUR STYLE."""
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    segments = [
+        {"cue_range": [i, i], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]}
+        for i in range(1, 7)
+    ]
+    bad_outro = {"cue_range": [7, 8], "cta_subtitle": "DO IT"}  # no text
+    llm = FakeLLMClient([_canned_with(segments, outro=bad_outro)])
+    result = extract("scr", cues, load_palette(), llm=llm)
+    assert result.outro is not None
+    assert result.outro.text == "FIND YOUR STYLE"
+    assert result.outro.cta_subtitle == "DO IT"
+
+
+def test_extract_outro_subtitle_defaults_when_missing():
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    segments = [
+        {"cue_range": [i, i], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]}
+        for i in range(1, 7)
+    ]
+    bad_outro = {"cue_range": [7, 8], "text": "GO!"}  # no cta_subtitle
+    llm = FakeLLMClient([_canned_with(segments, outro=bad_outro)])
+    result = extract("scr", cues, load_palette(), llm=llm)
+    assert result.outro is not None
+    assert result.outro.text == "GO!"
+    assert result.outro.cta_subtitle == 'COMMENT  "QUIZ"  →  BIO'
+
+
+def test_extract_outro_text_too_long_raises():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    segments = [
+        {"cue_range": [i, i], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]}
+        for i in range(1, 7)
+    ]
+    bad_outro = {"cue_range": [7, 8], "text": "X" * 41,
+                 "cta_subtitle": "OK"}
+    llm = FakeLLMClient([_canned_with(segments, outro=bad_outro)])
+    with pytest.raises(ExtractionError, match="too long"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_outro_subtitle_too_long_raises():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    segments = [
+        {"cue_range": [i, i], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]}
+        for i in range(1, 7)
+    ]
+    bad_outro = {"cue_range": [7, 8], "text": "OK",
+                 "cta_subtitle": "x" * 61}
+    llm = FakeLLMClient([_canned_with(segments, outro=bad_outro)])
+    with pytest.raises(ExtractionError, match="cta_subtitle"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_outro_misplaced_raises():
+    """Outro cue_range that doesn't immediately follow last segment is invalid."""
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    segments = [
+        {"cue_range": [i, i], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]}
+        for i in range(1, 5)
+    ]
+    bad_outro = {"cue_range": [7, 8], "text": "OK", "cta_subtitle": "OK"}  # gap at 5,6
+    llm = FakeLLMClient([_canned_with(segments, outro=bad_outro)])
+    with pytest.raises(ExtractionError, match="cover|fully"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_result_passes_brief_validation():
+    """Wire ExtractionResult into a Brief and validate it. Smoke test for the orchestrator path."""
+    from smm.brief import (
+        Brief, CompositorConfig, HeygenConfig, Source, SourceArtifacts,
+        validate_brief,
+    )
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    llm = FakeLLMClient([_load_canned("canned_response_happy.json")])
+    result = extract("scr", cues, load_palette(), llm=llm)
+
+    brief = Brief(
+        schema_version=1,
+        source=Source(
+            script="scr",
+            heygen=HeygenConfig(avatar_id="a", voice_id="v"),
+            artifacts=SourceArtifacts(
+                video_path=str(FIXTURE_DIR / "full_sample.mp4"),
+                srt_path=str(FIXTURE_DIR / "full_sample.srt"),
+                duration_s=33.802,
+            ),
+        ),
+        segments=result.segments,
+        outro=result.outro,
+        compositor=CompositorConfig(),
+    )
+    validate_brief(brief, palette=load_palette(), srt_cues=cues)

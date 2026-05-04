@@ -284,5 +284,12 @@ def _build_outro(raw: Any) -> Outro | None:
 
 
 def _validate_outro(outro: Outro, *, n_cues: int, last_segment_end: int) -> None:
-    """Stub for Task 5 (length checks). _validate_coverage already enforces placement."""
-    return
+    """Length checks for outro text/subtitle. Coverage already enforced upstream."""
+    if len(outro.text) > _MAX_OUTRO_TEXT:
+        raise ExtractionError(
+            f"outro.text too long ({len(outro.text)} > {_MAX_OUTRO_TEXT})"
+        )
+    if len(outro.cta_subtitle) > _MAX_OUTRO_SUBTITLE:
+        raise ExtractionError(
+            f"outro.cta_subtitle too long ({len(outro.cta_subtitle)} > {_MAX_OUTRO_SUBTITLE})"
+        )
