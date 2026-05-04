@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from smm.brief import Half, Outro, Segment
 from smm.heygen.srt import parse_srt
 from smm.pantone import load_palette
@@ -96,8 +98,7 @@ def test_extract_invalid_json_fails_after_retry():
     from smm.extraction import ExtractionError, extract
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
     llm = FakeLLMClient(["not json", "still not json"])
-    import pytest as _pytest
-    with _pytest.raises(ExtractionError, match="JSON"):
+    with pytest.raises(ExtractionError, match="JSON"):
         extract("dummy script", cues, load_palette(), llm=llm)
     assert len(llm.calls) == 2
 
@@ -106,13 +107,16 @@ def test_extract_no_segments_raises_no_color_content():
     from smm.extraction import NoColorContentError, extract
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
     llm = FakeLLMClient(['{"segments": []}'])
-    import pytest as _pytest
-    with _pytest.raises(NoColorContentError):
+    with pytest.raises(NoColorContentError):
         extract("script with no colors", cues, load_palette(), llm=llm)
 
 
 def test_extract_outro_missing_cue_range_raises_extraction_error():
-    """Regression: bare KeyError must not escape extract()."""
+    """Regression: bare KeyError must not escape extract().
+
+    Note: Added beyond Task 3 plan scope after KeyError observed during dev;
+    outro defensive parsing is formally Task 5.
+    """
     from smm.extraction import ExtractionError, extract
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
     bad_payload = json.dumps({
@@ -126,12 +130,8 @@ def test_extract_outro_missing_cue_range_raises_extraction_error():
         "outro": {"text": "FIND YOUR STYLE", "cta_subtitle": "OK"},  # cue_range missing
     })
     llm = FakeLLMClient([bad_payload])
-    import pytest as _pytest
-    with _pytest.raises(ExtractionError, match="outro"):
+    with pytest.raises(ExtractionError, match="outro"):
         extract("scr", cues, load_palette(), llm=llm)
-
-
-import pytest
 
 
 def _canned_with(segments: list, outro: dict | None = None) -> str:
