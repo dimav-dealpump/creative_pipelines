@@ -10,8 +10,11 @@ reads PNGs directly via paths returned from RecolorCache.lookup().
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
+
+from PIL import Image
 
 
 class CacheError(RuntimeError):
@@ -93,3 +96,98 @@ class RecolorCache:
         ]
         hits.sort(key=lambda e: e.src_idx)
         return hits
+
+    @staticmethod
+    def _validate_color_key(name: str, *, field: str) -> None:
+        if not name or "_" in name or " " in name or name != name.lower():
+            raise CacheError(
+                f"invalid {field} {name!r}: must be lower-case, no underscores, no whitespace"
+            )
+
+    def write_entry(
+        self,
+        *,
+        rematted_rgba: Image.Image,
+        base: str,
+        contrast: str,
+        src_idx: int,
+        src_cutout_path: str,
+        gemini_model: str,
+        prompt_version: int,
+    ) -> CacheEntry:
+        """Atomically write the PNG + append a manifest row.
+
+        Pre-conditions enforced here (caller is the recolor pipeline, not user input):
+          * rematted_rgba.mode == "RGBA"  — caller must have run RVM
+          * base / contrast: lower-case palette keys, no `_` (used as key separator)
+          * src_idx >= 1
+        """
+        if rematted_rgba.mode != "RGBA":
+            raise CacheError(
+                f"rematted_rgba must be mode 'RGBA' (got {rematted_rgba.mode!r}); "
+                f"the cache invariant is that every PNG has an alpha channel"
+            )
+        self._validate_color_key(base, field="base")
+        self._validate_color_key(contrast, field="contrast")
+        if src_idx < 1:
+            raise CacheError(f"src_idx must be >= 1; got {src_idx}")
+
+        key = f"{base}__{contrast}__{src_idx:02d}"
+        sub_dir_rel = f"{base}__{contrast}"
+        png_rel = f"{sub_dir_rel}/{src_idx:02d}.png"
+        png_abs = self.cache_dir / sub_dir_rel / f"{src_idx:02d}.png"
+        png_abs.parent.mkdir(parents=True, exist_ok=True)
+
+        # Atomic PNG write via .tmp + replace.
+        tmp_png = png_abs.with_suffix(png_abs.suffix + ".tmp")
+        try:
+            rematted_rgba.save(tmp_png, format="PNG")
+        except OSError as e:
+            if tmp_png.exists():
+                try:
+                    tmp_png.unlink()
+                except OSError:
+                    pass
+            raise CacheError(f"failed to write {tmp_png}: {e}") from e
+        try:
+            tmp_png.replace(png_abs)
+        except OSError as e:
+            if tmp_png.exists():
+                try:
+                    tmp_png.unlink()
+                except OSError:
+                    pass
+            raise CacheError(f"failed to atomic-rename {tmp_png} -> {png_abs}: {e}") from e
+
+        entry = CacheEntry(
+            key=key,
+            base=base,
+            contrast=contrast,
+            src_idx=src_idx,
+            src_cutout_path=src_cutout_path,
+            output_path=png_rel,
+            gemini_model=gemini_model,
+            rematted=True,
+            created_at=datetime.now(tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            prompt_version=prompt_version,
+        )
+
+        # Atomic manifest rewrite via .tmp + replace.
+        existing = self.load()
+        existing.append(entry)
+        manifest_rows = [asdict(e) for e in existing]
+        tmp_manifest = self.manifest_path.with_suffix(self.manifest_path.suffix + ".tmp")
+        try:
+            tmp_manifest.write_text(json.dumps(manifest_rows, indent=2), encoding="utf-8")
+            tmp_manifest.replace(self.manifest_path)
+        except OSError as e:
+            if tmp_manifest.exists():
+                try:
+                    tmp_manifest.unlink()
+                except OSError:
+                    pass
+            # If the manifest write fails AFTER the PNG was committed, the PNG
+            # becomes an orphan. Acceptable: lookup() ignores PNGs without a row.
+            raise CacheError(f"failed to write manifest {self.manifest_path}: {e}") from e
+
+        return entry

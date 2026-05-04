@@ -10,6 +10,7 @@ from pathlib import Path
 import dataclasses
 
 import pytest
+from PIL import Image
 
 from smm.recolor.cache import CacheEntry, CacheError, RecolorCache
 
@@ -103,3 +104,85 @@ def test_load_malformed_manifest_raises(tmp_path):
     (tmp_path / "manifest.json").write_text("{ not json ]", encoding="utf-8")
     with pytest.raises(CacheError):
         RecolorCache(tmp_path).load()
+
+
+def _make_rgba(size=(8, 8), color=(0, 83, 156, 255)) -> Image.Image:
+    return Image.new("RGBA", size, color)
+
+
+def test_write_entry_creates_png_and_manifest(tmp_path):
+    cache = RecolorCache(tmp_path)
+    img = _make_rgba()
+    entry = cache.write_entry(
+        rematted_rgba=img,
+        base="blue", contrast="white", src_idx=3,
+        src_cutout_path="assets/smm/models/cutouts/1000083221.png",
+        gemini_model="gemini-2.5-flash-image",
+        prompt_version=1,
+    )
+    # PNG written under <base>__<contrast>/NN.png
+    expected_png = tmp_path / "blue__white" / "03.png"
+    assert expected_png.is_file()
+    # PNG round-trips as RGBA (alpha preserved)
+    loaded = Image.open(expected_png)
+    assert loaded.mode == "RGBA"
+    assert loaded.size == (8, 8)
+    # Manifest persisted with one entry
+    manifest_rows = json.loads((tmp_path / "manifest.json").read_text())
+    assert len(manifest_rows) == 1
+    assert manifest_rows[0]["key"] == "blue__white__03"
+    assert manifest_rows[0]["base"] == "blue"
+    assert manifest_rows[0]["contrast"] == "white"
+    assert manifest_rows[0]["src_idx"] == 3
+    assert manifest_rows[0]["rematted"] is True
+    assert manifest_rows[0]["prompt_version"] == 1
+    assert manifest_rows[0]["gemini_model"] == "gemini-2.5-flash-image"
+    # created_at is ISO-8601 UTC ending Z
+    assert manifest_rows[0]["created_at"].endswith("Z")
+    # Returned dataclass matches manifest row
+    assert entry.key == "blue__white__03"
+    assert entry.output_path == "blue__white/03.png" or entry.output_path.endswith("blue__white/03.png")
+
+
+def test_write_entry_rejects_non_rgba(tmp_path):
+    cache = RecolorCache(tmp_path)
+    rgb = Image.new("RGB", (8, 8), (255, 0, 0))
+    with pytest.raises(CacheError, match="RGBA"):
+        cache.write_entry(
+            rematted_rgba=rgb, base="red", contrast="black", src_idx=1,
+            src_cutout_path="x", gemini_model="g", prompt_version=1,
+        )
+
+
+def test_write_entry_appends_to_existing_manifest(tmp_path):
+    cache = RecolorCache(tmp_path)
+    cache.write_entry(
+        rematted_rgba=_make_rgba(), base="red", contrast="black", src_idx=1,
+        src_cutout_path="x", gemini_model="g", prompt_version=1,
+    )
+    cache.write_entry(
+        rematted_rgba=_make_rgba(), base="red", contrast="black", src_idx=2,
+        src_cutout_path="x", gemini_model="g", prompt_version=1,
+    )
+    rows = json.loads((tmp_path / "manifest.json").read_text())
+    assert len(rows) == 2
+    assert {r["src_idx"] for r in rows} == {1, 2}
+
+
+def test_write_entry_invalid_color_key_with_underscore_raises(tmp_path):
+    cache = RecolorCache(tmp_path)
+    with pytest.raises(CacheError, match="invalid"):
+        cache.write_entry(
+            rematted_rgba=_make_rgba(), base="bad_name", contrast="black", src_idx=1,
+            src_cutout_path="x", gemini_model="g", prompt_version=1,
+        )
+
+
+def test_lookup_after_write_round_trip(tmp_path):
+    cache = RecolorCache(tmp_path)
+    cache.write_entry(
+        rematted_rgba=_make_rgba(), base="pink", contrast="navy", src_idx=4,
+        src_cutout_path="x", gemini_model="g", prompt_version=1,
+    )
+    hits = cache.lookup(base="pink", contrast="navy", prompt_version=1)
+    assert len(hits) == 1 and hits[0].src_idx == 4
