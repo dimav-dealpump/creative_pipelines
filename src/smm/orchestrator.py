@@ -48,7 +48,7 @@ def _slugify(text: str, *, max_len: int = 80) -> str:
 
 
 def _today_iso() -> str:
-    """`YYYY-MM-DD` for today (UTC). Wrapped so tests can monkeypatch."""
+    """`YYYY-MM-DD` for today in the local timezone. Wrapped so tests can monkeypatch."""
     return _dt.date.today().isoformat()
 
 
