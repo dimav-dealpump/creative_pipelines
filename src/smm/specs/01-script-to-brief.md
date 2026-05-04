@@ -22,7 +22,8 @@ class ExtractionResult:
 def extract(
     script: str,
     srt_cues: list[SrtCue],
-    pantone_colors: dict[str, str],   # canonical name → hex (validation set)
+    palette: Palette,                 # canonical color set; exposes __contains__,
+                                      # so validation set semantics are unchanged.
 ) -> ExtractionResult:
     """Extract color-combo segments from a script + SRT cues.
 

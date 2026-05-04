@@ -48,6 +48,31 @@
 
 ---
 
+## Task 0: Spec corrections preamble
+
+This plan was written against an earlier snapshot of `src/smm/specs/01-script-to-brief.md`. Subsequent deep tech reviews surfaced spec/plan defects that were fixed out-of-band. Future executions of this plan should re-read the spec freshly rather than relying on what is captured below.
+
+**Already applied in commit `fbf81b2` (deep-review fixes round 1):**
+- C1 — Sub-spec 01 contiguity wording (segments must start at cue 1 and be contiguous; no gaps).
+- I1 — Probe verdict reflected in spec.
+- I2 — `caption_url` → `subtitle_url` rename across spec.
+
+**Applied by this cleanup (deep-review fixes round 2):**
+- Spec correction #1 — `pantone_colors: dict[str, str]` → `palette: Palette` in the public API signature.
+- I8 — `_parse_json` now strips ```json fences before parsing.
+- I7 — `LLMClient.complete` Protocol docstring sharpened (transport-error contract).
+- I5 — `extract()` docstring carries a v0.x WARNING that validation is incomplete; orchestrator must not be wired.
+- I4 — `import pytest` hoisted to module scope in `tests/test_smm_extraction.py`.
+- I3 — AnthropicClient model rationale added to Task 6 step 5.
+- Spec correction #7 — Task 4 gains positive contiguity tests (success path, not just negatives).
+
+**Deferred (separate follow-up branch):**
+- I6 — Frozen-dataclass ratchet on `src/smm/brief.py` value objects (Half / Segment / Outro / Brief). Tracked at `~/.claude/projects/.../memory/project_smm_brief_freeze_followup.md`.
+
+> **Reminder for future agents:** Re-read `src/smm/specs/01-script-to-brief.md` from disk before starting any task. Do not rely on the spec text quoted in this plan.
+
+---
+
 ## Task 1: Module scaffold + types + LLMClient protocol
 
 **Files:**
@@ -941,6 +966,58 @@ def test_extract_halves_must_be_length_two():
     llm = FakeLLMClient([bad])
     with pytest.raises(ExtractionError, match="halves"):
         extract("scr", cues, load_palette(), llm=llm)
+
+
+# --- Positive contiguity tests (spec correction #7) ---
+# Document the happy path of contiguity validation, complementing
+# the negative tests above (gap, overlap, out-of-bounds, non-1 start).
+# Note: the existing fixture full_sample.srt is 8 cues; these positive
+# tests use a smaller in-memory cue list so they can stand alone.
+
+
+def test_validate_coverage_contiguous_with_outro_succeeds():
+    """Segments [1,1] [2,2] + outro [3,3] for a 3-cue SRT — happy path."""
+    from smm.extraction import extract
+    # Use first 3 cues from the fixture (load all, then truncate)
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")[:3]
+    payload = _canned_with(
+        [
+            {"cue_range": [1, 1], "base": "red",
+             "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]},
+            {"cue_range": [2, 2], "base": "blue",
+             "halves": [{"contrast": "white", "adj": "x"}, {"contrast": "brown", "adj": "y"}]},
+        ],
+        outro={"cue_range": [3, 3], "text": "FIND YOUR STYLE", "cta_subtitle": "OK"},
+    )
+    llm = FakeLLMClient([payload])
+    result = extract("scr", cues, load_palette(), llm=llm)
+    assert len(result.segments) == 2
+    assert result.outro is not None
+    assert result.outro.cue_range == [3, 3]
+
+
+def test_validate_coverage_contiguous_no_outro_succeeds():
+    """Segments cover [1, n_cues] without outro — happy path of "last segment runs to end".
+
+    Spec correction #7 originally specified `[1,1] [2,3]` for a 3-cue SRT, but
+    v1 contract enforces `cue_range[start] == cue_range[end]` for every segment.
+    The equivalent positive shape under v1 is N consecutive single-cue segments
+    covering all cues.
+    """
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")[:3]
+    payload = _canned_with([
+        {"cue_range": [1, 1], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]},
+        {"cue_range": [2, 2], "base": "blue",
+         "halves": [{"contrast": "white", "adj": "x"}, {"contrast": "brown", "adj": "y"}]},
+        {"cue_range": [3, 3], "base": "yellow",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "white", "adj": "y"}]},
+    ])
+    llm = FakeLLMClient([payload])
+    result = extract("scr", cues, load_palette(), llm=llm)
+    assert len(result.segments) == 3
+    assert result.outro is None
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -1459,6 +1536,10 @@ Run: `PYTHONPATH=src pytest tests/test_smm_anthropic_client.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'smm.extraction.anthropic_client'` (the `RUN_EXTERNAL` smoke test is skipped).
 
 - [ ] **Step 5: Implement AnthropicClient**
+
+> **Model rationale:** Claude Opus 4.7 selected because it's the latest Claude
+> family member as of 2026-05; revisit when 4.8 ships. Per memory: model IDs
+> are stable strings, not aliases.
 
 Create `src/smm/extraction/anthropic_client.py`:
 
