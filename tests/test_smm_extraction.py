@@ -129,3 +129,154 @@ def test_extract_outro_missing_cue_range_raises_extraction_error():
     import pytest as _pytest
     with _pytest.raises(ExtractionError, match="outro"):
         extract("scr", cues, load_palette(), llm=llm)
+
+
+import pytest
+
+
+def _canned_with(segments: list, outro: dict | None = None) -> str:
+    obj: dict = {"segments": segments}
+    if outro is not None:
+        obj["outro"] = outro
+    return json.dumps(obj)
+
+
+def test_extract_unknown_color_in_base_raises():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with([
+        {
+            "cue_range": [1, 1],
+            "base": "chartreuse",
+            "halves": [
+                {"contrast": "black", "adj": "bold"},
+                {"contrast": "cream", "adj": "elegant"},
+            ],
+        }
+    ])
+    llm = FakeLLMClient([bad])
+    with pytest.raises(ExtractionError, match="chartreuse"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_unknown_color_in_contrast_raises():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with([
+        {
+            "cue_range": [1, 1],
+            "base": "red",
+            "halves": [
+                {"contrast": "chartreuse", "adj": "bold"},
+                {"contrast": "cream", "adj": "elegant"},
+            ],
+        }
+    ])
+    llm = FakeLLMClient([bad])
+    with pytest.raises(ExtractionError, match="chartreuse"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_multi_cue_segment_raises():
+    """v1 contract: cue_range[start] == cue_range[end] for every segment."""
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with([
+        {
+            "cue_range": [1, 2],
+            "base": "red",
+            "halves": [
+                {"contrast": "black", "adj": "bold"},
+                {"contrast": "cream", "adj": "elegant"},
+            ],
+        }
+    ])
+    llm = FakeLLMClient([bad])
+    with pytest.raises(ExtractionError, match="single|one cue"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_cue_range_out_of_bounds_raises():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with([
+        {
+            "cue_range": [99, 99],
+            "base": "red",
+            "halves": [
+                {"contrast": "black", "adj": "bold"},
+                {"contrast": "cream", "adj": "elegant"},
+            ],
+        }
+    ])
+    llm = FakeLLMClient([bad])
+    with pytest.raises(ExtractionError, match="bounds|out of"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_overlapping_cue_ranges_raises():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with([
+        {"cue_range": [1, 1], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]},
+        {"cue_range": [1, 1], "base": "blue",
+         "halves": [{"contrast": "white", "adj": "x"}, {"contrast": "brown", "adj": "y"}]},
+    ])
+    llm = FakeLLMClient([bad])
+    with pytest.raises(ExtractionError, match="overlap"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_gap_in_cue_ranges_raises():
+    """Segments cover [1,1] and [3,3] but not [2,2] and no outro covers it → error."""
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with([
+        {"cue_range": [1, 1], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]},
+        {"cue_range": [3, 3], "base": "blue",
+         "halves": [{"contrast": "white", "adj": "x"}, {"contrast": "brown", "adj": "y"}]},
+    ])
+    llm = FakeLLMClient([bad])
+    with pytest.raises(ExtractionError, match="gap|coverage|uncovered"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_first_segment_must_start_at_cue_one():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with([
+        {"cue_range": [2, 2], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]},
+    ])
+    llm = FakeLLMClient([bad])
+    with pytest.raises(ExtractionError, match="cue 1|start|coverage"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_segments_running_to_end_no_outro_ok():
+    """Segments cover all 8 cues, no outro → valid."""
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    segments = [
+        {"cue_range": [i, i], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"}, {"contrast": "cream", "adj": "y"}]}
+        for i in range(1, 9)
+    ]
+    llm = FakeLLMClient([_canned_with(segments)])
+    result = extract("scr", cues, load_palette(), llm=llm)
+    assert len(result.segments) == 8
+    assert result.outro is None
+
+
+def test_extract_halves_must_be_length_two():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with([
+        {"cue_range": [1, 1], "base": "red",
+         "halves": [{"contrast": "black", "adj": "bold"}]},  # only one half
+    ])
+    llm = FakeLLMClient([bad])
+    with pytest.raises(ExtractionError, match="halves"):
+        extract("scr", cues, load_palette(), llm=llm)

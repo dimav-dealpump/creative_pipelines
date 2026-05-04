@@ -97,15 +97,7 @@ def _parse_json(raw: str) -> Any:
 def _build_result(
     data: dict[str, Any], *, palette: Palette, n_cues: int,
 ) -> ExtractionResult:
-    """Convert parsed JSON dict → ExtractionResult, raising on validation error.
-
-    Validation order:
-      1. schema (presence + shape of `segments`)
-      2. zero-segment short-circuit → NoColorContentError
-      3. per-segment field validation (cue_range, halves, colors)  [Task 4]
-      4. cross-segment validation (single-cue, contiguity, no-overlap, coverage) [Task 4]
-      5. outro (defaults, length, cue placement)  [Task 5]
-    """
+    """Convert parsed JSON dict → ExtractionResult, raising on validation error."""
     if not isinstance(data, dict):
         raise ExtractionError(f"top-level JSON must be an object; got {type(data).__name__}")
     raw_segments = data.get("segments")
@@ -114,26 +106,117 @@ def _build_result(
     if len(raw_segments) == 0:
         raise NoColorContentError("LLM emitted zero segments — script may have no color mentions")
 
-    segments: list[Segment] = []
-    for i, s in enumerate(raw_segments):
-        if not isinstance(s, dict):
-            raise ExtractionError(f"segment {i}: must be an object; got {type(s).__name__}")
-        try:
-            cue_range = list(s["cue_range"])
-            base = s["base"]
-            halves_raw = s["halves"]
-        except KeyError as e:
-            raise ExtractionError(f"segment {i}: missing required field {e}") from e
-        if not isinstance(halves_raw, list):
-            raise ExtractionError(f"segment {i}: `halves` must be a list")
-        halves = [_build_half(h, seg_idx=i, half_idx=j) for j, h in enumerate(halves_raw)]
-        segments.append(Segment(cue_range=cue_range, base=base, halves=halves))
-
+    segments = [_build_segment(s, idx=i) for i, s in enumerate(raw_segments)]
     try:
         outro = _build_outro(data.get("outro"))
     except KeyError as e:
         raise ExtractionError(f"outro: missing required field {e}") from e
+
+    _validate_segments(segments, palette=palette, n_cues=n_cues)
+    _validate_coverage(segments, outro=outro, n_cues=n_cues)
+    if outro is not None:
+        _validate_outro(outro, n_cues=n_cues, last_segment_end=segments[-1].cue_range[1])
+
     return ExtractionResult(segments=segments, outro=outro)
+
+
+def _build_segment(s: Any, *, idx: int) -> Segment:
+    if not isinstance(s, dict):
+        raise ExtractionError(f"segment {idx}: must be an object; got {type(s).__name__}")
+    try:
+        cue_range_raw = s["cue_range"]
+        base = s["base"]
+        halves_raw = s["halves"]
+    except KeyError as e:
+        raise ExtractionError(f"segment {idx}: missing required field {e}") from e
+    if not isinstance(cue_range_raw, list) or len(cue_range_raw) != 2:
+        raise ExtractionError(
+            f"segment {idx}: cue_range must be [start, end]; got {cue_range_raw!r}"
+        )
+    if not isinstance(halves_raw, list):
+        raise ExtractionError(f"segment {idx}: `halves` must be a list")
+    halves = [_build_half(h, seg_idx=idx, half_idx=j) for j, h in enumerate(halves_raw)]
+    return Segment(cue_range=list(cue_range_raw), base=base, halves=halves)
+
+
+def _validate_segments(
+    segments: list[Segment], *, palette: Palette, n_cues: int,
+) -> None:
+    """Per-segment + cross-segment validation (palette, single-cue, ordering, no-overlap)."""
+    prev_end = 0
+    for i, seg in enumerate(segments):
+        # color membership
+        if seg.base not in palette:
+            raise ExtractionError(
+                f"segment {i}: base color {seg.base!r} not in canonical palette"
+            )
+        for j, h in enumerate(seg.halves):
+            if h.contrast not in palette:
+                raise ExtractionError(
+                    f"segment {i} half {j}: contrast {h.contrast!r} not in canonical palette"
+                )
+        # halves length (v1: exactly 2)
+        if len(seg.halves) != 2:
+            raise ExtractionError(
+                f"segment {i}: halves must be length 2; got {len(seg.halves)}"
+            )
+        # cue_range entries: int (not bool)
+        a, b = seg.cue_range
+        for x in (a, b):
+            if not isinstance(x, int) or isinstance(x, bool):
+                raise ExtractionError(
+                    f"segment {i}: cue_range entries must be int; got {seg.cue_range!r}"
+                )
+        # bounds
+        if a < 1 or b > n_cues:
+            raise ExtractionError(
+                f"segment {i}: cue_range {seg.cue_range} out of bounds "
+                f"(valid range is [1, {n_cues}])"
+            )
+        # single-cue v1 contract
+        if a != b:
+            raise ExtractionError(
+                f"segment {i}: cue_range {seg.cue_range} spans multiple cues; "
+                f"v1 requires every segment to be exactly one cue (start == end)"
+            )
+        # ordering / overlap
+        if a <= prev_end:
+            raise ExtractionError(
+                f"segment {i}: cue_range {seg.cue_range} overlaps previous "
+                f"(previous ended at {prev_end})"
+            )
+        prev_end = b
+
+
+def _validate_coverage(
+    segments: list[Segment], *, outro: Outro | None, n_cues: int,
+) -> None:
+    """No gaps in [1, n_cues] between segments + (optional) outro."""
+    expected = 1
+    for i, seg in enumerate(segments):
+        a, _ = seg.cue_range
+        if a != expected:
+            raise ExtractionError(
+                f"segment {i}: cue_range starts at {a} but expected {expected}; "
+                f"segments must start at cue 1 and be contiguous (no gaps)"
+            )
+        expected = seg.cue_range[1] + 1
+    # `expected` now points at the cue immediately after the last segment.
+    last_covered = expected - 1
+    if outro is None:
+        if last_covered != n_cues:
+            raise ExtractionError(
+                f"segments cover cues 1..{last_covered}; "
+                f"need either segments through cue {n_cues} or an outro covering "
+                f"cues {expected}..{n_cues}"
+            )
+    else:
+        oa, ob = outro.cue_range
+        if oa != expected or ob != n_cues:
+            raise ExtractionError(
+                f"outro cue_range {outro.cue_range} must be "
+                f"[{expected}, {n_cues}] to fully cover the timeline"
+            )
 
 
 def _build_half(h: Any, *, seg_idx: int, half_idx: int) -> Half:
@@ -150,12 +233,21 @@ def _build_half(h: Any, *, seg_idx: int, half_idx: int) -> Half:
 
 
 def _build_outro(raw: Any) -> Outro | None:
-    """Stub for Task 3; full validation lands in Task 5."""
+    """Build Outro with default text/subtitle if missing. Full validation in _validate_outro (Task 5)."""
     if raw is None:
         return None
     if not isinstance(raw, dict):
         raise ExtractionError(f"`outro` must be an object or null; got {type(raw).__name__}")
-    cue_range = list(raw["cue_range"])  # KeyError caught by _build_result and re-raised as ExtractionError
-    text = raw.get("text") or _DEFAULT_OUTRO_TEXT
-    subtitle = raw.get("cta_subtitle") or _DEFAULT_OUTRO_SUBTITLE
-    return Outro(cue_range=cue_range, text=text, cta_subtitle=subtitle)
+    cue_range_raw = raw["cue_range"]  # KeyError caught by _build_result and re-raised as ExtractionError
+    if not isinstance(cue_range_raw, list) or len(cue_range_raw) != 2:
+        raise ExtractionError(
+            f"outro: cue_range must be [start, end]; got {cue_range_raw!r}"
+        )
+    text = (raw.get("text") or "").strip() or _DEFAULT_OUTRO_TEXT
+    subtitle = (raw.get("cta_subtitle") or "").strip() or _DEFAULT_OUTRO_SUBTITLE
+    return Outro(cue_range=list(cue_range_raw), text=text, cta_subtitle=subtitle)
+
+
+def _validate_outro(outro: Outro, *, n_cues: int, last_segment_end: int) -> None:
+    """Stub for Task 5 (length checks). _validate_coverage already enforces placement."""
+    return
