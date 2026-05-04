@@ -199,7 +199,7 @@ External-API tests (HeyGen, Gemini) live behind `RUN_EXTERNAL=1` — not in defa
 | 4 | Pantone card generator (port) | `04-pantone-cards.md` | implemented via bootstrap (`9325d3a`) — spec doc only |
 | 5 | Color-matched models (Gemini+cache) | `05-color-matched-models.md` | not started |
 | 6 | Compositor (port + extend with R3/R5) | `06-compositor.md` | port implemented via bootstrap (`9325d3a`); R3/R5 extensions not started |
-| 7 | End-to-end orchestrator | `07-orchestrator.md` | not started |
+| 7 | End-to-end orchestrator | `07-orchestrator.md` | implemented 2026-05-04 (`4f4e9b4`) |
 
 ## Sequencing
 
