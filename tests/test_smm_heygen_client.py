@@ -505,3 +505,39 @@ def test_render_writes_source_mp4_and_srt_at_expected_paths(monkeypatch, tmp_pat
     assert art.video_path.name == "source.mp4"
     assert art.srt_path.name == "source.srt"
     assert list(out.glob("*.tmp")) == []
+
+
+def test_rendered_srt_is_parseable_by_existing_parser(monkeypatch, tmp_path):
+    """Downstream stages call smm.heygen.srt.parse_srt on the artifact —
+    confirm the bytes we write are well-formed."""
+    from smm.heygen import client as cmod
+    from smm.heygen.client import render
+    from smm.heygen.srt import parse_srt
+
+    srt_text = (FIX / "sample.srt").read_bytes()
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST":
+            return httpx.Response(200, json=_load_fixture("create_response.json"))
+        if "/v3/videos/" in str(req.url) and req.method == "GET":
+            return httpx.Response(200, json=_load_fixture("status_completed.json"))
+        if str(req.url).endswith(".mp4"):
+            return httpx.Response(200, content=b"any-bytes")
+        if str(req.url).endswith(".srt"):
+            return httpx.Response(200, content=srt_text)
+        return httpx.Response(404)
+
+    _install_mock_transport(monkeypatch, httpx.MockTransport(handler))
+    monkeypatch.setattr(cmod, "_probe_duration_s", lambda p: 5.0)
+    monkeypatch.setenv("HEYGEN_API_KEY", "test_key")
+
+    art = render(
+        script="x", avatar_id="a", voice_id="v",
+        out_dir=tmp_path / "run",
+    )
+    cues = parse_srt(art.srt_path)
+    assert len(cues) == 2
+    assert cues[0].index == 1
+    assert cues[0].start_s == 0.0
+    assert cues[0].end_s == 2.5
+    assert "Red and black" in cues[0].text
