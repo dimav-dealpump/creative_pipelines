@@ -23,6 +23,7 @@ def trim_silence(
     *,
     threshold_db: float = -30.0,
     min_silence_s: float = 0.4,
+    max_remove_ratio: float = 0.5,
 ) -> TrimResult:
     """Cut silence regions from src_video; re-time SRT cues.
 
@@ -56,7 +57,7 @@ class TrimResult:
 4. **Re-time SRT.** For each cue:
    - Find which speech region(s) it overlaps.
    - New start = original start − cumulative_silence_before(original_start).
-   - New end = same formula. If the cue spanned a silence region (rare for HeyGen), split or shrink — log a warning.
+   - New end = same formula. Cues partially overlapping silence are silently clipped to the nearest speech-region boundary; cues entirely inside silence are dropped and reported in `TrimResult.dropped_cue_indices`. Surviving cues keep their original 1-based indices (the extractor's `cue_range` contract requires stable indexing).
 5. Write retimed SRT.
 
 ## Why pre-cut over inline `select`

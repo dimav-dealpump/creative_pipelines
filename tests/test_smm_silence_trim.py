@@ -5,15 +5,20 @@ integration lives in tests/integration/test_smm_silence_trim_real.py.
 """
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from smm.heygen.srt import SrtCue, parse_srt, write_srt
+from smm.source_prep import silence_trim as st_mod
 from smm.source_prep.silence_trim import (
     TrimError,
     TrimResult,
+    invert_to_speech_regions,
     parse_silencedetect_stderr,
+    retime_cues,
+    trim_silence,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "smm" / "silence_trim"
@@ -91,8 +96,6 @@ def test_write_srt_cleans_tmp_on_replace_failure(monkeypatch, tmp_path):
     cues = [SrtCue(index=1, start_s=0.0, end_s=1.0, text="x")]
     out = tmp_path / "out.srt"
 
-    real_replace = Path.replace
-
     def boom_replace(self, target):
         raise OSError("simulated cross-device move failure")
 
@@ -103,9 +106,6 @@ def test_write_srt_cleans_tmp_on_replace_failure(monkeypatch, tmp_path):
     # The .tmp must be gone, and the final path must not exist
     assert not out.exists()
     assert not out.with_suffix(".srt.tmp").exists()
-
-
-from smm.source_prep.silence_trim import invert_to_speech_regions
 
 
 # -- speech-region inversion ------------------------------------------------
@@ -155,9 +155,6 @@ def test_invert_rejects_unsorted_or_overlapping():
 def test_invert_rejects_silence_past_duration():
     with pytest.raises(TrimError):
         invert_to_speech_regions([(8.0, 11.0)], 10.0)
-
-
-from smm.source_prep.silence_trim import retime_cues
 
 
 # -- cue re-timing ----------------------------------------------------------
@@ -258,12 +255,6 @@ def test_retime_cues_wrapping_whole_speech_region_is_clipped():
     assert retimed[0].index == 1
     assert retimed[0].start_s == pytest.approx(4.0)
     assert retimed[0].end_s == pytest.approx(9.0)
-
-
-import subprocess
-from unittest.mock import MagicMock
-
-from smm.source_prep import silence_trim as st_mod
 
 
 # -- _probe_duration_s -------------------------------------------------------
@@ -406,11 +397,6 @@ def test_run_trim_concat_rejects_empty_regions(tmp_path):
         st_mod._run_trim_concat(
             src=Path("/in.mp4"), speech_regions=[], out=tmp_path / "out.mp4",
         )
-
-
-import shutil
-
-from smm.source_prep.silence_trim import trim_silence
 
 
 # -- trim_silence end-to-end (mocked) ---------------------------------------
