@@ -87,8 +87,8 @@ def extract(
     return _build_result(data, palette=palette, n_cues=len(srt_cues))
 
 
-def _parse_json(raw: str) -> dict[str, Any]:
-    """Strict JSON parse. Raises ValueError on failure."""
+def _parse_json(raw: str) -> Any:
+    """Strict JSON parse. Returns whatever `json.loads` produces (caller validates shape)."""
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("empty LLM response")
     return json.loads(raw)
@@ -129,7 +129,10 @@ def _build_result(
         halves = [_build_half(h, seg_idx=i, half_idx=j) for j, h in enumerate(halves_raw)]
         segments.append(Segment(cue_range=cue_range, base=base, halves=halves))
 
-    outro = _build_outro(data.get("outro"))
+    try:
+        outro = _build_outro(data.get("outro"))
+    except KeyError as e:
+        raise ExtractionError(f"outro: missing required field {e}") from e
     return ExtractionResult(segments=segments, outro=outro)
 
 
@@ -152,7 +155,7 @@ def _build_outro(raw: Any) -> Outro | None:
         return None
     if not isinstance(raw, dict):
         raise ExtractionError(f"`outro` must be an object or null; got {type(raw).__name__}")
-    cue_range = list(raw["cue_range"])  # KeyError → caller turns into ExtractionError
+    cue_range = list(raw["cue_range"])  # KeyError caught by _build_result and re-raised as ExtractionError
     text = raw.get("text") or _DEFAULT_OUTRO_TEXT
     subtitle = raw.get("cta_subtitle") or _DEFAULT_OUTRO_SUBTITLE
     return Outro(cue_range=cue_range, text=text, cta_subtitle=subtitle)

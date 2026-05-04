@@ -109,3 +109,23 @@ def test_extract_no_segments_raises_no_color_content():
     import pytest as _pytest
     with _pytest.raises(NoColorContentError):
         extract("script with no colors", cues, load_palette(), llm=llm)
+
+
+def test_extract_outro_missing_cue_range_raises_extraction_error():
+    """Regression: bare KeyError must not escape extract()."""
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad_payload = json.dumps({
+        "segments": [
+            {"cue_range": [1, 1], "base": "red",
+             "halves": [
+                 {"contrast": "black", "adj": "bold"},
+                 {"contrast": "cream", "adj": "elegant"},
+             ]},
+        ],
+        "outro": {"text": "FIND YOUR STYLE", "cta_subtitle": "OK"},  # cue_range missing
+    })
+    llm = FakeLLMClient([bad_payload])
+    import pytest as _pytest
+    with _pytest.raises(ExtractionError, match="outro"):
+        extract("scr", cues, load_palette(), llm=llm)
