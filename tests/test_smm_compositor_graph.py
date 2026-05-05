@@ -18,7 +18,8 @@ class _FakeSubprocess:
         self.calls = []
     def run(self, cmd, check):
         self.calls.append(cmd)
-        class _R: returncode = 0
+        class _R:
+            returncode = 0
         return _R()
 
 
@@ -434,7 +435,8 @@ def test_compose_with_sfx_enabled_calls_library_and_picks_per_boundary(
     class _Captured:
         def run(self, cmd, check):
             captured_argv.append(cmd)
-            class _R: returncode = 0
+            class _R:
+                returncode = 0
             return _R()
 
     monkeypatch.setattr(fg, "subprocess", _Captured())
