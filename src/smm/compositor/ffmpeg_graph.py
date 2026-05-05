@@ -241,6 +241,10 @@ def build_compose_argv(
         front_idxs.append(next_idx)
         next_idx += 1
 
+    # SFX inputs use bare -i (no -loop / -t): the audio file plays once on
+    # its own timeline and adelay in the filter graph positions it at the
+    # boundary time. Overlays need -loop 1 -t <dur> because PNGs become
+    # finite video streams.
     sfx_idxs: list[int] = []
     for p in sfx_paths:
         args += ["-i", str(p)]
