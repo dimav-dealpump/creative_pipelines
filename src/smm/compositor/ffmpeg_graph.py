@@ -97,14 +97,13 @@ def build_filter_complex(
             f"input-index map mismatch: {len(state_specs)} states vs "
             f"{len(inputs.back_idxs)} back / {len(inputs.front_idxs)} front"
         )
-    n_states = len(state_specs)
-    if inputs.sfx_idxs and len(inputs.sfx_idxs) != n_states - 1:
-        raise ValueError(
-            f"sfx_idxs count mismatch: {n_states} states expects "
-            f"{n_states - 1} boundaries; got {len(inputs.sfx_idxs)}"
-        )
     half = transition_s / 2
     n = len(state_specs)
+    if inputs.sfx_idxs and len(inputs.sfx_idxs) != n - 1:
+        raise ValueError(
+            f"sfx_idxs count mismatch: {n} states expects "
+            f"{n - 1} boundaries; got {len(inputs.sfx_idxs)}"
+        )
     filters: list[str] = [
         f"[{inputs.bg_idx}:v]gblur=sigma={blur_sigma},fps={fps},format=yuva420p[bg]"
     ]
