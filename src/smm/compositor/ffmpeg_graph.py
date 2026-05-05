@@ -198,6 +198,8 @@ def build_compose_argv(
     transition_s: float = 0.4,
     blur_sigma: float = 24,
     fps: int = 25,
+    sfx_paths: list[Path] | None = None,
+    sfx_volume_db: float = -10.0,
 ) -> tuple[list[str], FilterInputs]:
     """Pure: build the full ffmpeg argv + matching input-index map.
 
@@ -209,6 +211,13 @@ def build_compose_argv(
         raise ValueError(
             f"overlay count mismatch: {len(state_specs)} states vs "
             f"{len(back_overlays)} back / {len(front_overlays)} front"
+        )
+
+    sfx_paths = list(sfx_paths) if sfx_paths is not None else []
+    if sfx_paths and len(sfx_paths) != len(state_specs) - 1:
+        raise ValueError(
+            f"sfx_paths count mismatch: {len(state_specs)} states expects "
+            f"{len(state_specs) - 1} boundaries; got {len(sfx_paths)}"
         )
 
     half = transition_s / 2
@@ -232,20 +241,29 @@ def build_compose_argv(
         front_idxs.append(next_idx)
         next_idx += 1
 
+    sfx_idxs: list[int] = []
+    for p in sfx_paths:
+        args += ["-i", str(p)]
+        sfx_idxs.append(next_idx)
+        next_idx += 1
+
     inputs = FilterInputs(
         bg_idx=bg_idx, speaker_idx=speaker_idx,
         back_idxs=tuple(back_idxs), front_idxs=tuple(front_idxs),
+        sfx_idxs=tuple(sfx_idxs),
     )
     fc = build_filter_complex(
         state_specs, inputs,
         transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,
+        sfx_volume_db=sfx_volume_db,
     )
 
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error", "-stats",
         *args,
         "-filter_complex", fc,
-        "-map", "[vout]", "-map", f"{bg_idx}:a:0",
+        "-map", "[vout]",
+        "-map", "[aout]" if sfx_paths else f"{bg_idx}:a:0",
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "fast",
         "-c:a", "aac", "-b:a", "192k",
         "-shortest",

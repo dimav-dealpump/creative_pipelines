@@ -315,3 +315,66 @@ def test_build_filter_complex_sfx_snapshot():
         "filter_complex (with SFX) changed. If intentional, regenerate "
         "tests/fixtures/smm/expected_filter_complex_sfx.txt with the new value."
     )
+
+
+def test_build_compose_argv_no_sfx_maps_bg_audio_directly():
+    """sfx_paths=None → -map 0:a:0 (existing behavior preserved)."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    back = [Path(f"/tmp/back_{i}.png") for i in range(len(specs))]
+    front = [Path(f"/tmp/front_{i}.png") for i in range(len(specs))]
+    cmd, inputs = build_compose_argv(
+        brief=brief, state_specs=specs,
+        matted_speaker=Path("/tmp/m.mov"),
+        back_overlays=back, front_overlays=front,
+        out=Path("/tmp/o.mp4"),
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
+    assert "0:a:0" in cmd
+    assert "[aout]" not in cmd
+    assert inputs.sfx_idxs == ()
+
+
+def test_build_compose_argv_with_sfx_registers_inputs_and_remaps_audio():
+    """sfx_paths=[...] → registers N-1 -i positions, sets -map [aout]."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    n = len(specs)
+    back = [Path(f"/tmp/back_{i}.png") for i in range(n)]
+    front = [Path(f"/tmp/front_{i}.png") for i in range(n)]
+    sfx_paths = [Path(f"/tmp/whoosh_{i}.mp3") for i in range(n - 1)]
+    cmd, inputs = build_compose_argv(
+        brief=brief, state_specs=specs,
+        matted_speaker=Path("/tmp/m.mov"),
+        back_overlays=back, front_overlays=front,
+        sfx_paths=sfx_paths, sfx_volume_db=-10.0,
+        out=Path("/tmp/o.mp4"),
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
+    # sfx inputs registered after front overlays
+    assert inputs.sfx_idxs == tuple(range(2 + 2 * n, 2 + 2 * n + (n - 1)))
+    # -i appears for each whoosh
+    for p in sfx_paths:
+        assert str(p) in cmd
+    # Audio remapped
+    assert "[aout]" in cmd
+    assert "0:a:0" not in cmd
+
+
+def test_build_compose_argv_sfx_count_mismatch_raises():
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    n = len(specs)
+    back = [Path(f"/tmp/back_{i}.png") for i in range(n)]
+    front = [Path(f"/tmp/front_{i}.png") for i in range(n)]
+    with pytest.raises(ValueError, match="sfx_paths count"):
+        build_compose_argv(
+            brief=brief, state_specs=specs,
+            matted_speaker=Path("/tmp/m.mov"),
+            back_overlays=back, front_overlays=front,
+            sfx_paths=[Path("/tmp/whoosh.mp3")],   # 1 vs expected n-1
+            out=Path("/tmp/o.mp4"),
+        )
