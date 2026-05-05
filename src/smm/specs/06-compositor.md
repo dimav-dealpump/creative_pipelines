@@ -1,9 +1,10 @@
 # Sub-spec 06 — Compositor (port + R3/R5 extensions)
 
 **Parent:** `00-architecture.md`
-**Module:** `src/smm/compositor/ffmpeg_graph.py`
+**Module:** `src/smm/compositor/ffmpeg_graph.py` + `src/smm/compositor/sfx.py`
 **Replaces:** `scripts/build_color_combos_ffmpeg.py`
 **Roadmap reference:** R3 (bigger model row), R5 (transitions + SFX).
+**Status:** v1 implemented 2026-05-05 — see `docs/superpowers/specs/2026-05-05-smm-sub-spec-06-v1-scope.md`. Visual transition variety + light_leak deferred.
 
 ## Goal
 
@@ -150,3 +151,22 @@ tests/integration/test_compositor_render.py
 - Audio normalization on the SFX library (assume sources are already leveled).
 - Custom transition authoring (users write graph fragments) — v1 ships the four named transitions only.
 - Per-cue text animation (e.g., kinetic typography for the `feels {adj}` line) — extension hook exists but no implementation.
+
+## v1 implementation (2026-05-05)
+
+The v1 scope covers R3 (model row sizing) + SFX (audio mix only) + recolor wiring. Visual transition variety stays deferred. See `docs/superpowers/specs/2026-05-05-smm-sub-spec-06-v1-scope.md` for the brainstorm decisions.
+
+**Landed:**
+
+- **R3:** `ModelRowConfig` defaults bumped to `slot_w=460, slot_h=700, overlap=0.35, y_offset=60`. Caption-Y derives from `canvas_h - slot_h - y_offset - 220` via `smm.render_pipeline._caption_y_for_row`.
+- **R5 (SFX only):** `src/smm/compositor/sfx.py` enumerates `assets/smm/sfx/whoosh_*.mp3`, picks one sample per state-boundary deterministically (`boundary_idx % len(library)`), and the ffmpeg filter graph mixes them at the configured volume (default `-10 dB`). Hard-fails with `CompositorError` when `brief.compositor.sfx.enabled=True` but the library is missing/empty.
+- **Recolor wiring:** `render_brief` now calls `recolor_for_segment(spec.base, spec.contrast, 4)` per non-outro state (via injectable `recolor_fn`). The `--legacy-rng` flag preserves the old `Random(42).sample(cutouts, k=4)` path but no longer claims POC byte-equivalence (R3 sizing changed pixel layout). The dead `_stable_seed` helper was removed.
+
+**Deferred (future sub-spec):**
+
+- Visual transition variety (`slide_left`, `zoom_in`, `light_leak` factories).
+- Light_leak PNG asset sequence at `assets/smm/sfx/light_leak/*.png`.
+- Per-boundary transition override (currently global per reel).
+- Variable `slot_count` in the model row.
+- Structural cache-key rework (`red__black/01.png` → `red__black__M-<model>__v<prompt_version>/01.png`).
+- Audio normalization on the SFX library (assume samples are pre-leveled).
