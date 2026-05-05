@@ -16,7 +16,6 @@ from smm.recolor.cache import CacheEntry, CacheError, RecolorCache
 
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "smm" / "recolor"
-SRC_TINY = FIXTURE_DIR / "source_cutout_tiny.png"
 
 
 def test_cache_entry_is_frozen_dataclass():
