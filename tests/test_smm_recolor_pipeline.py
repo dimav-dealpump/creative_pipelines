@@ -103,6 +103,8 @@ def test_recolor_partial_cache_calls_gemini_for_missing(tmp_path):
     # Manifest now has 4 rows total
     rows = cache.lookup(base="red", contrast="black", prompt_version=_PROMPT_VERSION)
     assert {r.src_idx for r in rows} == {1, 2, 3, 4}
+    # Returned paths are sorted by src_idx so the compositor's row layout is stable
+    assert [p.name for p in paths] == ["01.png", "02.png", "03.png", "04.png"]
 
 
 def test_recolor_writes_manifest_entry_with_correct_metadata(tmp_path):

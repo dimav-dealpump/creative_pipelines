@@ -98,7 +98,12 @@ def recolor_for_segment(
         base, contrast: palette keys (lower-case, no underscores).
         n: number of cutouts the caller needs (>= 1).
         source_cutouts: candidate source PNGs. Defaults to all matching
-            files under assets/smm/models/cutouts/.
+            files under assets/smm/models/cutouts/. The pool's identity must
+            be stable across calls for the same (base, contrast) pair —
+            cached `src_idx` is the 1-based position in this sorted list,
+            so adding/removing/renaming files re-keys the pool and the
+            `src_cutout_path` recorded in older manifest rows will no
+            longer match the current source at that index.
         cache_dir: where the manifest + recolored PNGs live. Defaults to
             assets/smm/recolored_cache/.
         gemini: GeminiImageClient implementation. Defaults to the real
