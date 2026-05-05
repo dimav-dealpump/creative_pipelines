@@ -69,10 +69,10 @@ class Outro:
 
 @dataclass
 class ModelRowConfig:
-    slot_w: int = 360
-    slot_h: int = 540
-    overlap: float = 0.28
-    y_offset: int = 20
+    slot_w: int = 460
+    slot_h: int = 700
+    overlap: float = 0.35
+    y_offset: int = 60
 
 
 @dataclass
