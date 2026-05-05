@@ -290,6 +290,58 @@ def test_build_filter_complex_with_sfx_emits_audio_chain():
     assert f"amix=inputs={n}:normalize=0:dropout_transition=0[aout]" in out
 
 
+def test_build_filter_complex_sfx_boundary_time_leads_visual_midpoint():
+    """Whoosh fires at start_s - transition_s/2 so the audio peak aligns with
+    the visual cross-fade midpoint instead of trailing it.
+
+    For sample brief: state_specs[1].start_s ≈ 2.178s, transition_s = 0.4 →
+    expected adelay = 1978ms. The fixture's full_sample.srt cue 1 starts at
+    0:00:00,000 and ends at 0:00:04,356 → midpoint 2.178s.
+    """
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    n = len(specs)
+    inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        back_idxs=tuple(range(2, 2 + n)),
+        front_idxs=tuple(range(2 + n, 2 + 2 * n)),
+        sfx_idxs=tuple(range(2 + 2 * n, 2 + 2 * n + (n - 1))),
+    )
+    out = build_filter_complex(
+        specs, inputs, transition_s=0.4, blur_sigma=24, fps=25,
+        sfx_volume_db=-10.0,
+    )
+    # Boundary 0 = state_specs[1].start_s - 0.2 = 2.178 - 0.2 = 1.978s = 1978ms
+    assert "adelay=1978|1978" in out
+    # Boundary 1 = state_specs[2].start_s - 0.2 = 4.356 - 0.2 = 4.156s = 4156ms
+    assert "adelay=4156|4156" in out
+
+
+def test_build_filter_complex_sfx_boundary_time_clamps_to_zero():
+    """If a boundary occurs near t=0 (e.g. extracted brief with very short cue
+    1), the lead-by-half-transition shift would go negative — clamp to 0."""
+    from smm.overlays.compose_state import StateSpec
+
+    specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=0.05,
+                  base="red", contrast="black", adj="bold"),
+        StateSpec(kind="halfB", start_s=0.05, end_s=0.10,
+                  base="red", contrast="cream", adj="elegant"),
+    ]
+    inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        back_idxs=(2, 3), front_idxs=(4, 5),
+        sfx_idxs=(6,),  # 1 boundary
+    )
+    out = build_filter_complex(
+        specs, inputs, transition_s=0.4, blur_sigma=24, fps=25,
+        sfx_volume_db=-10.0,
+    )
+    # boundary at t=0.05, transition_s/2 = 0.2 → would be -0.15 → clamp to 0
+    assert "adelay=0|0" in out
+
+
 def test_build_filter_complex_sfx_idxs_count_mismatch_raises():
     """len(sfx_idxs) must equal len(state_specs) - 1 when non-empty."""
     brief = load_brief(FIX / "sample_brief.yaml")

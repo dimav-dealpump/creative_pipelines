@@ -5,7 +5,9 @@ import argparse
 import sys
 from pathlib import Path
 
+from smm.compositor.ffmpeg_graph import CompositorError
 from smm.orchestrator import OrchestratorError, reel
+from smm.recolor import RecolorError
 
 
 def reel_cmd(args: argparse.Namespace) -> int:
@@ -26,5 +28,12 @@ def reel_cmd(args: argparse.Namespace) -> int:
         )
     except OrchestratorError as e:
         print(f"error: {e}", file=sys.stderr)
+        # Preserve the typed-error contract that smm render exposes:
+        # RecolorError → 5, CompositorError → 6. Without this the orchestrator
+        # collapses everything to 1 and callers can't distinguish failure modes.
+        if isinstance(e.cause, RecolorError):
+            return 5
+        if isinstance(e.cause, CompositorError):
+            return 6
         return 1
     return 0

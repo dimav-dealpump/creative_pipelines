@@ -188,6 +188,154 @@ def test_render_brief_legacy_rng_path_does_not_call_recolor_fn(
     assert recolor_calls == []
 
 
+def _key_for(spec, **overrides):
+    """Compute a cache key with default ModelRowConfig + legacy_rng=False."""
+    from smm.brief import ModelRowConfig
+    from smm.render_pipeline import _spec_cache_key
+    return _spec_cache_key(
+        spec,
+        model_row=overrides.pop("model_row", ModelRowConfig()),
+        legacy_rng=overrides.pop("legacy_rng", False),
+        outro_text=overrides.pop("outro_text", None),
+        outro_cta_subtitle=overrides.pop("outro_cta_subtitle", None),
+    )
+
+
+def test_spec_cache_key_changes_with_base_contrast_adj():
+    """Editing any of (kind, base, contrast, adj) must invalidate the overlay cache.
+
+    Pre-fix the overlay PNG was keyed only by state index; editing a brief's
+    base/contrast and re-running smm render silently composited stale recolored
+    cutouts onto fresh back cards.
+    """
+    from smm.overlays.compose_state import StateSpec
+
+    base = StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                     base="red", contrast="black", adj="bold")
+    assert _key_for(base) == _key_for(base)  # stable
+    # Each field flip yields a different key
+    assert _key_for(base) != _key_for(
+        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                  base="blue", contrast="black", adj="bold")
+    )
+    assert _key_for(base) != _key_for(
+        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                  base="red", contrast="white", adj="bold")
+    )
+    assert _key_for(base) != _key_for(
+        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                  base="red", contrast="black", adj="elegant")
+    )
+    assert _key_for(base) != _key_for(
+        StateSpec(kind="halfB", start_s=0.0, end_s=2.0,
+                  base="red", contrast="black", adj="bold")
+    )
+
+
+def test_spec_cache_key_changes_with_model_row_geometry():
+    """Editing slot_w/slot_h/overlap/y_offset must invalidate the cache."""
+    from smm.brief import ModelRowConfig
+    from smm.overlays.compose_state import StateSpec
+
+    spec = StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                     base="red", contrast="black", adj="bold")
+    assert _key_for(spec) != _key_for(spec, model_row=ModelRowConfig(slot_w=999))
+    assert _key_for(spec) != _key_for(spec, model_row=ModelRowConfig(slot_h=999))
+    assert _key_for(spec) != _key_for(spec, model_row=ModelRowConfig(overlap=0.99))
+    assert _key_for(spec) != _key_for(spec, model_row=ModelRowConfig(y_offset=999))
+
+
+def test_spec_cache_key_changes_with_legacy_rng_flag():
+    """legacy_rng=True picks cutouts via Random(42).sample, non-legacy via
+    recolor_for_segment — same spec, different cutouts, must be different keys."""
+    from smm.overlays.compose_state import StateSpec
+
+    spec = StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                     base="red", contrast="black", adj="bold")
+    assert _key_for(spec, legacy_rng=False) != _key_for(spec, legacy_rng=True)
+
+
+def test_spec_cache_key_changes_with_outro_text():
+    """Editing outro CTA copy must invalidate the outro overlay PNG."""
+    from smm.overlays.compose_state import StateSpec
+
+    outro = StateSpec(kind="outro", start_s=27.0, end_s=33.0,
+                      base=None, contrast=None, adj=None)
+    a = _key_for(outro, outro_text="FIND YOUR STYLE",
+                 outro_cta_subtitle="COMMENT QUIZ → BIO")
+    b = _key_for(outro, outro_text="WHICH PALETTE?",
+                 outro_cta_subtitle="COMMENT QUIZ → BIO")
+    c = _key_for(outro, outro_text="FIND YOUR STYLE",
+                 outro_cta_subtitle="DM US")
+    assert a != b
+    assert a != c
+    assert b != c
+
+
+def test_spec_cache_key_handles_outro_with_none_fields():
+    """Outro StateSpecs have base/contrast/adj=None — must hash without crashing."""
+    from smm.overlays.compose_state import StateSpec
+
+    outro = StateSpec(kind="outro", start_s=27.0, end_s=33.0,
+                      base=None, contrast=None, adj=None)
+    key = _key_for(outro)
+    assert isinstance(key, str)
+    assert len(key) == 8
+
+
+def test_render_brief_overlay_filenames_include_spec_key(monkeypatch, tmp_path):
+    """render_brief writes overlay PNGs to filenames containing the 8-hex spec hash.
+
+    Asserts the filename pattern state_NN_<8hex>_back|front.png and that
+    distinct (base, contrast, adj) tuples produce distinct hashes (so 4 states
+    of the sample brief yield 4 distinct keys).
+    """
+    import re
+    import smm.render_pipeline as rp
+
+    written_paths: list[Path] = []
+
+    def stub_render_back(spec, **kwargs):
+        from PIL import Image
+        return Image.new("RGBA", (10, 10))
+
+    def stub_render_front(spec, *, cutouts, **kwargs):
+        from PIL import Image
+        return Image.new("RGBA", (10, 10))
+
+    from PIL import Image as _PILImage
+    real_save = _PILImage.Image.save
+
+    def capture_save(self, fp, *a, **kw):
+        written_paths.append(Path(fp))
+        return real_save(self, fp, *a, **kw)
+
+    monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
+    monkeypatch.setattr(rp, "compose", lambda **kw: kw["out"])
+    monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
+    monkeypatch.setattr(rp, "render_back_state", stub_render_back)
+    monkeypatch.setattr(rp, "render_front_state", stub_render_front)
+    monkeypatch.setattr(_PILImage.Image, "save", capture_save)
+    monkeypatch.setattr(
+        "pathlib.Path.glob",
+        lambda self, p: [Path(f"c{i}.png") for i in range(10)],
+    )
+
+    rp.render_brief(
+        FIX, tmp_path / "out.mp4",
+        rebuild_overlays=True,
+        recolor_fn=lambda b, c, n: [Path(f"r_{i}.png") for i in range(n)],
+    )
+    # 4 states × 2 (back + front) = 8 PNGs written
+    assert len(written_paths) == 8
+    pattern = re.compile(r"state_\d{2}_[0-9a-f]{8}_(back|front)\.png$")
+    for p in written_paths:
+        assert pattern.search(p.name), f"unexpected filename: {p.name}"
+    # Sample brief has 4 distinct (base, contrast, adj) tuples → 4 distinct keys
+    back_keys = [p.name.split("_")[2] for p in written_paths if "_back" in p.name]
+    assert len(set(back_keys)) == 4, f"expected 4 unique keys; got {back_keys}"
+
+
 def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
     """Outro state passes empty cutouts list, recolor_fn not called for outro."""
     import smm.render_pipeline as rp

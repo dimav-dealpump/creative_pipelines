@@ -166,12 +166,16 @@ def build_filter_complex(
 
     # SFX audio chain — only when sfx_idxs is populated.
     # Boundary i is the transition from state_specs[i] to state_specs[i+1],
-    # at time state_specs[i+1].start_s. Each boundary gets one whoosh sample,
-    # delayed to the boundary time and volume-adjusted, then amix'd onto bg audio.
+    # at time state_specs[i+1].start_s. The visual cross-fade spans
+    # [start_s - transition_s/2, start_s + transition_s/2]; we delay each
+    # whoosh by `start_s - transition_s/2` so its leading edge coincides with
+    # the visual fade-in start (peak whoosh ≈ visual midpoint), rather than
+    # firing at the visual midpoint and trailing it. Clamped to >= 0 so the
+    # earliest possible boundary still produces a valid adelay.
     if inputs.sfx_idxs:
         sfx_stream_tags: list[str] = []
         for i, sfx_in_idx in enumerate(inputs.sfx_idxs):
-            boundary_time_s = state_specs[i + 1].start_s
+            boundary_time_s = max(0.0, state_specs[i + 1].start_s - half)
             boundary_ms = int(round(boundary_time_s * 1000))
             tag = f"s{i}"
             filters.append(

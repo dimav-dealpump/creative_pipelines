@@ -83,3 +83,41 @@ def test_reel_cmd_missing_script_returns_2(tmp_path):
         skip_silence_trim=False, no_cache=False,
     )
     assert reel_cmd(args) == 2
+
+
+def _orchestrator_args(tmp_path):
+    script = tmp_path / "x.txt"
+    script.write_text("Red.")
+    return Namespace(
+        script=str(script), out=str(tmp_path / "out.mp4"),
+        avatar=None, voice=None, run_dir=None,
+        skip_silence_trim=False, no_cache=False,
+    )
+
+
+def test_reel_cmd_recolor_error_returns_5(monkeypatch, tmp_path):
+    """OrchestratorError(cause=RecolorError) → exit 5 (parity with smm render)."""
+    from smm.recolor import RecolorError
+
+    def boom(*a, **k):
+        raise OrchestratorError(
+            stage="compose", run_dir=tmp_path,
+            cause=RecolorError("Gemini quota exhausted"),
+        )
+    monkeypatch.setattr("smm.cli_reel.reel", boom)
+    rc = reel_cmd(_orchestrator_args(tmp_path))
+    assert rc == 5
+
+
+def test_reel_cmd_compositor_error_returns_6(monkeypatch, tmp_path):
+    """OrchestratorError(cause=CompositorError) → exit 6 (parity with smm render)."""
+    from smm.compositor.ffmpeg_graph import CompositorError
+
+    def boom(*a, **k):
+        raise OrchestratorError(
+            stage="compose", run_dir=tmp_path,
+            cause=CompositorError("SFX library missing"),
+        )
+    monkeypatch.setattr("smm.cli_reel.reel", boom)
+    rc = reel_cmd(_orchestrator_args(tmp_path))
+    assert rc == 6
