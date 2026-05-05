@@ -308,3 +308,12 @@ def test_validate_brief_rejects_whitespace_only_adj():
     # block — no UserWarning is emitted
     with pytest.raises(BriefValidationError, match="adj must be a non-empty"):
         validate_brief(brief, palette=palette, srt_cues=cues)
+
+
+def test_model_row_config_defaults_match_spec():
+    """v1 of sub-spec 06: bigger model row (slot_w=460, slot_h=700, overlap=0.35, y_offset=60)."""
+    cfg = ModelRowConfig()
+    assert cfg.slot_w == 460
+    assert cfg.slot_h == 700
+    assert cfg.overlap == 0.35
+    assert cfg.y_offset == 60

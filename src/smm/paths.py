@@ -16,3 +16,4 @@ CARDS_DIR = ASSETS / "smm" / "combo_cards"
 # Callers normally pass an explicit out_dir; this constant is the suggested
 # parent for per-reel run directories (e.g. <HEYGEN_RUNS_DIR>/2026-05-04-foo/).
 HEYGEN_RUNS_DIR = ASSETS / "smm" / "runs"
+SFX_DIR = ASSETS / "smm" / "sfx"

@@ -150,7 +150,13 @@ def render_front_state(
     cta_title: str | None = None,
     cta_subtitle: str | None = None,
 ) -> Image.Image:
-    """Front-layer overlay (caption + model row OR CTA for outro)."""
+    """Front-layer overlay (caption + model row OR CTA for outro).
+
+    `caption_y` defaults to 920 for direct callers / backward compatibility.
+    The render pipeline derives it from `canvas_h - slot_h - y_offset - 220`
+    so the caption always sits 220 px above the model row top — see
+    `smm.render_pipeline._caption_y_for_row`.
+    """
     W, H = canvas_size
     front = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     if spec.kind == "outro":

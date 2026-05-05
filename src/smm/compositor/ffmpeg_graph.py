@@ -11,8 +11,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from smm.brief import Brief
+from smm.compositor import sfx as _sfx_module
 from smm.heygen.srt import SrtCue, cue_range_to_seconds
 from smm.overlays.compose_state import StateSpec
+from smm.paths import SFX_DIR
+
+
+class CompositorError(RuntimeError):
+    """Raised by compose() on configuration / library failures."""
 
 
 @dataclass(frozen=True)
@@ -27,10 +33,14 @@ class FilterInputs:
     speaker_idx: int               # matted speaker MOV (RGBA)
     back_idxs: tuple[int, ...]     # back-overlay PNGs, one per state
     front_idxs: tuple[int, ...]    # front-overlay PNGs, one per state
+    sfx_idxs: tuple[int, ...] = ()  # whoosh samples, one per state-boundary; empty = SFX off
 
     def __post_init__(self) -> None:
         # All indices must be non-negative ints
-        all_idxs = (self.bg_idx, self.speaker_idx, *self.back_idxs, *self.front_idxs)
+        all_idxs = (
+            self.bg_idx, self.speaker_idx,
+            *self.back_idxs, *self.front_idxs, *self.sfx_idxs,
+        )
         for idx in all_idxs:
             if not isinstance(idx, int) or isinstance(idx, bool):
                 raise TypeError(
@@ -79,6 +89,7 @@ def build_filter_complex(
     transition_s: float = 0.4,
     blur_sigma: float = 24,
     fps: int = 25,
+    sfx_volume_db: float = -10.0,
 ) -> str:
     """Pure: state specs + input-index map → filter_complex string. Snapshot-tested."""
     if not state_specs:
@@ -90,6 +101,11 @@ def build_filter_complex(
         )
     half = transition_s / 2
     n = len(state_specs)
+    if inputs.sfx_idxs and len(inputs.sfx_idxs) != n - 1:
+        raise ValueError(
+            f"sfx_idxs count mismatch: {n} states expects "
+            f"{n - 1} boundaries; got {len(inputs.sfx_idxs)}"
+        )
     filters: list[str] = [
         f"[{inputs.bg_idx}:v]gblur=sigma={blur_sigma},fps={fps},format=yuva420p[bg]"
     ]
@@ -148,6 +164,28 @@ def build_filter_complex(
         )
         cur = nxt
 
+    # SFX audio chain — only when sfx_idxs is populated.
+    # Boundary i is the transition from state_specs[i] to state_specs[i+1],
+    # at time state_specs[i+1].start_s. Each boundary gets one whoosh sample,
+    # delayed to the boundary time and volume-adjusted, then amix'd onto bg audio.
+    if inputs.sfx_idxs:
+        sfx_stream_tags: list[str] = []
+        for i, sfx_in_idx in enumerate(inputs.sfx_idxs):
+            boundary_time_s = state_specs[i + 1].start_s
+            boundary_ms = int(round(boundary_time_s * 1000))
+            tag = f"s{i}"
+            filters.append(
+                f"[{sfx_in_idx}:a]"
+                f"adelay={boundary_ms}|{boundary_ms},"
+                f"volume={sfx_volume_db:.1f}dB[{tag}]"
+            )
+            sfx_stream_tags.append(tag)
+        amix_inputs = [f"[{inputs.bg_idx}:a:0]"] + [f"[{t}]" for t in sfx_stream_tags]
+        filters.append(
+            f"{''.join(amix_inputs)}"
+            f"amix=inputs={len(sfx_stream_tags) + 1}:dropout_transition=0[aout]"
+        )
+
     return ";".join(filters)
 
 
@@ -162,6 +200,8 @@ def build_compose_argv(
     transition_s: float = 0.4,
     blur_sigma: float = 24,
     fps: int = 25,
+    sfx_paths: list[Path] | None = None,
+    sfx_volume_db: float = -10.0,
 ) -> tuple[list[str], FilterInputs]:
     """Pure: build the full ffmpeg argv + matching input-index map.
 
@@ -173,6 +213,13 @@ def build_compose_argv(
         raise ValueError(
             f"overlay count mismatch: {len(state_specs)} states vs "
             f"{len(back_overlays)} back / {len(front_overlays)} front"
+        )
+
+    sfx_paths = list(sfx_paths) if sfx_paths is not None else []
+    if sfx_paths and len(sfx_paths) != len(state_specs) - 1:
+        raise ValueError(
+            f"sfx_paths count mismatch: {len(state_specs)} states expects "
+            f"{len(state_specs) - 1} boundaries; got {len(sfx_paths)}"
         )
 
     half = transition_s / 2
@@ -196,20 +243,33 @@ def build_compose_argv(
         front_idxs.append(next_idx)
         next_idx += 1
 
+    # SFX inputs use bare -i (no -loop / -t): the audio file plays once on
+    # its own timeline and adelay in the filter graph positions it at the
+    # boundary time. Overlays need -loop 1 -t <dur> because PNGs become
+    # finite video streams.
+    sfx_idxs: list[int] = []
+    for p in sfx_paths:
+        args += ["-i", str(p)]
+        sfx_idxs.append(next_idx)
+        next_idx += 1
+
     inputs = FilterInputs(
         bg_idx=bg_idx, speaker_idx=speaker_idx,
         back_idxs=tuple(back_idxs), front_idxs=tuple(front_idxs),
+        sfx_idxs=tuple(sfx_idxs),
     )
     fc = build_filter_complex(
         state_specs, inputs,
         transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,
+        sfx_volume_db=sfx_volume_db,
     )
 
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error", "-stats",
         *args,
         "-filter_complex", fc,
-        "-map", "[vout]", "-map", f"{bg_idx}:a:0",
+        "-map", "[vout]",
+        "-map", "[aout]" if sfx_paths else f"{bg_idx}:a:0",
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "fast",
         "-c:a", "aac", "-b:a", "192k",
         "-shortest",
@@ -229,17 +289,36 @@ def compose(
     transition_s: float = 0.4,
     blur_sigma: float = 24,
     fps: int = 25,
+    sfx_dir: Path | None = None,
 ) -> Path:
     """Run the ffmpeg compositor for a Brief + pre-rendered overlay PNGs.
 
     ``back_overlays[i]`` and ``front_overlays[i]`` correspond to state i in
     ``brief_to_state_specs(brief, srt_cues)``.
+
+    When ``brief.compositor.sfx.enabled``: enumerate whoosh samples from
+    ``sfx_dir`` (default: ``SFX_DIR``) and mix one per state-boundary. Hard-fails
+    with ``CompositorError`` if the library is missing or empty.
     """
     state_specs = brief_to_state_specs(brief, srt_cues)
+    sfx_paths: list[Path] | None = None
+    if brief.compositor.sfx.enabled and len(state_specs) > 1:
+        try:
+            library = _sfx_module.list_sfx_library(sfx_dir or SFX_DIR)
+        except _sfx_module.SfxLibraryError as e:
+            raise CompositorError(
+                f"SFX requested in brief but library is unavailable: {e}"
+            ) from e
+        sfx_paths = [
+            _sfx_module.pick_sample_for_boundary(library, i)
+            for i in range(len(state_specs) - 1)
+        ]
     cmd, _ = build_compose_argv(
         brief=brief, state_specs=state_specs,
         matted_speaker=matted_speaker,
         back_overlays=back_overlays, front_overlays=front_overlays,
+        sfx_paths=sfx_paths,
+        sfx_volume_db=brief.compositor.sfx.volume_db,
         out=out, transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,
     )
     out.parent.mkdir(parents=True, exist_ok=True)
