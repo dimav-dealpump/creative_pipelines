@@ -197,6 +197,28 @@ def test_write_entry_invalid_color_key_with_tab_raises(tmp_path):
         )
 
 
+def test_recolor_module_exports_public_api():
+    """The smm.recolor package surface must export the documented names."""
+    from smm.recolor import (
+        CacheEntry,
+        CacheError,
+        GeminiImageClient,
+        GeminiImageGenAIClient,
+        RecolorCache,
+        RecolorError,
+        recolor_for_segment,
+    )
+    assert callable(recolor_for_segment)
+    # Protocol classes are types
+    assert isinstance(GeminiImageClient, type)
+    assert issubclass(RecolorError, RuntimeError)
+    assert issubclass(CacheError, RuntimeError)
+    # The dataclass + transport are usable as classes
+    assert isinstance(CacheEntry, type)
+    assert isinstance(RecolorCache, type)
+    assert isinstance(GeminiImageGenAIClient, type)
+
+
 def test_write_entry_overwrites_same_key_in_manifest(tmp_path):
     """Re-writing the same (base, contrast, src_idx) leaves exactly one manifest row.
 
