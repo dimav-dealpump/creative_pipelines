@@ -7,7 +7,6 @@ function directly without going through argparse.
 """
 from __future__ import annotations
 
-import hashlib
 import random
 from pathlib import Path
 from typing import Callable
@@ -30,25 +29,6 @@ returning fixture paths so render_brief unit tests don't hit Gemini or RVM.
 
 CANVAS_W, CANVAS_H = 1080, 1920
 FPS = 25
-
-
-def _stable_seed(spec, n_cutouts: int) -> int:
-    """Return a stable 32-bit seed derived from state identity.
-
-    Uses MD5 (not Python's hash()) to ensure cross-process reproducibility
-    regardless of PYTHONHASHSEED.
-
-    Length-prefixed encoding makes the hash collision-safe: field values
-    containing the old ``|`` separator can no longer produce identical keys.
-    E.g. ("red|black", "white") vs ("red", "black|white") are distinct.
-    """
-    parts = (spec.base, spec.contrast, spec.adj, str(n_cutouts))
-    h = hashlib.md5(usedforsecurity=False)
-    for p in parts:
-        b = p.encode("utf-8")
-        h.update(len(b).to_bytes(4, "big"))
-        h.update(b)
-    return int.from_bytes(h.digest()[:4], "big")
 
 
 def _caption_y_for_row(*, canvas_h: int, slot_h: int, y_offset: int) -> int:
