@@ -15,6 +15,10 @@ from smm.heygen.srt import SrtCue, cue_range_to_seconds
 from smm.overlays.compose_state import StateSpec
 
 
+class CompositorError(RuntimeError):
+    """Raised by compose() on configuration / library failures."""
+
+
 @dataclass(frozen=True)
 class FilterInputs:
     """Maps ffmpeg `-i` positions to filter-graph stream tags.
@@ -27,10 +31,14 @@ class FilterInputs:
     speaker_idx: int               # matted speaker MOV (RGBA)
     back_idxs: tuple[int, ...]     # back-overlay PNGs, one per state
     front_idxs: tuple[int, ...]    # front-overlay PNGs, one per state
+    sfx_idxs: tuple[int, ...] = ()  # whoosh samples, one per state-boundary; empty = SFX off
 
     def __post_init__(self) -> None:
         # All indices must be non-negative ints
-        all_idxs = (self.bg_idx, self.speaker_idx, *self.back_idxs, *self.front_idxs)
+        all_idxs = (
+            self.bg_idx, self.speaker_idx,
+            *self.back_idxs, *self.front_idxs, *self.sfx_idxs,
+        )
         for idx in all_idxs:
             if not isinstance(idx, int) or isinstance(idx, bool):
                 raise TypeError(

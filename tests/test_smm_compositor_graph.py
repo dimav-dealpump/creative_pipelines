@@ -208,3 +208,35 @@ def test_build_compose_argv_passes_transition_s_through_to_filter_complex():
     # The fade duration should appear in the filter graph differently:
     assert "d=0.4" in fc_default and "d=0.4" not in fc_long
     assert "d=0.7" in fc_long and "d=0.7" not in fc_default
+
+
+def test_filter_inputs_sfx_idxs_default_empty():
+    fi = FilterInputs(bg_idx=0, speaker_idx=1,
+                      back_idxs=(2, 3), front_idxs=(4, 5))
+    assert fi.sfx_idxs == ()
+
+
+def test_filter_inputs_accepts_sfx_idxs():
+    fi = FilterInputs(bg_idx=0, speaker_idx=1,
+                      back_idxs=(2, 3), front_idxs=(4, 5),
+                      sfx_idxs=(6, 7))
+    assert fi.sfx_idxs == (6, 7)
+
+
+def test_filter_inputs_rejects_sfx_idx_collision_with_bg():
+    with pytest.raises(ValueError, match="duplicate"):
+        FilterInputs(bg_idx=0, speaker_idx=1,
+                     back_idxs=(2, 3), front_idxs=(4, 5),
+                     sfx_idxs=(0,))   # collides with bg
+
+
+def test_filter_inputs_rejects_negative_sfx_idx():
+    with pytest.raises(ValueError, match="non-negative"):
+        FilterInputs(bg_idx=0, speaker_idx=1,
+                     back_idxs=(2, 3), front_idxs=(4, 5),
+                     sfx_idxs=(-1,))
+
+
+def test_compositor_error_is_runtime_error():
+    from smm.compositor.ffmpeg_graph import CompositorError
+    assert issubclass(CompositorError, RuntimeError)
