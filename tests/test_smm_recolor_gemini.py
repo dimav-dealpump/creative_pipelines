@@ -91,3 +91,82 @@ def test_gemini_image_client_sdk_exception_wrapped_as_runtime_error():
         client = GeminiImageGenAIClient(api_key="fake")
         with pytest.raises(RuntimeError, match="Gemini image-edit transport error.*FakeAPIError"):
             client.recolor(source_png=b"\x89PNG", prompt="x")
+
+
+def test_gemini_retries_429_then_succeeds():
+    """Two 429s then a good response → returns the image; sleep called twice
+    with exponential backoff (1s, 2s)."""
+    from google.genai import errors as genai_errors
+
+    from smm.recolor.gemini import GeminiImageGenAIClient
+
+    canned_png = _png_bytes(FIXTURE_DIR / "recolored_tiny.png")
+    inline = MagicMock()
+    inline.data = canned_png
+    inline.mime_type = "image/png"
+    part = MagicMock()
+    part.inline_data = inline
+    content = MagicMock()
+    content.parts = [part]
+    candidate = MagicMock()
+    candidate.content = content
+    success_response = MagicMock()
+    success_response.candidates = [candidate]
+
+    rate_limited = genai_errors.APIError(429, {"error": "rate limited"})
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = [
+        rate_limited, rate_limited, success_response,
+    ]
+    sleeps: list[float] = []
+
+    with patch("smm.recolor.gemini.genai.Client", return_value=mock_client):
+        client = GeminiImageGenAIClient(api_key="fake", sleep_fn=sleeps.append)
+        out = client.recolor(source_png=b"\x89PNG", prompt="x")
+
+    assert isinstance(out, Image.Image)
+    assert sleeps == [1.0, 2.0]
+    assert mock_client.models.generate_content.call_count == 3
+
+
+def test_gemini_does_not_retry_4xx_other_than_429():
+    """A 400 ClientError is non-retryable — fail on the first attempt, no sleep."""
+    from google.genai import errors as genai_errors
+
+    from smm.recolor.gemini import GeminiImageGenAIClient
+
+    bad_request = genai_errors.APIError(400, {"error": "bad request"})
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = bad_request
+    sleeps: list[float] = []
+
+    with patch("smm.recolor.gemini.genai.Client", return_value=mock_client):
+        client = GeminiImageGenAIClient(api_key="fake", sleep_fn=sleeps.append)
+        with pytest.raises(RuntimeError, match="transport error"):
+            client.recolor(source_png=b"\x89PNG", prompt="x")
+
+    assert sleeps == []
+    assert mock_client.models.generate_content.call_count == 1
+
+
+def test_gemini_retries_exhausted_raises():
+    """3 retryable failures in a row → RuntimeError after MAX_RETRIES; sleeps for the
+    first two, no sleep after the final attempt."""
+    from google.genai import errors as genai_errors
+
+    from smm.recolor.gemini import GeminiImageGenAIClient
+
+    rate_limited = genai_errors.APIError(429, {"error": "rate limited"})
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = [
+        rate_limited, rate_limited, rate_limited,
+    ]
+    sleeps: list[float] = []
+
+    with patch("smm.recolor.gemini.genai.Client", return_value=mock_client):
+        client = GeminiImageGenAIClient(api_key="fake", sleep_fn=sleeps.append)
+        with pytest.raises(RuntimeError, match="transport error"):
+            client.recolor(source_png=b"\x89PNG", prompt="x")
+
+    assert sleeps == [1.0, 2.0]
+    assert mock_client.models.generate_content.call_count == 3
