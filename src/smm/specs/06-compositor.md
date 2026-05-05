@@ -76,7 +76,7 @@ def compose(
 
 1. **Replace hardcoded SEGMENTS.** Read `brief.segments` and `brief.source.artifacts.srt_path`; resolve cue ranges to seconds via `heygen.srt.cue_range_to_seconds(cue_range, srt_cues)`.
 2. **Replace hardcoded model row sizing.** Read `brief.compositor.model_row` (`slot_w`, `slot_h`, `overlap`, `y_offset`).
-3. **Replace hardcoded transition.** Read `brief.compositor.transitions` to choose per-boundary filter chain.
+3. **Replace hardcoded transition.** Read `brief.compositor.transitions` to choose per-boundary filter chain. *(v1: schema fields parsed but informational only — visual transition variety deferred. See "v1 implementation" section below.)*
 4. **Add SFX mixing.** Read `brief.compositor.sfx`; mix whoosh samples at segment boundaries.
 
 ## R3 — bigger model row
@@ -159,8 +159,15 @@ The v1 scope covers R3 (model row sizing) + SFX (audio mix only) + recolor wirin
 **Landed:**
 
 - **R3:** `ModelRowConfig` defaults bumped to `slot_w=460, slot_h=700, overlap=0.35, y_offset=60`. Caption-Y derives from `canvas_h - slot_h - y_offset - 220` via `smm.render_pipeline._caption_y_for_row`.
-- **R5 (SFX only):** `src/smm/compositor/sfx.py` enumerates `assets/smm/sfx/whoosh_*.mp3`, picks one sample per state-boundary deterministically (`boundary_idx % len(library)`), and the ffmpeg filter graph mixes them at the configured volume (default `-10 dB`). Hard-fails with `CompositorError` when `brief.compositor.sfx.enabled=True` but the library is missing/empty.
+- **R5 (SFX only):** `src/smm/compositor/sfx.py` enumerates `assets/smm/sfx/whoosh_*.mp3`, picks one sample per state-boundary deterministically (`boundary_idx % len(library)`), and the ffmpeg filter graph mixes them at the configured volume (default `-10 dB`). The `amix` node uses `normalize=0` so the bg VO is not auto-attenuated by the 1/N divide (post-merge fix; without it a 3-boundary reel cuts VO by ~12 dB). Hard-fails with `CompositorError` when `brief.compositor.sfx.enabled=True` but the library is missing/empty.
 - **Recolor wiring:** `render_brief` now calls `recolor_for_segment(spec.base, spec.contrast, 4)` per non-outro state (via injectable `recolor_fn`). The `--legacy-rng` flag preserves the old `Random(42).sample(cutouts, k=4)` path but no longer claims POC byte-equivalence (R3 sizing changed pixel layout). The dead `_stable_seed` helper was removed.
+
+**Post-merge tech-review findings (tracked for cleanup branch `smm-compositor-cleanup`):**
+
+- *C2:* Orchestrator path (`smm reel`) collapses every `OrchestratorError` → exit 1, swallowing the new `RecolorError → 5` / `CompositorError → 6` codes that `smm render` exposes. Architectural fix: preserve `cause` through `_run_stage` and re-map in `cli_reel`.
+- *I1:* Overlay PNG cache (`assets/smm/combo_overlays/state_NN_front.png`) is keyed by index, not `(base, contrast, kind)`. Editing a brief's `base` / `contrast` and re-running `smm render` composites stale recolored cutouts onto fresh back cards. Fix: hash spec identity into the filename, OR add `--rebuild-overlays` to `smm reel`.
+- *I2:* No real-ffmpeg gated smoke for the SFX path. C1 (the amix-attenuates-VO bug) was invisible to unit tests; would have surfaced under `RUN_FFMPEG=1` end-to-end. Add a 5s 2-state, 1-boundary smoke with a stub whoosh fixture.
+- *I3:* Whoosh fires at `state_specs[i+1].start_s` exactly — middle of the visual cross-fade. Subjective but worth re-evaluating: shifting to `start_s - transition_s/2` aligns the whoosh peak with the visual midpoint.
 
 **Deferred (future sub-spec):**
 
@@ -170,3 +177,6 @@ The v1 scope covers R3 (model row sizing) + SFX (audio mix only) + recolor wirin
 - Variable `slot_count` in the model row.
 - Structural cache-key rework (`red__black/01.png` → `red__black__M-<model>__v<prompt_version>/01.png`).
 - Audio normalization on the SFX library (assume samples are pre-leveled).
+- Brief-level validation of `sfx.volume_db` (range guard, `0` = unity-gain footgun) and `model_row` numeric ranges.
+- Single source of truth for `transition_s` / `sfx_volume_db` defaults (currently 4 places).
+- Caption_y silent-clamp guard (`slot_h + y_offset + 220 > canvas_h` silently overlaps row at y=0).

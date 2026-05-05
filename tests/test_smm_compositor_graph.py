@@ -287,7 +287,7 @@ def test_build_filter_complex_with_sfx_emits_audio_chain():
     assert out.count("adelay=") == n - 1
     assert out.count("volume=-10.0dB") == n - 1
     assert "amix=inputs=" in out
-    assert f"amix=inputs={n}:dropout_transition=0[aout]" in out
+    assert f"amix=inputs={n}:normalize=0:dropout_transition=0[aout]" in out
 
 
 def test_build_filter_complex_sfx_idxs_count_mismatch_raises():

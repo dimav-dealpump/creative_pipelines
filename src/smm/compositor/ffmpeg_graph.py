@@ -180,10 +180,14 @@ def build_filter_complex(
                 f"volume={sfx_volume_db:.1f}dB[{tag}]"
             )
             sfx_stream_tags.append(tag)
+        # normalize=0 disables amix's default 1/N divide. Otherwise N inputs
+        # (1 bg + K sfx) attenuate the VO by ~20·log10(N) dB — for K=3 boundaries
+        # that's ~-12 dB, audible as "VO got quieter when SFX turned on."
+        # Per-stream volume is the only level control we want to expose.
         amix_inputs = [f"[{inputs.bg_idx}:a:0]"] + [f"[{t}]" for t in sfx_stream_tags]
         filters.append(
             f"{''.join(amix_inputs)}"
-            f"amix=inputs={len(sfx_stream_tags) + 1}:dropout_transition=0[aout]"
+            f"amix=inputs={len(sfx_stream_tags) + 1}:normalize=0:dropout_transition=0[aout]"
         )
 
     return ";".join(filters)
