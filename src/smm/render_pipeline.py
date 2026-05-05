@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import random
 from pathlib import Path
+from typing import Callable
 
 from smm.brief import BriefValidationError, load_brief, validate_brief
 from smm.compositor.ffmpeg_graph import brief_to_state_specs, compose
@@ -17,7 +18,15 @@ from smm.heygen.srt import parse_srt
 from smm.overlays.compose_state import render_back_state, render_front_state
 from smm.pantone import load_palette
 from smm.paths import CUTOUTS_DIR, MATTED_MOV, OVERLAYS_DIR
+from smm.recolor import recolor_for_segment
 from smm.source_prep.matte import matte_speaker
+
+RecolorFn = Callable[[str, str, int], list[Path]]
+"""Type alias: (base, contrast, n) → list of recolored cutout PNG paths.
+
+Production default: ``smm.recolor.recolor_for_segment``. Tests inject a stub
+returning fixture paths so render_brief unit tests don't hit Gemini or RVM.
+"""
 
 CANVAS_W, CANVAS_H = 1080, 1920
 FPS = 25
@@ -57,6 +66,7 @@ def render_brief(
     rebuild_matte: bool = False,
     rebuild_overlays: bool = False,
     legacy_rng: bool = False,
+    recolor_fn: RecolorFn | None = None,
 ) -> Path:
     """Render `brief_path` → `out_path`.
 
@@ -68,6 +78,8 @@ def render_brief(
         FileNotFoundError: brief_path doesn't exist.
         BriefValidationError: brief fails palette/cue validation.
         RuntimeError: cutouts directory has fewer than 4 PNGs, matte/compose fail.
+        RecolorError: recolor_fn (default: recolor_for_segment) raised — see
+            smm.recolor for the failure surface (Gemini / RVM / pool size).
     """
     brief_path = Path(brief_path)
     out_path = Path(out_path)
@@ -97,6 +109,7 @@ def render_brief(
         )
 
     legacy_rng_state: random.Random | None = random.Random(42) if legacy_rng else None
+    active_recolor_fn: RecolorFn = recolor_fn if recolor_fn is not None else recolor_for_segment
 
     back_paths: list[Path] = []
     front_paths: list[Path] = []
@@ -113,8 +126,7 @@ def render_brief(
             elif legacy_rng_state is not None:
                 seg_models = legacy_rng_state.sample(cutouts, k=4)
             else:
-                per_state_rng = random.Random(_stable_seed(spec, len(cutouts)))
-                seg_models = per_state_rng.sample(cutouts, k=4)
+                seg_models = active_recolor_fn(spec.base, spec.contrast, 4)
             if spec.kind == "outro" and brief.outro is not None:
                 cta_title = brief.outro.text
                 cta_subtitle = brief.outro.cta_subtitle
