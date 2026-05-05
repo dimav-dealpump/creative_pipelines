@@ -3,6 +3,7 @@
 **Parent:** `00-architecture.md`
 **Module:** `src/smm/recolor/`
 **Roadmap reference:** R4 path 4b in `docs/color_combos_ffmpeg_pipeline.md`.
+**Status:** implemented 2026-05-05
 
 ## Goal
 
@@ -120,6 +121,24 @@ Gemini stubbed by injecting a `GeminiImageClient` protocol that returns a canned
 | RVM rematte failure | Raise `RecolorError`; gemini output discarded |
 | Source cutout missing | Raise `RecolorError` with path |
 | `n` larger than source cutout pool | Raise (cannot fulfill request) |
+
+## Module layout
+
+- `src/smm/recolor/cache.py` — `RecolorCache`, `CacheEntry`, `CacheError`. Atomic
+  PNG + manifest writes (last-write-wins on key); `lookup(base, contrast, prompt_version)`.
+- `src/smm/recolor/gemini.py` — `GeminiImageClient` Protocol (`@runtime_checkable`)
+  + `GeminiImageGenAIClient` (google-genai adapter for `gemini-2.5-flash-image`,
+  `Part.from_bytes` multimodal `generate_content` path).
+- `src/smm/recolor/pipeline.py` — `recolor_for_segment()`, `_PROMPT_VERSION = 1`,
+  `_PROMPT_TEMPLATE`, `_SOURCE_FILENAME_RE = ^\\d+\\.png$`.
+- `src/smm/source_prep/matte.py` — gains `matte_image(rgb) -> rgba` for the
+  single-frame RVM rematte step (module-level `_RVM_MODEL_CACHE` +
+  `_load_rvm_model(device)` lazy loader).
+- `tests/test_smm_recolor_cache.py` (15 unit tests including public-API import smoke)
+- `tests/test_smm_recolor_gemini.py` (4 SDK-mock unit tests)
+- `tests/test_smm_recolor_pipeline.py` (7 orchestration tests with injected fakes)
+- `tests/test_smm_matte.py` (3 new `matte_image` unit tests + 1 gated `RUN_RVM=1` smoke)
+- `tests/integration/test_smm_recolor_real.py` (1 gated `RUN_EXTERNAL=1` smoke)
 
 ## Out of scope
 
