@@ -19,6 +19,7 @@ Concurrency: serial in v1 (see design Q5).
 """
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from typing import Callable
@@ -29,6 +30,8 @@ from smm.paths import CUTOUTS_DIR, RECOLORED_CACHE_DIR
 from smm.recolor.cache import CacheError, RecolorCache
 from smm.recolor.gemini import GeminiImageClient, GeminiImageGenAIClient
 from smm.source_prep.matte import matte_image
+
+_log = logging.getLogger("smm.recolor")
 
 
 _PROMPT_VERSION: int = 1
@@ -138,6 +141,11 @@ def recolor_for_segment(
     )
     cached_indices = {e.src_idx for e in cached}
 
+    _log.info(
+        "recolor_for_segment(base=%s, contrast=%s, n=%d): cache_hits=%d gemini_calls=%d model=%s",
+        base, contrast, n, min(len(cached), n), max(0, n - len(cached)), active_model,
+    )
+
     # Cache fully covers demand → return the first n cached PNGs.
     if len(cached) >= n:
         return [Path(cache.cache_dir) / e.output_path for e in cached[:n]]
@@ -164,6 +172,7 @@ def recolor_for_segment(
     for src_idx in candidate_indices[:needed]:
         src_path = sources[src_idx - 1]
         png_bytes = src_path.read_bytes()
+        _log.info("gemini_call src_idx=%d (%s, %s)", src_idx, base, contrast)
         try:
             rgb_or_rgba = gemini_client.recolor(source_png=png_bytes, prompt=prompt)
         except Exception as e:
@@ -185,6 +194,7 @@ def recolor_for_segment(
                 f"rematte_fn must return mode 'RGBA'; got {rgba.mode!r} "
                 f"for src_idx={src_idx}"
             )
+        _log.info("rematted src_idx=%d mode=%s size=%s", src_idx, rgba.mode, rgba.size)
         try:
             entry = cache.write_entry(
                 rematted_rgba=rgba,
@@ -198,6 +208,11 @@ def recolor_for_segment(
                 f"cache write failed for src_idx={src_idx}: {e}"
             ) from e
         new_entries.append(entry)
+
+    _log.info(
+        "recolor_for_segment(%s, %s) wrote %d new entries; cache_dir=%s",
+        base, contrast, len(new_entries), cache.cache_dir,
+    )
 
     # Return cached + newly written, in src_idx order, capped at n.
     all_entries = sorted(cached + new_entries, key=lambda e: e.src_idx)
