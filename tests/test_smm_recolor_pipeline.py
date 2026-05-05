@@ -9,10 +9,12 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+import smm.recolor.pipeline as recolor_pipeline
 from smm.recolor.cache import RecolorCache
 from smm.recolor.pipeline import (
     RecolorError,
     _PROMPT_VERSION,
+    _list_default_source_cutouts,
     recolor_for_segment,
 )
 
@@ -33,9 +35,15 @@ def _make_source_pool(tmp_path: Path, n: int) -> list[Path]:
 
 
 class FakeGeminiClient:
-    """Returns a canned PIL image (RGB, no alpha) and tracks calls."""
+    """Returns a canned PIL image (RGB, no alpha) and tracks calls.
 
-    def __init__(self) -> None:
+    Exposes `model` so pipeline.py's `active_model` lookup matches what
+    cache.write_entry persists, and the cache.lookup gemini_model filter
+    finds rows we seeded ourselves.
+    """
+
+    def __init__(self, *, model: str = "g") -> None:
+        self.model = model
         self.calls: list[dict] = []
 
     def recolor(self, *, source_png: bytes, prompt: str):
@@ -101,14 +109,21 @@ def test_recolor_partial_cache_calls_gemini_for_missing(tmp_path):
     assert len(paths) == 4
     assert len(gemini.calls) == 2
     # Manifest now has 4 rows total
-    rows = cache.lookup(base="red", contrast="black", prompt_version=_PROMPT_VERSION)
+    rows = cache.lookup(base="red", contrast="black", prompt_version=_PROMPT_VERSION,
+                        gemini_model="g")
     assert {r.src_idx for r in rows} == {1, 2, 3, 4}
     # Returned paths are sorted by src_idx so the compositor's row layout is stable
     assert [p.name for p in paths] == ["01.png", "02.png", "03.png", "04.png"]
 
 
 def test_recolor_writes_manifest_entry_with_correct_metadata(tmp_path):
-    """Single fresh recolor → cache row with base, contrast, src_idx, prompt_version."""
+    """Single fresh recolor → cache row with base, contrast, src_idx, prompt_version.
+
+    Also exercises the `palette` hex-substitution path: when palette hex is
+    available, both color tokens in the prompt carry their `#rrggbb` anchor
+    so Gemini gets an unambiguous color reference (vs. interpreting the bare
+    color name).
+    """
     cache_dir = tmp_path / "cache"
     sources = _make_source_pool(tmp_path, 1)
     gemini = FakeGeminiClient()
@@ -119,6 +134,7 @@ def test_recolor_writes_manifest_entry_with_correct_metadata(tmp_path):
         cache_dir=cache_dir,
         gemini=gemini,
         rematte_fn=_fake_rematte,
+        palette={"blue": "#0053a0", "white": "#ffffff"},
     )
     assert len(paths) == 1
     rows = RecolorCache(cache_dir).load()
@@ -130,9 +146,12 @@ def test_recolor_writes_manifest_entry_with_correct_metadata(tmp_path):
     assert row.prompt_version == _PROMPT_VERSION
     assert row.rematted is True
     assert row.gemini_model  # non-empty string
-    # Prompt was substituted with both color names
-    assert "blue" in gemini.calls[0]["prompt"].lower()
-    assert "white" in gemini.calls[0]["prompt"].lower()
+    # Prompt was substituted with both color names AND their hex anchors.
+    prompt = gemini.calls[0]["prompt"]
+    assert "blue" in prompt.lower()
+    assert "white" in prompt.lower()
+    assert "#0053a0" in prompt
+    assert "#ffffff" in prompt
 
 
 def test_recolor_rematte_called_before_cache_write(tmp_path):
@@ -195,6 +214,27 @@ def test_recolor_gemini_failure_raises_recolor_error(tmp_path):
         )
     # No cache state created
     assert RecolorCache(cache_dir).load() == []
+
+
+def test_list_default_source_cutouts_warns_on_skipped_files(tmp_path, monkeypatch, caplog):
+    """Non-numeric files in CUTOUTS_DIR are dropped from the pool but logged so
+    typos and stale renames don't disappear silently."""
+    pool = tmp_path / "cutouts"
+    pool.mkdir()
+    (pool / "1.png").write_bytes(b"")
+    (pool / "2.png").write_bytes(b"")
+    (pool / "model_a.png").write_bytes(b"")
+    (pool / "_preview.png").write_bytes(b"")
+
+    monkeypatch.setattr(recolor_pipeline, "CUTOUTS_DIR", pool)
+
+    with caplog.at_level("WARNING", logger="smm.recolor"):
+        result = _list_default_source_cutouts()
+
+    assert [p.name for p in result] == ["1.png", "2.png"]
+    assert any("skipped 2 non-numeric" in r.message for r in caplog.records)
+    msg = next(r.message for r in caplog.records if "skipped" in r.message)
+    assert "_preview.png" in msg and "model_a.png" in msg
 
 
 def test_recolor_rematte_failure_raises_recolor_error(tmp_path):

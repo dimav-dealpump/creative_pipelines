@@ -181,7 +181,12 @@ def _run_stage(
 
 @contextmanager
 def _attach_run_log(run_dir: Path):
-    """Attach a FileHandler to the smm.orchestrator logger for the duration of one run.
+    """Attach a FileHandler to the smm logger for the duration of one run.
+
+    Scoped to the `smm` parent logger (not `smm.orchestrator`) so that
+    every submodule under smm.* — recolor, heygen, source_prep, extraction —
+    tees its INFO records into the run's `orchestrator.log` without each
+    submodule needing to know about the handler.
 
     Detaches and closes the handler on exit (success or exception) so a second
     `reel()` call doesn't write to the first run's log.
@@ -190,8 +195,8 @@ def _attach_run_log(run_dir: Path):
     log_path = run_dir / "orchestrator.log"
     handler = logging.FileHandler(log_path, encoding="utf-8")
     handler.setLevel(logging.INFO)
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    logger = logging.getLogger("smm.orchestrator")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
+    logger = logging.getLogger("smm")
     prev_level = logger.level
     if logger.level == logging.NOTSET or logger.level > logging.INFO:
         logger.setLevel(logging.INFO)

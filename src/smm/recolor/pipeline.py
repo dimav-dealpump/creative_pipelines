@@ -19,6 +19,7 @@ Concurrency: serial in v1 (see design Q5).
 """
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from typing import Callable
@@ -29,6 +30,8 @@ from smm.paths import CUTOUTS_DIR, RECOLORED_CACHE_DIR
 from smm.recolor.cache import CacheError, RecolorCache
 from smm.recolor.gemini import GeminiImageClient, GeminiImageGenAIClient
 from smm.source_prep.matte import matte_image
+
+_log = logging.getLogger("smm.recolor")
 
 
 _PROMPT_VERSION: int = 1
@@ -47,6 +50,10 @@ _PROMPT_TEMPLATE = (
 
 
 _SOURCE_FILENAME_RE = re.compile(r"^\d+\.png$", re.IGNORECASE)
+"""Restrict the default source pool to digit-only filenames so cached `src_idx`
+stays stable across runs: `_preview.png` and any hand-named cutouts (e.g.
+`model_a.png`) would shift positions if a numeric file were renamed away.
+The pool's identity is the contract — see _list_default_source_cutouts."""
 
 
 class RecolorError(RuntimeError):
@@ -59,13 +66,28 @@ swap RVM for a stub. Production default: smm.source_prep.matte.matte_image."""
 
 
 def _list_default_source_cutouts() -> list[Path]:
-    """Return sorted PNGs in CUTOUTS_DIR matching ^\\d+\\.png$ (skips _preview.png)."""
+    """Return sorted PNGs in CUTOUTS_DIR matching ^\\d+\\.png$ (skips _preview.png).
+
+    Files that exist but don't match the regex are warned about — silent skips
+    have masked typos and renamed-but-not-removed files in past runs.
+    """
     if not CUTOUTS_DIR.is_dir():
         raise RecolorError(f"source cutout dir does not exist: {CUTOUTS_DIR}")
-    return sorted(
-        p for p in CUTOUTS_DIR.iterdir()
-        if p.is_file() and _SOURCE_FILENAME_RE.match(p.name)
-    )
+    matched: list[Path] = []
+    skipped: list[str] = []
+    for p in CUTOUTS_DIR.iterdir():
+        if not p.is_file():
+            continue
+        if _SOURCE_FILENAME_RE.match(p.name):
+            matched.append(p)
+        else:
+            skipped.append(p.name)
+    if skipped:
+        _log.warning(
+            "source cutout pool skipped %d non-numeric file(s) in %s: %s",
+            len(skipped), CUTOUTS_DIR, sorted(skipped),
+        )
+    return sorted(matched)
 
 
 def _format_color_display(name: str, palette_hex: str | None) -> str:
@@ -128,8 +150,20 @@ def recolor_for_segment(
             raise RecolorError(f"source cutout missing: {p}")
 
     cache = RecolorCache(cache_dir if cache_dir is not None else RECOLORED_CACHE_DIR)
-    cached = cache.lookup(base=base, contrast=contrast, prompt_version=_PROMPT_VERSION)
+    gemini_client = gemini if gemini is not None else GeminiImageGenAIClient()
+    active_model = getattr(
+        gemini_client, "model", GeminiImageGenAIClient.DEFAULT_MODEL,
+    )
+    cached = cache.lookup(
+        base=base, contrast=contrast,
+        prompt_version=_PROMPT_VERSION, gemini_model=active_model,
+    )
     cached_indices = {e.src_idx for e in cached}
+
+    _log.info(
+        "recolor_for_segment(base=%s, contrast=%s, n=%d): cache_hits=%d gemini_calls=%d model=%s",
+        base, contrast, n, min(len(cached), n), max(0, n - len(cached)), active_model,
+    )
 
     # Cache fully covers demand → return the first n cached PNGs.
     if len(cached) >= n:
@@ -145,7 +179,6 @@ def recolor_for_segment(
             f"in pool of {len(sources)} for ({base}, {contrast})"
         )
 
-    gemini_client = gemini if gemini is not None else GeminiImageGenAIClient()
     rematte = rematte_fn if rematte_fn is not None else matte_image
 
     base_display = _format_color_display(base, (palette or {}).get(base))
@@ -158,6 +191,7 @@ def recolor_for_segment(
     for src_idx in candidate_indices[:needed]:
         src_path = sources[src_idx - 1]
         png_bytes = src_path.read_bytes()
+        _log.info("gemini_call src_idx=%d (%s, %s)", src_idx, base, contrast)
         try:
             rgb_or_rgba = gemini_client.recolor(source_png=png_bytes, prompt=prompt)
         except Exception as e:
@@ -179,13 +213,13 @@ def recolor_for_segment(
                 f"rematte_fn must return mode 'RGBA'; got {rgba.mode!r} "
                 f"for src_idx={src_idx}"
             )
+        _log.info("rematted src_idx=%d mode=%s size=%s", src_idx, rgba.mode, rgba.size)
         try:
             entry = cache.write_entry(
                 rematted_rgba=rgba,
                 base=base, contrast=contrast, src_idx=src_idx,
                 src_cutout_path=str(src_path),
-                gemini_model=getattr(gemini_client, "model",
-                                     GeminiImageGenAIClient.DEFAULT_MODEL),
+                gemini_model=active_model,
                 prompt_version=_PROMPT_VERSION,
             )
         except CacheError as e:
@@ -193,6 +227,11 @@ def recolor_for_segment(
                 f"cache write failed for src_idx={src_idx}: {e}"
             ) from e
         new_entries.append(entry)
+
+    _log.info(
+        "recolor_for_segment(%s, %s) wrote %d new entries; cache_dir=%s",
+        base, contrast, len(new_entries), cache.cache_dir,
+    )
 
     # Return cached + newly written, in src_idx order, capped at n.
     all_entries = sorted(cached + new_entries, key=lambda e: e.src_idx)

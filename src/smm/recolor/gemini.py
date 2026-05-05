@@ -11,12 +11,28 @@ a round-trip serialise/deserialise.
 from __future__ import annotations
 
 import io
-from typing import Protocol, runtime_checkable
+import time
+from typing import Callable, Protocol, runtime_checkable
 
+import httpx
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai.types import HttpOptions
 from PIL import Image
+
+
+MAX_RETRIES = 3
+RETRY_BASE_DELAY_S = 1.0
+
+
+def _is_retryable_transport_error(exc: BaseException) -> bool:
+    """True for 429/5xx APIErrors and httpx network errors. False for 4xx auth/bad-request,
+    content-filter responses, and any error our own code raises after the SDK returns."""
+    if isinstance(exc, genai_errors.APIError):
+        code = getattr(exc, "code", 0) or 0
+        return code == 429 or 500 <= code < 600
+    return isinstance(exc, httpx.HTTPError)
 
 
 def _default_api_key() -> str:
@@ -49,9 +65,11 @@ class GeminiImageGenAIClient:
         *,
         api_key: str | None = None,
         model: str | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
     ) -> None:
         self._api_key = api_key if api_key is not None else _default_api_key()
         self.model = model or self.DEFAULT_MODEL
+        self._sleep_fn = sleep_fn if sleep_fn is not None else time.sleep
         self._client: genai.Client | None = None
 
     def _get_client(self) -> genai.Client:
@@ -68,18 +86,28 @@ class GeminiImageGenAIClient:
 
     def recolor(self, *, source_png: bytes, prompt: str) -> Image.Image:
         client = self._get_client()
-        try:
-            response = client.models.generate_content(
-                model=self.model,
-                contents=[
-                    types.Part.from_bytes(data=source_png, mime_type="image/png"),
-                    prompt,
-                ],
-            )
-        except Exception as e:
+        last_exc: BaseException | None = None
+        for attempt in range(MAX_RETRIES):
+            try:
+                response = client.models.generate_content(
+                    model=self.model,
+                    contents=[
+                        types.Part.from_bytes(data=source_png, mime_type="image/png"),
+                        prompt,
+                    ],
+                )
+                break
+            except Exception as e:
+                last_exc = e
+                if not _is_retryable_transport_error(e) or attempt + 1 == MAX_RETRIES:
+                    raise RuntimeError(
+                        f"Gemini image-edit transport error: {type(e).__name__}: {e}"
+                    ) from e
+                self._sleep_fn(RETRY_BASE_DELAY_S * (2 ** attempt))
+        else:  # pragma: no cover — loop always breaks or raises above
             raise RuntimeError(
-                f"Gemini image-edit transport error: {type(e).__name__}: {e}"
-            ) from e
+                f"Gemini image-edit transport error after {MAX_RETRIES} attempts: {last_exc}"
+            )
         if not response.candidates:
             raise RuntimeError(
                 "Gemini image-edit returned no candidates (possibly content filtered)"

@@ -89,7 +89,7 @@ After Gemini emits a recolored PNG:
 
 The cache invariant: **every PNG in the cache has been RVM-rematted.** No write path bypasses this. Reuses `src/smm/source_prep/matte.py` (same RVM wrapper used for the speaker matte).
 
-> **v1 limitation — no empty-mask check.** `matte_image` returns RGBA whatever RVM emits, including all-zero alpha. If RVM fails to find a person (e.g. Gemini drew an abstract shape), the cache stores an invisible PNG and the reel renders with a missing model in that slot. Cleanup deferred — see "Known v1 limitations" below.
+**Empty-mask hard-fail.** `matte_image` checks `pha_np.max() >= 32` after RVM inference and raises `MatteError("RVM produced an empty matte ... no person detected in the frame")` otherwise. The recolor pipeline propagates the failure as `RecolorError`, so an invisible cutout never reaches the cache.
 
 ## Cost surface
 
@@ -99,14 +99,16 @@ Image-edit calls are billable. First render of a brief with 6 segments × 4 cuto
 - Manual invalidation is `rm -rf assets/smm/recolored_cache/`. There is no CLI surface for this in v1.
 - A future `smm prebake <colors.txt>` CLI (architecture index line ~165) would warm the cache offline. Currently `smm prebake` is a stub that returns `rc=2`; full implementation deferred.
 
-## Known v1 limitations (deferred backlog from 2026-05-05 deep tech review)
+## Cleanup landed (smm-recolor-cleanup branch, 2026-05-05)
 
-- **Lookup ignores `gemini_model`.** `cache.lookup` filters only by `(base, contrast, prompt_version)`. Upgrading `GeminiImageGenAIClient.DEFAULT_MODEL` without bumping `_PROMPT_VERSION` silently serves PNGs from the old model. Recovery: bump `_PROMPT_VERSION` whenever the model changes; track in memory.
-- **No "RVM produced empty mask" hard-fail.** Design Q6 (and architecture's "no silent fallbacks" rule) say this should raise; the implementation does not. Add an alpha-extrema check in `matte_image` (e.g. `if pha_np.max() < 32: raise MatteError("no person detected")`) when convenient.
-- **No retry on Gemini 429 / transient errors.** A single rate-limit failure aborts the entire reel. Pattern from `smm.heygen._http` (3 attempts, 1s/2s/4s exponential backoff) is the natural fix.
-- **No structured logging in the recolor pipeline.** When the orchestrator stalls on recolor for ~90s, `orchestrator.log` shows no per-cutout progress. Add `logging.getLogger("smm.recolor")` calls at cache hit/miss totals, each Gemini call (with `(base, contrast, src_idx)`), each rematte, and a final summary.
-- **`_SOURCE_FILENAME_RE = ^\d+\.png$` silently skips non-numeric files.** A future contributor who drops `model_a.png` into `assets/smm/models/cutouts/` will get no warning. Add an inline comment in `pipeline.py` and a `_log.warning` in `_list_default_source_cutouts`.
-- **No test exercises the `palette` hex-substitution path.** `test_recolor_writes_manifest_entry_with_correct_metadata` asserts only that the color name appears in the prompt, not that the hex anchor was substituted when a palette is provided. Add one assertion against `"#" in prompt` style.
+The deep tech review surfaced six follow-ups; all six landed before sub-spec 06.
+
+- **Lookup filters by `gemini_model`.** `RecolorCache.lookup` now requires the active model name and only serves rows produced by it. Pipeline passes `getattr(client, "model", DEFAULT_MODEL)` so a model upgrade no longer silently reuses old PNGs.
+- **`matte_image` hard-fails on empty masks.** Threshold `pha_np.max() < 32` raises `MatteError`. See note in the RVM rematte section above.
+- **Gemini transport retries 429/5xx.** Three attempts, 1s/2s exponential backoff via `MAX_RETRIES` + `RETRY_BASE_DELAY_S`. `sleep_fn` is injectable for fast tests. Deterministic failures (4xx auth, content-filter "no image") raise immediately.
+- **Structured logging.** `logging.getLogger("smm.recolor")` reports cache stats at entry, per-call Gemini invocations, per-frame rematte success, and the final write count + cache_dir. Flows through the orchestrator's tee FileHandler.
+- **`_SOURCE_FILENAME_RE` skips warn loudly.** `_list_default_source_cutouts` logs the names of any non-numeric files in `CUTOUTS_DIR` so typos and stale renames surface.
+- **Palette hex-substitution covered by test.** `test_recolor_writes_manifest_entry_with_correct_metadata` now passes a palette dict and asserts both `#rrggbb` anchors appear in the prompt.
 
 ## prompt_version invalidation
 
@@ -118,7 +120,7 @@ The source-cutout pool that keys `src_idx` (1-based position in the sorted list)
 
 ## Tests
 
-See the **Module layout** section below for the as-implemented test file list. Headline numbers: 15 cache + 4 Gemini + 7 pipeline + 4 matte_image (3 unit + 1 gated `RUN_RVM=1`) + 1 gated `RUN_EXTERNAL=1` integration smoke.
+See the **Module layout** section below for the as-implemented test file list. Headline numbers: 17 cache + 7 Gemini + 8 pipeline + 5 matte_image (4 unit + 1 gated `RUN_RVM=1`) + 1 gated `RUN_EXTERNAL=1` integration smoke.
 
 Gemini stubbed by injecting a `GeminiImageClient` protocol that returns a canned PIL image. RVM stubbed similarly. Real-API integration test (`RUN_EXTERNAL=1`) renders one `(red, black, 1)` combo end-to-end.
 
@@ -134,19 +136,26 @@ Gemini stubbed by injecting a `GeminiImageClient` protocol that returns a canned
 ## Module layout
 
 - `src/smm/recolor/cache.py` — `RecolorCache`, `CacheEntry`, `CacheError`. Atomic
-  PNG + manifest writes (last-write-wins on key); `lookup(base, contrast, prompt_version)`.
+  PNG + manifest writes (last-write-wins on key);
+  `lookup(base, contrast, prompt_version, gemini_model)`.
 - `src/smm/recolor/gemini.py` — `GeminiImageClient` Protocol (`@runtime_checkable`)
   + `GeminiImageGenAIClient` (google-genai adapter for `gemini-2.5-flash-image`,
-  `Part.from_bytes` multimodal `generate_content` path).
+  `Part.from_bytes` multimodal `generate_content` path; `MAX_RETRIES=3` with
+  1s/2s exponential backoff on 429/5xx APIError + httpx.HTTPError; injectable
+  `sleep_fn`).
 - `src/smm/recolor/pipeline.py` — `recolor_for_segment()`, `_PROMPT_VERSION = 1`,
-  `_PROMPT_TEMPLATE`, `_SOURCE_FILENAME_RE = ^\\d+\\.png$`.
+  `_PROMPT_TEMPLATE`, `_SOURCE_FILENAME_RE = ^\\d+\\.png$`,
+  `_log = logging.getLogger("smm.recolor")`.
 - `src/smm/source_prep/matte.py` — gains `matte_image(rgb) -> rgba` for the
   single-frame RVM rematte step (module-level `_RVM_MODEL_CACHE` +
-  `_load_rvm_model(device)` lazy loader).
-- `tests/test_smm_recolor_cache.py` (15 unit tests including public-API import smoke)
-- `tests/test_smm_recolor_gemini.py` (4 SDK-mock unit tests)
-- `tests/test_smm_recolor_pipeline.py` (7 orchestration tests with injected fakes)
-- `tests/test_smm_matte.py` (3 new `matte_image` unit tests + 1 gated `RUN_RVM=1` smoke)
+  `_load_rvm_model(device)` lazy loader). Hard-fails on empty masks
+  (`pha_np.max() < 32`).
+- `tests/test_smm_recolor_cache.py` (17 unit tests including gemini_model filter
+  pair + public-API import smoke)
+- `tests/test_smm_recolor_gemini.py` (7 SDK-mock unit tests including 3 retry tests)
+- `tests/test_smm_recolor_pipeline.py` (8 orchestration tests with injected fakes
+  including the source-pool skip-warn test)
+- `tests/test_smm_matte.py` (4 `matte_image` unit tests + 1 gated `RUN_RVM=1` smoke)
 - `tests/integration/test_smm_recolor_real.py` (1 gated `RUN_EXTERNAL=1` smoke)
 
 ## Out of scope

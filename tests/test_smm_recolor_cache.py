@@ -56,7 +56,7 @@ def test_lookup_hit_returns_paths_in_src_idx_order(tmp_path):
          "src_cutout_path": "x", "output_path": "out/01.png",
          "gemini_model": "g", "rematted": True, "created_at": "z", "prompt_version": 1},
     ])
-    hits = cache.lookup(base="red", contrast="black", prompt_version=1)
+    hits = cache.lookup(base="red", contrast="black", prompt_version=1, gemini_model="g")
     assert [e.src_idx for e in hits] == [1, 2]  # sorted by src_idx
     assert [e.output_path for e in hits] == ["out/01.png", "out/02.png"]
 
@@ -64,7 +64,7 @@ def test_lookup_hit_returns_paths_in_src_idx_order(tmp_path):
 def test_lookup_miss_returns_empty(tmp_path):
     cache = RecolorCache(tmp_path)
     _seed_manifest(tmp_path, [])
-    assert cache.lookup(base="red", contrast="black", prompt_version=1) == []
+    assert cache.lookup(base="red", contrast="black", prompt_version=1, gemini_model="g") == []
 
 
 def test_lookup_filters_by_prompt_version(tmp_path):
@@ -77,8 +77,8 @@ def test_lookup_filters_by_prompt_version(tmp_path):
          "src_cutout_path": "x", "output_path": "out/v2.png",
          "gemini_model": "g", "rematted": True, "created_at": "z", "prompt_version": 2},
     ])
-    v1 = cache.lookup(base="red", contrast="black", prompt_version=1)
-    v2 = cache.lookup(base="red", contrast="black", prompt_version=2)
+    v1 = cache.lookup(base="red", contrast="black", prompt_version=1, gemini_model="g")
+    v2 = cache.lookup(base="red", contrast="black", prompt_version=2, gemini_model="g")
     assert len(v1) == 1 and v1[0].output_path == "out/v1.png"
     assert len(v2) == 1 and v2[0].output_path == "out/v2.png"
 
@@ -93,7 +93,7 @@ def test_lookup_does_not_cross_color_pairs(tmp_path):
          "src_cutout_path": "x", "output_path": "out/bw.png",
          "gemini_model": "g", "rematted": True, "created_at": "z", "prompt_version": 1},
     ])
-    hits = cache.lookup(base="red", contrast="black", prompt_version=1)
+    hits = cache.lookup(base="red", contrast="black", prompt_version=1, gemini_model="g")
     assert len(hits) == 1
     assert hits[0].output_path == "out/rb.png"
 
@@ -183,7 +183,7 @@ def test_lookup_after_write_round_trip(tmp_path):
         rematted_rgba=_make_rgba(), base="pink", contrast="navy", src_idx=4,
         src_cutout_path="x", gemini_model="g", prompt_version=1,
     )
-    hits = cache.lookup(base="pink", contrast="navy", prompt_version=1)
+    hits = cache.lookup(base="pink", contrast="navy", prompt_version=1, gemini_model="g")
     assert len(hits) == 1 and hits[0].src_idx == 4
 
 
@@ -216,6 +216,39 @@ def test_recolor_module_exports_public_api():
     assert isinstance(CacheEntry, type)
     assert isinstance(RecolorCache, type)
     assert isinstance(GeminiImageGenAIClient, type)
+
+
+def test_lookup_filters_by_gemini_model(tmp_path):
+    """Rows produced by a different model are not served — prevents silent
+    reuse after a model upgrade without a `_PROMPT_VERSION` bump."""
+    cache = RecolorCache(tmp_path)
+    _seed_manifest(tmp_path, [
+        {"key": "red__black__01", "base": "red", "contrast": "black", "src_idx": 1,
+         "src_cutout_path": "x", "output_path": "out/a.png",
+         "gemini_model": "gemini-2.5-flash-image",
+         "rematted": True, "created_at": "z", "prompt_version": 1},
+        {"key": "red__black__02", "base": "red", "contrast": "black", "src_idx": 2,
+         "src_cutout_path": "x", "output_path": "out/b.png",
+         "gemini_model": "gemini-3.0-image",
+         "rematted": True, "created_at": "z", "prompt_version": 1},
+    ])
+    a = cache.lookup(base="red", contrast="black", prompt_version=1,
+                     gemini_model="gemini-2.5-flash-image")
+    b = cache.lookup(base="red", contrast="black", prompt_version=1,
+                     gemini_model="gemini-3.0-image")
+    assert [e.output_path for e in a] == ["out/a.png"]
+    assert [e.output_path for e in b] == ["out/b.png"]
+
+
+def test_lookup_unknown_gemini_model_returns_empty(tmp_path):
+    """Seed model A only; lookup for model B returns nothing (no silent fallback)."""
+    cache = RecolorCache(tmp_path)
+    cache.write_entry(
+        rematted_rgba=Image.new("RGBA", (8, 8)), base="red", contrast="black",
+        src_idx=1, src_cutout_path="x", gemini_model="model-A", prompt_version=1,
+    )
+    assert cache.lookup(base="red", contrast="black", prompt_version=1,
+                        gemini_model="model-B") == []
 
 
 def test_write_entry_overwrites_same_key_in_manifest(tmp_path):
