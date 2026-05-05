@@ -620,7 +620,7 @@ def test_reel_log_handler_is_detached_after_run(mocked_stages, tmp_path):
     run_dir_1 = tmp_path / "run1"
     run_dir_2 = tmp_path / "run2"
 
-    logger = logging.getLogger("smm.orchestrator")
+    logger = logging.getLogger("smm")
     handlers_before = list(logger.handlers)
 
     reel(script, tmp_path / "r1.mp4",

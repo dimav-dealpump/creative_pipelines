@@ -120,7 +120,7 @@ The source-cutout pool that keys `src_idx` (1-based position in the sorted list)
 
 ## Tests
 
-See the **Module layout** section below for the as-implemented test file list. Headline numbers: 15 cache + 4 Gemini + 7 pipeline + 4 matte_image (3 unit + 1 gated `RUN_RVM=1`) + 1 gated `RUN_EXTERNAL=1` integration smoke.
+See the **Module layout** section below for the as-implemented test file list. Headline numbers: 17 cache + 7 Gemini + 8 pipeline + 5 matte_image (4 unit + 1 gated `RUN_RVM=1`) + 1 gated `RUN_EXTERNAL=1` integration smoke.
 
 Gemini stubbed by injecting a `GeminiImageClient` protocol that returns a canned PIL image. RVM stubbed similarly. Real-API integration test (`RUN_EXTERNAL=1`) renders one `(red, black, 1)` combo end-to-end.
 
@@ -136,19 +136,26 @@ Gemini stubbed by injecting a `GeminiImageClient` protocol that returns a canned
 ## Module layout
 
 - `src/smm/recolor/cache.py` — `RecolorCache`, `CacheEntry`, `CacheError`. Atomic
-  PNG + manifest writes (last-write-wins on key); `lookup(base, contrast, prompt_version)`.
+  PNG + manifest writes (last-write-wins on key);
+  `lookup(base, contrast, prompt_version, gemini_model)`.
 - `src/smm/recolor/gemini.py` — `GeminiImageClient` Protocol (`@runtime_checkable`)
   + `GeminiImageGenAIClient` (google-genai adapter for `gemini-2.5-flash-image`,
-  `Part.from_bytes` multimodal `generate_content` path).
+  `Part.from_bytes` multimodal `generate_content` path; `MAX_RETRIES=3` with
+  1s/2s exponential backoff on 429/5xx APIError + httpx.HTTPError; injectable
+  `sleep_fn`).
 - `src/smm/recolor/pipeline.py` — `recolor_for_segment()`, `_PROMPT_VERSION = 1`,
-  `_PROMPT_TEMPLATE`, `_SOURCE_FILENAME_RE = ^\\d+\\.png$`.
+  `_PROMPT_TEMPLATE`, `_SOURCE_FILENAME_RE = ^\\d+\\.png$`,
+  `_log = logging.getLogger("smm.recolor")`.
 - `src/smm/source_prep/matte.py` — gains `matte_image(rgb) -> rgba` for the
   single-frame RVM rematte step (module-level `_RVM_MODEL_CACHE` +
-  `_load_rvm_model(device)` lazy loader).
-- `tests/test_smm_recolor_cache.py` (15 unit tests including public-API import smoke)
-- `tests/test_smm_recolor_gemini.py` (4 SDK-mock unit tests)
-- `tests/test_smm_recolor_pipeline.py` (7 orchestration tests with injected fakes)
-- `tests/test_smm_matte.py` (3 new `matte_image` unit tests + 1 gated `RUN_RVM=1` smoke)
+  `_load_rvm_model(device)` lazy loader). Hard-fails on empty masks
+  (`pha_np.max() < 32`).
+- `tests/test_smm_recolor_cache.py` (17 unit tests including gemini_model filter
+  pair + public-API import smoke)
+- `tests/test_smm_recolor_gemini.py` (7 SDK-mock unit tests including 3 retry tests)
+- `tests/test_smm_recolor_pipeline.py` (8 orchestration tests with injected fakes
+  including the source-pool skip-warn test)
+- `tests/test_smm_matte.py` (4 `matte_image` unit tests + 1 gated `RUN_RVM=1` smoke)
 - `tests/integration/test_smm_recolor_real.py` (1 gated `RUN_EXTERNAL=1` smoke)
 
 ## Out of scope
