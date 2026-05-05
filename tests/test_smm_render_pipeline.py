@@ -188,6 +188,19 @@ def test_render_brief_legacy_rng_path_does_not_call_recolor_fn(
     assert recolor_calls == []
 
 
+def _key_for(spec, **overrides):
+    """Compute a cache key with default ModelRowConfig + legacy_rng=False."""
+    from smm.brief import ModelRowConfig
+    from smm.render_pipeline import _spec_cache_key
+    return _spec_cache_key(
+        spec,
+        model_row=overrides.pop("model_row", ModelRowConfig()),
+        legacy_rng=overrides.pop("legacy_rng", False),
+        outro_text=overrides.pop("outro_text", None),
+        outro_cta_subtitle=overrides.pop("outro_cta_subtitle", None),
+    )
+
+
 def test_spec_cache_key_changes_with_base_contrast_adj():
     """Editing any of (kind, base, contrast, adj) must invalidate the overlay cache.
 
@@ -196,38 +209,76 @@ def test_spec_cache_key_changes_with_base_contrast_adj():
     cutouts onto fresh back cards.
     """
     from smm.overlays.compose_state import StateSpec
-    from smm.render_pipeline import _spec_cache_key
 
     base = StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
                      base="red", contrast="black", adj="bold")
-    assert _spec_cache_key(base) == _spec_cache_key(base)  # stable
+    assert _key_for(base) == _key_for(base)  # stable
     # Each field flip yields a different key
-    assert _spec_cache_key(base) != _spec_cache_key(
+    assert _key_for(base) != _key_for(
         StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
                   base="blue", contrast="black", adj="bold")
     )
-    assert _spec_cache_key(base) != _spec_cache_key(
+    assert _key_for(base) != _key_for(
         StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
                   base="red", contrast="white", adj="bold")
     )
-    assert _spec_cache_key(base) != _spec_cache_key(
+    assert _key_for(base) != _key_for(
         StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
                   base="red", contrast="black", adj="elegant")
     )
-    assert _spec_cache_key(base) != _spec_cache_key(
+    assert _key_for(base) != _key_for(
         StateSpec(kind="halfB", start_s=0.0, end_s=2.0,
                   base="red", contrast="black", adj="bold")
     )
 
 
-def test_spec_cache_key_handles_outro_with_none_fields():
-    """Outro StateSpecs have base/contrast/adj=None — must hash without crashing."""
+def test_spec_cache_key_changes_with_model_row_geometry():
+    """Editing slot_w/slot_h/overlap/y_offset must invalidate the cache."""
+    from smm.brief import ModelRowConfig
     from smm.overlays.compose_state import StateSpec
-    from smm.render_pipeline import _spec_cache_key
+
+    spec = StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                     base="red", contrast="black", adj="bold")
+    assert _key_for(spec) != _key_for(spec, model_row=ModelRowConfig(slot_w=999))
+    assert _key_for(spec) != _key_for(spec, model_row=ModelRowConfig(slot_h=999))
+    assert _key_for(spec) != _key_for(spec, model_row=ModelRowConfig(overlap=0.99))
+    assert _key_for(spec) != _key_for(spec, model_row=ModelRowConfig(y_offset=999))
+
+
+def test_spec_cache_key_changes_with_legacy_rng_flag():
+    """legacy_rng=True picks cutouts via Random(42).sample, non-legacy via
+    recolor_for_segment — same spec, different cutouts, must be different keys."""
+    from smm.overlays.compose_state import StateSpec
+
+    spec = StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                     base="red", contrast="black", adj="bold")
+    assert _key_for(spec, legacy_rng=False) != _key_for(spec, legacy_rng=True)
+
+
+def test_spec_cache_key_changes_with_outro_text():
+    """Editing outro CTA copy must invalidate the outro overlay PNG."""
+    from smm.overlays.compose_state import StateSpec
 
     outro = StateSpec(kind="outro", start_s=27.0, end_s=33.0,
                       base=None, contrast=None, adj=None)
-    key = _spec_cache_key(outro)
+    a = _key_for(outro, outro_text="FIND YOUR STYLE",
+                 outro_cta_subtitle="COMMENT QUIZ → BIO")
+    b = _key_for(outro, outro_text="WHICH PALETTE?",
+                 outro_cta_subtitle="COMMENT QUIZ → BIO")
+    c = _key_for(outro, outro_text="FIND YOUR STYLE",
+                 outro_cta_subtitle="DM US")
+    assert a != b
+    assert a != c
+    assert b != c
+
+
+def test_spec_cache_key_handles_outro_with_none_fields():
+    """Outro StateSpecs have base/contrast/adj=None — must hash without crashing."""
+    from smm.overlays.compose_state import StateSpec
+
+    outro = StateSpec(kind="outro", start_s=27.0, end_s=33.0,
+                      base=None, contrast=None, adj=None)
+    key = _key_for(outro)
     assert isinstance(key, str)
     assert len(key) == 8
 

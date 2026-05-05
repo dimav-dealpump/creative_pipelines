@@ -12,7 +12,7 @@ import random
 from pathlib import Path
 from typing import Callable
 
-from smm.brief import BriefValidationError, load_brief, validate_brief
+from smm.brief import BriefValidationError, ModelRowConfig, load_brief, validate_brief
 from smm.compositor.ffmpeg_graph import brief_to_state_specs, compose
 from smm.heygen.srt import parse_srt
 from smm.overlays.compose_state import StateSpec, render_back_state, render_front_state
@@ -40,13 +40,31 @@ def _caption_y_for_row(*, canvas_h: int, slot_h: int, y_offset: int) -> int:
     return max(0, canvas_h - slot_h - y_offset - 220)
 
 
-def _spec_cache_key(spec: StateSpec) -> str:
-    """8-hex-char digest of (kind, base, contrast, adj) for overlay cache filename.
+def _spec_cache_key(
+    spec: StateSpec,
+    *,
+    model_row: ModelRowConfig,
+    legacy_rng: bool,
+    outro_text: str | None = None,
+    outro_cta_subtitle: str | None = None,
+) -> str:
+    """8-hex-char digest of every brief field that the overlay PNG bakes in.
 
-    Editing a brief's base/contrast/adj must invalidate the corresponding
-    overlay PNG so recolored cutouts and caption text re-render. Keying by
-    state index alone (the pre-fix behavior) silently composited stale
-    overlays onto fresh briefs.
+    Editing any of these must invalidate the corresponding overlay PNG so the
+    re-render picks up the new value. Keying by state index alone (the
+    pre-fix behavior) silently composited stale overlays onto fresh briefs.
+
+    Hashed fields:
+      - spec identity: (kind, base, contrast, adj)
+      - row geometry: (slot_w, slot_h, overlap, y_offset)
+      - cutout selector mode: legacy_rng — legacy path uses Random(42).sample
+        and the non-legacy path uses recolor_for_segment; same spec, different
+        cutouts, must yield different cache keys
+      - outro copy: (outro.text, outro.cta_subtitle) — baked into the front PNG
+        for outro states; ignored for non-outro states (caller passes None)
+
+    8 hex chars = 32 bits → birthday-bound collision probability at ~2k briefs
+    is ~10^-6, fine for a non-security cache key.
     """
     h = hashlib.md5(usedforsecurity=False)
     payload = "|".join([
@@ -54,6 +72,10 @@ def _spec_cache_key(spec: StateSpec) -> str:
         spec.base or "",
         spec.contrast or "",
         spec.adj or "",
+        f"row={model_row.slot_w}x{model_row.slot_h}o{model_row.overlap}y{model_row.y_offset}",
+        f"legacy_rng={int(legacy_rng)}",
+        f"outro_text={outro_text or ''}",
+        f"outro_cta={outro_cta_subtitle or ''}",
     ])
     h.update(payload.encode("utf-8"))
     return h.hexdigest()[:8]
@@ -111,10 +133,22 @@ def render_brief(
     legacy_rng_state: random.Random | None = random.Random(42) if legacy_rng else None
     active_recolor_fn: RecolorFn = recolor_fn if recolor_fn is not None else recolor_for_segment
 
+    outro_text = brief.outro.text if brief.outro is not None else None
+    outro_cta = brief.outro.cta_subtitle if brief.outro is not None else None
+
     back_paths: list[Path] = []
     front_paths: list[Path] = []
     for i, spec in enumerate(state_specs):
-        key = _spec_cache_key(spec)
+        # Outro fields only contribute to the outro state's key; for non-outro
+        # states they're constant inputs that don't affect the rendered PNG.
+        is_outro = spec.kind == "outro"
+        key = _spec_cache_key(
+            spec,
+            model_row=brief.compositor.model_row,
+            legacy_rng=legacy_rng,
+            outro_text=outro_text if is_outro else None,
+            outro_cta_subtitle=outro_cta if is_outro else None,
+        )
         back_p = OVERLAYS_DIR / f"state_{i:02d}_{key}_back.png"
         front_p = OVERLAYS_DIR / f"state_{i:02d}_{key}_front.png"
         if rebuild_overlays or not back_p.exists():
