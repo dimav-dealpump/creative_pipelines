@@ -81,3 +81,17 @@ def test_render_brief_too_few_cutouts_raises(monkeypatch, tmp_path):
     monkeypatch.setattr("pathlib.Path.glob", lambda self, p: [])
     with pytest.raises(RuntimeError, match="cutouts"):
         rp.render_brief(FIX, tmp_path / "out.mp4")
+
+
+def test_render_pipeline_caption_y_formula():
+    """Sub-spec 06 v1: render_pipeline derives caption_y from canvas_h, slot_h, y_offset.
+
+    Rule: caption_y = canvas_h - slot_h - y_offset - 220.
+    For default brief (slot_h=700, y_offset=60, canvas_h=1920): caption_y == 940.
+    """
+    from smm.render_pipeline import _caption_y_for_row
+    assert _caption_y_for_row(canvas_h=1920, slot_h=700, y_offset=60) == 940
+    assert _caption_y_for_row(canvas_h=1920, slot_h=540, y_offset=20) == 1140
+    # Defensive: clamps negative results to 0
+    assert _caption_y_for_row(canvas_h=1920, slot_h=1800, y_offset=200) == 0  # would be -300
+    assert _caption_y_for_row(canvas_h=1920, slot_h=1700, y_offset=0) == 0    # exactly 0
