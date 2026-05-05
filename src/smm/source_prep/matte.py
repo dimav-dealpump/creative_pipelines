@@ -3,26 +3,106 @@
 Lifts the matte logic from scripts/build_color_combos_ffmpeg.py
 (`ensure_matted_mov`). Pure function: takes input + output paths, runs RVM
 on the GPU/MPS/CPU available, encodes via ffmpeg subprocess.
+
+Also provides `matte_image` for single-frame (still-image) matting used by
+the color-matched model recolour pipeline.
 """
 from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+from PIL import Image as _PILImage
 
 
 class MatteError(RuntimeError):
     """Raised on RVM/ffmpeg failures during matting."""
 
 
+# Module-level RVM model cache for matte_image.
+# Stores (model, device) so that a device change triggers a reload.
+_RVM_MODEL_CACHE: tuple[Any, str] | None = None
+
+
 def _pick_device() -> str:
-    import torch
+    import torch  # lazy: cache-hit path for matte_speaker doesn't need torch
     if torch.cuda.is_available():
         return "cuda"
     if torch.backends.mps.is_available():
         return "mps"
     return "cpu"
+
+
+def _load_rvm_model(device: str) -> Any:
+    """Return the cached RVM model, reloading if device changed or not yet loaded.
+
+    torch is imported lazily here (matching the existing matte_speaker pattern)
+    so that importing this module doesn't require torch to be installed.
+    Wraps any load failure as MatteError.
+    """
+    global _RVM_MODEL_CACHE
+    if _RVM_MODEL_CACHE is not None:
+        cached_model, cached_device = _RVM_MODEL_CACHE
+        if cached_device == device:
+            return cached_model
+
+    import torch  # lazy — same rationale as _pick_device / matte_speaker
+
+    try:
+        model = (
+            torch.hub.load("PeterL1n/RobustVideoMatting", "mobilenetv3", trust_repo=True)
+            .to(device)
+            .eval()
+        )
+    except Exception as e:
+        raise MatteError(f"failed to load RVM model: {e}") from e
+
+    # CPU/MPS-only single-device usage today; we don't release the prior
+    # CUDA model here — a future caller cycling devices would need an
+    # explicit torch.cuda.empty_cache() to avoid an allocator leak.
+    _RVM_MODEL_CACHE = (model, device)
+    return model
+
+
+def matte_image(rgb: _PILImage.Image) -> _PILImage.Image:
+    """Run RVM on a single RGB PIL image and return an RGBA PIL image.
+
+    The returned image has the same (width, height) as the input.
+    Raises MatteError on validation failure or inference error.
+    """
+    if rgb.mode != "RGB":
+        raise MatteError(f"matte_image requires an RGB image, got mode={rgb.mode!r}")
+
+    import torch  # lazy — same rationale as matte_speaker
+
+    device = _pick_device()
+    model = _load_rvm_model(device)
+
+    # Convert PIL → float tensor (1, 3, H, W) in [0, 1]
+    arr = np.array(rgb, dtype=np.uint8)
+    src_t = (
+        torch.from_numpy(arr.copy())
+        .to(device)
+        .permute(2, 0, 1)
+        .unsqueeze(0)
+        .float()
+        / 255.0
+    )
+
+    try:
+        with torch.no_grad():
+            fgr, pha, *_ = model(src_t, None, None, None, None, downsample=0.25)
+    except Exception as e:
+        raise MatteError(f"RVM inference failed: {e}") from e
+
+    # fgr: (1, 3, H, W), pha: (1, 1, H, W)
+    fgr_np = (fgr.squeeze(0).permute(1, 2, 0).clamp(0, 1) * 255).byte().cpu().numpy()
+    pha_np = (pha.squeeze().clamp(0, 1) * 255).byte().cpu().numpy()
+
+    rgba_arr = np.dstack([fgr_np, pha_np])
+    return _PILImage.fromarray(rgba_arr, mode="RGBA")
 
 
 def _matte_is_valid(p: Path) -> bool:
@@ -128,7 +208,7 @@ def matte_speaker(
         if rc != 0:
             raise MatteError(f"ffmpeg encode exited non-zero: {rc}")
         if not _matte_is_valid(tmp_out):
-            raise MatteError(f"matte produced incomplete/corrupt output")
+            raise MatteError("matte produced incomplete/corrupt output")
         tmp_out.rename(out)
     except MatteError:
         raise

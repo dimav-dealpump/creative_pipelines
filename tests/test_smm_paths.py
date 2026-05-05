@@ -1,4 +1,14 @@
-from smm.paths import PROJECT_ROOT, ASSETS, PALETTE_JSON, MATTED_MOV, OVERLAYS_DIR, CUTOUTS_DIR, CARDS_DIR, HEYGEN_RUNS_DIR
+from smm.paths import (
+    ASSETS,
+    CARDS_DIR,
+    CUTOUTS_DIR,
+    HEYGEN_RUNS_DIR,
+    MATTED_MOV,
+    OVERLAYS_DIR,
+    PALETTE_JSON,
+    PROJECT_ROOT,
+    RECOLORED_CACHE_DIR,
+)
 
 
 def test_project_root_contains_pyproject():
@@ -17,7 +27,10 @@ def test_palette_json_under_assets():
 
 def test_path_constants_are_absolute():
     """All exported paths should be absolute, not CWD-relative."""
-    for p in (PROJECT_ROOT, ASSETS, PALETTE_JSON, MATTED_MOV, OVERLAYS_DIR, CUTOUTS_DIR, CARDS_DIR, HEYGEN_RUNS_DIR):
+    for p in (
+        PROJECT_ROOT, ASSETS, PALETTE_JSON, MATTED_MOV, OVERLAYS_DIR,
+        CUTOUTS_DIR, CARDS_DIR, HEYGEN_RUNS_DIR, RECOLORED_CACHE_DIR,
+    ):
         assert p.is_absolute(), f"{p} is not absolute"
 
 
@@ -35,3 +48,8 @@ def test_load_palette_works_from_arbitrary_cwd(tmp_path, monkeypatch):
 def test_heygen_runs_dir_under_assets():
     """HEYGEN_RUNS_DIR should be nested under ASSETS / "smm"."""
     assert HEYGEN_RUNS_DIR.parent == ASSETS / "smm"
+
+
+def test_recolored_cache_dir_under_assets():
+    """RECOLORED_CACHE_DIR should be nested under ASSETS / "smm"."""
+    assert RECOLORED_CACHE_DIR == ASSETS / "smm" / "recolored_cache"

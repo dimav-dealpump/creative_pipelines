@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from smm.source_prep.matte import matte_speaker, MatteError, _matte_is_valid
+import smm.source_prep.matte as matte_mod
+from smm.source_prep.matte import matte_speaker, matte_image, MatteError, _matte_is_valid
 
 _REAL_MOV = Path("assets/full_sample_matted.mov")
 _FFPROBE_AVAILABLE = shutil.which("ffprobe") is not None
@@ -121,7 +122,9 @@ def test_matte_speaker_atomic_write_no_partial_files(tmp_path, monkeypatch):
     src.write_bytes(b"fake source")
 
     import smm.source_prep.matte as matte_mod
-    import sys, types, subprocess as sp
+    import subprocess as sp
+    import sys
+    import types
 
     # Patch _matte_is_valid to always return False (so no cache hit, and tmp validation fails)
     monkeypatch.setattr(matte_mod, "_matte_is_valid", lambda p: False)
@@ -169,7 +172,9 @@ def test_matte_speaker_atomic_write_no_partial_files(tmp_path, monkeypatch):
 def test_matte_speaker_wraps_broken_pipe_as_matte_error(tmp_path, monkeypatch):
     """Encoder dying mid-stream raises BrokenPipeError; must surface as MatteError."""
     import smm.source_prep.matte as matte_mod
-    import sys, types, subprocess as sp
+    import subprocess as sp
+    import sys
+    import types
 
     out = tmp_path / "matted.mov"
     fake_src = tmp_path / "src.mp4"
@@ -216,7 +221,9 @@ def test_matte_speaker_wraps_broken_pipe_as_matte_error(tmp_path, monkeypatch):
 def test_matte_speaker_wraps_runtime_error_as_matte_error(tmp_path, monkeypatch):
     """torch RuntimeError (GPU OOM, shape mismatch) must surface as MatteError."""
     import smm.source_prep.matte as matte_mod
-    import sys, types, subprocess as sp
+    import subprocess as sp
+    import sys
+    import types
 
     out = tmp_path / "matted.mov"
     fake_src = tmp_path / "src.mp4"
@@ -263,7 +270,9 @@ def test_matte_speaker_wraps_runtime_error_as_matte_error(tmp_path, monkeypatch)
 def test_matte_speaker_wraps_os_error_as_matte_error(tmp_path, monkeypatch):
     """OSError (e.g. cross-device rename) must surface as MatteError."""
     import smm.source_prep.matte as matte_mod
-    import sys, types, subprocess as sp
+    import subprocess as sp
+    import sys
+    import types
 
     out = tmp_path / "matted.mov"
     fake_src = tmp_path / "src.mp4"
@@ -304,8 +313,6 @@ def test_matte_speaker_wraps_os_error_as_matte_error(tmp_path, monkeypatch):
     monkeypatch.setattr(sp, "Popen", lambda *a, **kw: _FakePopen())
 
     # Patch Path.rename to raise OSError (simulates cross-device link error)
-    original_rename = Path.rename
-
     def fake_rename(self, target):
         raise OSError("[Errno 18] Invalid cross-device link")
 
@@ -313,3 +320,77 @@ def test_matte_speaker_wraps_os_error_as_matte_error(tmp_path, monkeypatch):
 
     with pytest.raises(MatteError, match="I/O error"):
         matte_speaker(src=fake_src, out=out)
+
+
+# ---------------------------------------------------------------------------
+# matte_image tests
+# ---------------------------------------------------------------------------
+
+def test_matte_image_returns_rgba_same_size(monkeypatch):
+    """matte_image returns RGBA image of same (W, H) as input RGB image."""
+    from PIL import Image
+
+    rgb = Image.new("RGB", (64, 48), color=(128, 64, 32))
+
+    # Stub model: returns (fgr_tensor, pha_tensor, None, None, None, None)
+    # fgr shape (1, 3, H, W), pha shape (1, 1, H, W)
+
+    def _stub_model(device):
+        import torch
+
+        class _StubRVM:
+            def __call__(self, src_t, *args, **kwargs):
+                # src_t shape: (1, 3, H, W)
+                fgr = src_t.clone()  # (1, 3, H, W) — use input as fgr proxy
+                pha = torch.ones(1, 1, src_t.shape[2], src_t.shape[3])
+                return (fgr, pha, None, None, None, None)
+
+        return _StubRVM()
+
+    monkeypatch.setattr(matte_mod, "_load_rvm_model", _stub_model)
+
+    result = matte_image(rgb)
+
+    assert result.mode == "RGBA"
+    assert result.size == rgb.size  # (W, H)
+
+
+def test_matte_image_rejects_non_rgb():
+    """matte_image raises MatteError when given a non-RGB image."""
+    from PIL import Image
+
+    gray = Image.new("L", (32, 32))
+    with pytest.raises(MatteError, match="RGB"):
+        matte_image(gray)
+
+
+def test_matte_image_propagates_model_failure(monkeypatch):
+    """matte_image wraps inference exceptions as MatteError."""
+    from PIL import Image
+
+    rgb = Image.new("RGB", (32, 32), color=(0, 0, 0))
+
+    def _stub_raises(device):
+        class _FailModel:
+            def __call__(self, *args, **kwargs):
+                raise RuntimeError("GPU OOM")
+        return _FailModel()
+
+    monkeypatch.setattr(matte_mod, "_load_rvm_model", _stub_raises)
+
+    with pytest.raises(MatteError, match="inference"):
+        matte_image(rgb)
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_RVM") != "1",
+    reason="set RUN_RVM=1 to run RVM smoke test (downloads torch.hub model)",
+)
+def test_matte_image_real_rvm_smoke():
+    """End-to-end smoke: real RVM model produces RGBA of same size."""
+    from PIL import Image
+
+    rgb = Image.new("RGB", (320, 180), color=(100, 150, 200))
+    result = matte_image(rgb)
+    assert result.mode == "RGBA"
+    assert result.size == rgb.size

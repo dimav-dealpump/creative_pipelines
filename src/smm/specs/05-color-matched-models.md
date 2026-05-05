@@ -3,6 +3,7 @@
 **Parent:** `00-architecture.md`
 **Module:** `src/smm/recolor/`
 **Roadmap reference:** R4 path 4b in `docs/color_combos_ffmpeg_pipeline.md`.
+**Status:** implemented 2026-05-05
 
 ## Goal
 
@@ -49,7 +50,7 @@ assets/smm/recolored_cache/
   "key": "red__black__01",
   "base": "red", "contrast": "black", "src_idx": 1,
   "src_cutout_path": "assets/smm/models/cutouts/1000083219.png",
-  "output_path": "assets/smm/recolored_cache/red__black/01.png",
+  "output_path": "red__black/01.png",
   "gemini_model": "gemini-2.5-flash-image",
   "rematted": true,
   "created_at": "2026-04-30T12:34:56Z",
@@ -90,25 +91,15 @@ The cache invariant: **every PNG in the cache has been RVM-rematted.** No write 
 
 ## prompt_version invalidation
 
-When the recolor prompt template changes, bump `prompt_version` in module constants. Lookup checks: `cache_entry.prompt_version == current`. Older entries are still on disk (not deleted) but won't be served — they're only used if you explicitly downgrade. Lets you upgrade quality without nuking the cache, and lets you A/B by holding two versions.
+When the recolor prompt template changes, bump `_PROMPT_VERSION` in `src/smm/recolor/pipeline.py`. Lookup checks: `cache_entry.prompt_version == current`. Older entries are still on disk (not deleted) but won't be served — they're only used if you explicitly downgrade. Lets you upgrade quality without nuking the cache, and lets you A/B by holding two versions.
+
+`output_path` is **cache-dir-relative** (e.g., `"red__black/01.png"`), not repo-relative — the cache directory is injectable (defaults to `assets/smm/recolored_cache/` via `smm.paths.RECOLORED_CACHE_DIR`), so the pipeline reconstructs absolute paths via `cache.cache_dir / e.output_path` at lookup time.
+
+The source-cutout pool that keys `src_idx` (1-based position in the sorted list) must be **stable across calls** for the same `(base, contrast)` pair. Adding, removing, or renaming files under `assets/smm/models/cutouts/` re-keys the pool, and `src_cutout_path` recorded in older manifest rows will no longer match the current source at that index. To roll over the pool: bump `_PROMPT_VERSION`, which invalidates all cached entries.
 
 ## Tests
 
-```
-tests/test_recolor_cache.py
-  - test_manifest_load_save
-  - test_lookup_hit_returns_path
-  - test_lookup_miss_returns_empty
-  - test_prompt_version_invalidation
-  - test_orphan_png_without_manifest_entry_is_ignored
-
-tests/test_recolor_pipeline.py
-  - test_recolor_all_cached_no_gemini_call
-  - test_recolor_partial_cache_calls_gemini_for_missing
-  - test_recolor_writes_manifest_entry
-  - test_recolor_rematte_called_before_cache_write
-  - test_recolor_insufficient_source_cutouts_raises
-```
+See the **Module layout** section below for the as-implemented test file list. Headline numbers: 15 cache + 4 Gemini + 7 pipeline + 4 matte_image (3 unit + 1 gated `RUN_RVM=1`) + 1 gated `RUN_EXTERNAL=1` integration smoke.
 
 Gemini stubbed by injecting a `GeminiImageClient` protocol that returns a canned PIL image. RVM stubbed similarly. Real-API integration test (`RUN_EXTERNAL=1`) renders one `(red, black, 1)` combo end-to-end.
 
@@ -120,6 +111,24 @@ Gemini stubbed by injecting a `GeminiImageClient` protocol that returns a canned
 | RVM rematte failure | Raise `RecolorError`; gemini output discarded |
 | Source cutout missing | Raise `RecolorError` with path |
 | `n` larger than source cutout pool | Raise (cannot fulfill request) |
+
+## Module layout
+
+- `src/smm/recolor/cache.py` — `RecolorCache`, `CacheEntry`, `CacheError`. Atomic
+  PNG + manifest writes (last-write-wins on key); `lookup(base, contrast, prompt_version)`.
+- `src/smm/recolor/gemini.py` — `GeminiImageClient` Protocol (`@runtime_checkable`)
+  + `GeminiImageGenAIClient` (google-genai adapter for `gemini-2.5-flash-image`,
+  `Part.from_bytes` multimodal `generate_content` path).
+- `src/smm/recolor/pipeline.py` — `recolor_for_segment()`, `_PROMPT_VERSION = 1`,
+  `_PROMPT_TEMPLATE`, `_SOURCE_FILENAME_RE = ^\\d+\\.png$`.
+- `src/smm/source_prep/matte.py` — gains `matte_image(rgb) -> rgba` for the
+  single-frame RVM rematte step (module-level `_RVM_MODEL_CACHE` +
+  `_load_rvm_model(device)` lazy loader).
+- `tests/test_smm_recolor_cache.py` (15 unit tests including public-API import smoke)
+- `tests/test_smm_recolor_gemini.py` (4 SDK-mock unit tests)
+- `tests/test_smm_recolor_pipeline.py` (7 orchestration tests with injected fakes)
+- `tests/test_smm_matte.py` (3 new `matte_image` unit tests + 1 gated `RUN_RVM=1` smoke)
+- `tests/integration/test_smm_recolor_real.py` (1 gated `RUN_EXTERNAL=1` smoke)
 
 ## Out of scope
 
