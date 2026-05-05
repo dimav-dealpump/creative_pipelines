@@ -201,7 +201,7 @@ External-API tests (HeyGen, Gemini) live behind `RUN_EXTERNAL=1` — not in defa
 | 3 | Silence trim + SRT re-time | `03-silence-trim.md` | implemented 2026-05-04 (`00eb4cc`) |
 | 4 | Pantone card generator (port) | `04-pantone-cards.md` | implemented via bootstrap (`9325d3a`) — spec doc only |
 | 5 | Color-matched models (Gemini+cache) | `05-color-matched-models.md` | implemented 2026-05-05 (`d5d6792`); deep-review backlog cleared (`f9364f9`) |
-| 6 | Compositor (port + extend with R3/R5) | `06-compositor.md` | port implemented via bootstrap (`9325d3a`); v1 (R3 + SFX + recolor wiring) implemented 2026-05-05 (`<MERGE_SHA>`) |
+| 6 | Compositor (port + extend with R3/R5) | `06-compositor.md` | port implemented via bootstrap (`9325d3a`); v1 (R3 + SFX + recolor wiring) implemented 2026-05-05 (`9eed2c0`) |
 | 7 | End-to-end orchestrator | `07-orchestrator.md` | implemented 2026-05-04 (`4f4e9b4`) |
 
 ## Sequencing
