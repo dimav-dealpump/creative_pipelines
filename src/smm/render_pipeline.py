@@ -7,6 +7,7 @@ function directly without going through argparse.
 """
 from __future__ import annotations
 
+import hashlib
 import random
 from pathlib import Path
 from typing import Callable
@@ -14,7 +15,7 @@ from typing import Callable
 from smm.brief import BriefValidationError, load_brief, validate_brief
 from smm.compositor.ffmpeg_graph import brief_to_state_specs, compose
 from smm.heygen.srt import parse_srt
-from smm.overlays.compose_state import render_back_state, render_front_state
+from smm.overlays.compose_state import StateSpec, render_back_state, render_front_state
 from smm.pantone import load_palette
 from smm.paths import CUTOUTS_DIR, MATTED_MOV, OVERLAYS_DIR
 from smm.recolor import recolor_for_segment
@@ -37,6 +38,25 @@ def _caption_y_for_row(*, canvas_h: int, slot_h: int, y_offset: int) -> int:
     Formula: max(0, canvas_h - slot_h - y_offset - 220).
     """
     return max(0, canvas_h - slot_h - y_offset - 220)
+
+
+def _spec_cache_key(spec: StateSpec) -> str:
+    """8-hex-char digest of (kind, base, contrast, adj) for overlay cache filename.
+
+    Editing a brief's base/contrast/adj must invalidate the corresponding
+    overlay PNG so recolored cutouts and caption text re-render. Keying by
+    state index alone (the pre-fix behavior) silently composited stale
+    overlays onto fresh briefs.
+    """
+    h = hashlib.md5(usedforsecurity=False)
+    payload = "|".join([
+        spec.kind,
+        spec.base or "",
+        spec.contrast or "",
+        spec.adj or "",
+    ])
+    h.update(payload.encode("utf-8"))
+    return h.hexdigest()[:8]
 
 
 def render_brief(
@@ -94,8 +114,9 @@ def render_brief(
     back_paths: list[Path] = []
     front_paths: list[Path] = []
     for i, spec in enumerate(state_specs):
-        back_p = OVERLAYS_DIR / f"state_{i:02d}_back.png"
-        front_p = OVERLAYS_DIR / f"state_{i:02d}_front.png"
+        key = _spec_cache_key(spec)
+        back_p = OVERLAYS_DIR / f"state_{i:02d}_{key}_back.png"
+        front_p = OVERLAYS_DIR / f"state_{i:02d}_{key}_front.png"
         if rebuild_overlays or not back_p.exists():
             render_back_state(
                 spec, palette=palette, canvas_size=(CANVAS_W, CANVAS_H),
