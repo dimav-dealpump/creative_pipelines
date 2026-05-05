@@ -42,6 +42,14 @@ def _stable_seed(spec, n_cutouts: int) -> int:
     return int.from_bytes(h.digest()[:4], "big")
 
 
+def _caption_y_for_row(*, canvas_h: int, slot_h: int, y_offset: int) -> int:
+    """Spec-06 caption_y rule: caption sits 220 px above the model row top.
+
+    Formula: max(0, canvas_h - slot_h - y_offset - 220).
+    """
+    return max(0, canvas_h - slot_h - y_offset - 220)
+
+
 def render_brief(
     brief_path: Path,
     out_path: Path,
@@ -119,6 +127,11 @@ def render_brief(
                 slot_h=brief.compositor.model_row.slot_h,
                 overlap=brief.compositor.model_row.overlap,
                 y_offset=brief.compositor.model_row.y_offset,
+                caption_y=_caption_y_for_row(
+                    canvas_h=CANVAS_H,
+                    slot_h=brief.compositor.model_row.slot_h,
+                    y_offset=brief.compositor.model_row.y_offset,
+                ),
                 cta_title=cta_title,
                 cta_subtitle=cta_subtitle,
             ).save(front_p)
