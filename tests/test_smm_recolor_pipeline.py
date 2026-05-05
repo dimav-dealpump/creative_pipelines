@@ -1,0 +1,214 @@
+"""Unit tests for src/smm/recolor/pipeline.py.
+
+Gemini and RVM are injected as fakes; cache uses tmp_path. No network, no torch.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from smm.recolor.cache import RecolorCache
+from smm.recolor.pipeline import (
+    RecolorError,
+    _PROMPT_VERSION,
+    recolor_for_segment,
+)
+
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures" / "smm" / "recolor"
+
+
+def _make_source_pool(tmp_path: Path, n: int) -> list[Path]:
+    """Copy the tiny fixture into n distinct files. Returns sorted paths."""
+    src = FIXTURE_DIR / "source_cutout_tiny.png"
+    paths = []
+    for i in range(1, n + 1):
+        p = tmp_path / "cutouts" / f"100008{i:04d}.png"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(src.read_bytes())
+        paths.append(p)
+    return sorted(paths)
+
+
+class FakeGeminiClient:
+    """Returns a canned PIL image (RGB, no alpha) and tracks calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def recolor(self, *, source_png: bytes, prompt: str):
+        self.calls.append({"prompt": prompt, "src_len": len(source_png)})
+        # Simulate Gemini: returns flat RGB (no alpha — that's why we rematte).
+        return Image.new("RGB", (8, 8), (0, 83, 156))
+
+
+def _fake_rematte(rgb: Image.Image) -> Image.Image:
+    """Stub RVM: return RGBA with all-opaque alpha so cache.write_entry accepts it."""
+    if rgb.mode != "RGB":
+        raise AssertionError(f"_fake_rematte expected RGB, got {rgb.mode!r}")
+    return rgb.convert("RGBA")
+
+
+def test_recolor_all_cached_no_gemini_call(tmp_path):
+    """Pre-seed cache with 4 entries → recolor_for_segment returns paths, never calls Gemini."""
+    cache_dir = tmp_path / "cache"
+    cache = RecolorCache(cache_dir)
+    sources = _make_source_pool(tmp_path, 10)
+    for i in range(1, 5):
+        cache.write_entry(
+            rematted_rgba=Image.new("RGBA", (8, 8), (208, 28, 31, 255)),
+            base="red", contrast="black", src_idx=i,
+            src_cutout_path=str(sources[i - 1]),
+            gemini_model="g", prompt_version=_PROMPT_VERSION,
+        )
+    gemini = FakeGeminiClient()
+
+    paths = recolor_for_segment(
+        "red", "black", 4,
+        source_cutouts=sources,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        rematte_fn=_fake_rematte,
+    )
+    assert len(paths) == 4
+    assert all(p.is_file() for p in paths)
+    assert gemini.calls == []  # Gemini never invoked
+
+
+def test_recolor_partial_cache_calls_gemini_for_missing(tmp_path):
+    """Cache has 2 of 4 → Gemini called twice for src_idx 3 and 4."""
+    cache_dir = tmp_path / "cache"
+    cache = RecolorCache(cache_dir)
+    sources = _make_source_pool(tmp_path, 10)
+    for i in (1, 2):
+        cache.write_entry(
+            rematted_rgba=Image.new("RGBA", (8, 8), (208, 28, 31, 255)),
+            base="red", contrast="black", src_idx=i,
+            src_cutout_path=str(sources[i - 1]),
+            gemini_model="g", prompt_version=_PROMPT_VERSION,
+        )
+    gemini = FakeGeminiClient()
+
+    paths = recolor_for_segment(
+        "red", "black", 4,
+        source_cutouts=sources,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        rematte_fn=_fake_rematte,
+    )
+    assert len(paths) == 4
+    assert len(gemini.calls) == 2
+    # Manifest now has 4 rows total
+    rows = cache.lookup(base="red", contrast="black", prompt_version=_PROMPT_VERSION)
+    assert {r.src_idx for r in rows} == {1, 2, 3, 4}
+
+
+def test_recolor_writes_manifest_entry_with_correct_metadata(tmp_path):
+    """Single fresh recolor → cache row with base, contrast, src_idx, prompt_version."""
+    cache_dir = tmp_path / "cache"
+    sources = _make_source_pool(tmp_path, 1)
+    gemini = FakeGeminiClient()
+
+    paths = recolor_for_segment(
+        "blue", "white", 1,
+        source_cutouts=sources,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        rematte_fn=_fake_rematte,
+    )
+    assert len(paths) == 1
+    rows = RecolorCache(cache_dir).load()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.base == "blue"
+    assert row.contrast == "white"
+    assert row.src_idx == 1
+    assert row.prompt_version == _PROMPT_VERSION
+    assert row.rematted is True
+    assert row.gemini_model  # non-empty string
+    # Prompt was substituted with both color names
+    assert "blue" in gemini.calls[0]["prompt"].lower()
+    assert "white" in gemini.calls[0]["prompt"].lower()
+
+
+def test_recolor_rematte_called_before_cache_write(tmp_path):
+    """Rematte must run on every Gemini result; cache only ever sees RGBA."""
+    cache_dir = tmp_path / "cache"
+    sources = _make_source_pool(tmp_path, 1)
+    gemini = FakeGeminiClient()
+    rematte_calls: list[Image.Image] = []
+
+    def tracked_rematte(rgb):
+        rematte_calls.append(rgb)
+        return rgb.convert("RGBA")
+
+    recolor_for_segment(
+        "pink", "navy", 1,
+        source_cutouts=sources,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        rematte_fn=tracked_rematte,
+    )
+    assert len(rematte_calls) == 1
+    assert rematte_calls[0].mode == "RGB"  # we received Gemini's flat RGB
+    # And the on-disk PNG is RGBA
+    rows = RecolorCache(cache_dir).load()
+    png = cache_dir / rows[0].output_path
+    assert Image.open(png).mode == "RGBA"
+
+
+def test_recolor_insufficient_source_cutouts_raises(tmp_path):
+    """Asking for n=5 with only 3 sources and an empty cache → raise."""
+    cache_dir = tmp_path / "cache"
+    sources = _make_source_pool(tmp_path, 3)
+    gemini = FakeGeminiClient()
+    with pytest.raises(RecolorError, match="only 3"):
+        recolor_for_segment(
+            "red", "black", 5,
+            source_cutouts=sources,
+            cache_dir=cache_dir,
+            gemini=gemini,
+            rematte_fn=_fake_rematte,
+        )
+
+
+def test_recolor_gemini_failure_raises_recolor_error(tmp_path):
+    """Gemini raises → recolor_for_segment wraps as RecolorError; no partial cache state."""
+    cache_dir = tmp_path / "cache"
+    sources = _make_source_pool(tmp_path, 1)
+
+    class BoomGemini:
+        def recolor(self, *, source_png, prompt):
+            raise RuntimeError("rate limited")
+
+    with pytest.raises(RecolorError, match="rate limited"):
+        recolor_for_segment(
+            "red", "black", 1,
+            source_cutouts=sources,
+            cache_dir=cache_dir,
+            gemini=BoomGemini(),
+            rematte_fn=_fake_rematte,
+        )
+    # No cache state created
+    assert RecolorCache(cache_dir).load() == []
+
+
+def test_recolor_rematte_failure_raises_recolor_error(tmp_path):
+    """Rematte raises (e.g., RVM produced empty mask) → RecolorError; no cache write."""
+    cache_dir = tmp_path / "cache"
+    sources = _make_source_pool(tmp_path, 1)
+
+    def boom_rematte(rgb):
+        raise RuntimeError("RVM empty mask")
+
+    with pytest.raises(RecolorError, match="rematte"):
+        recolor_for_segment(
+            "red", "black", 1,
+            source_cutouts=sources,
+            cache_dir=cache_dir,
+            gemini=FakeGeminiClient(),
+            rematte_fn=boom_rematte,
+        )
+    assert RecolorCache(cache_dir).load() == []
