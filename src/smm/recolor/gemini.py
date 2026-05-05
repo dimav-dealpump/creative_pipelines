@@ -11,7 +11,7 @@ a round-trip serialise/deserialise.
 from __future__ import annotations
 
 import io
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from google import genai
 from google.genai import types
@@ -25,6 +25,7 @@ def _default_api_key() -> str:
     return settings.gemini_api_key
 
 
+@runtime_checkable
 class GeminiImageClient(Protocol):
     """Minimal contract: source PNG bytes + text prompt → PIL Image of recolored output.
 
@@ -84,7 +85,9 @@ class GeminiImageGenAIClient:
                 "Gemini image-edit returned no candidates (possibly content filtered)"
             )
         # Walk parts looking for the first inline_data with an image/* mime.
-        for part in response.candidates[0].content.parts:
+        # `parts` can be None when the SDK returns a malformed candidate; treat
+        # as empty so we hit the explicit "no image part" raise below.
+        for part in (response.candidates[0].content.parts or []):
             inline = getattr(part, "inline_data", None)
             if inline is None:
                 continue
