@@ -89,6 +89,25 @@ After Gemini emits a recolored PNG:
 
 The cache invariant: **every PNG in the cache has been RVM-rematted.** No write path bypasses this. Reuses `src/smm/source_prep/matte.py` (same RVM wrapper used for the speaker matte).
 
+> **v1 limitation — no empty-mask check.** `matte_image` returns RGBA whatever RVM emits, including all-zero alpha. If RVM fails to find a person (e.g. Gemini drew an abstract shape), the cache stores an invisible PNG and the reel renders with a missing model in that slot. Cleanup deferred — see "Known v1 limitations" below.
+
+## Cost surface
+
+Image-edit calls are billable. First render of a brief with 6 segments × 4 cutouts each = up to 24 fresh Gemini calls (~$0.04/call → ~$1 cold-cache run). Subsequent renders of the same `(base, contrast)` pairs cost zero.
+
+- The orchestrator's `--no-cache` flag clears per-run render artifacts but **does NOT clear `assets/smm/recolored_cache/`** — that's intentional (recolor is the most expensive stage). The only in-code invalidation is bumping `_PROMPT_VERSION` in `pipeline.py`.
+- Manual invalidation is `rm -rf assets/smm/recolored_cache/`. There is no CLI surface for this in v1.
+- A future `smm prebake <colors.txt>` CLI (architecture index line ~165) would warm the cache offline. Currently `smm prebake` is a stub that returns `rc=2`; full implementation deferred.
+
+## Known v1 limitations (deferred backlog from 2026-05-05 deep tech review)
+
+- **Lookup ignores `gemini_model`.** `cache.lookup` filters only by `(base, contrast, prompt_version)`. Upgrading `GeminiImageGenAIClient.DEFAULT_MODEL` without bumping `_PROMPT_VERSION` silently serves PNGs from the old model. Recovery: bump `_PROMPT_VERSION` whenever the model changes; track in memory.
+- **No "RVM produced empty mask" hard-fail.** Design Q6 (and architecture's "no silent fallbacks" rule) say this should raise; the implementation does not. Add an alpha-extrema check in `matte_image` (e.g. `if pha_np.max() < 32: raise MatteError("no person detected")`) when convenient.
+- **No retry on Gemini 429 / transient errors.** A single rate-limit failure aborts the entire reel. Pattern from `smm.heygen._http` (3 attempts, 1s/2s/4s exponential backoff) is the natural fix.
+- **No structured logging in the recolor pipeline.** When the orchestrator stalls on recolor for ~90s, `orchestrator.log` shows no per-cutout progress. Add `logging.getLogger("smm.recolor")` calls at cache hit/miss totals, each Gemini call (with `(base, contrast, src_idx)`), each rematte, and a final summary.
+- **`_SOURCE_FILENAME_RE = ^\d+\.png$` silently skips non-numeric files.** A future contributor who drops `model_a.png` into `assets/smm/models/cutouts/` will get no warning. Add an inline comment in `pipeline.py` and a `_log.warning` in `_list_default_source_cutouts`.
+- **No test exercises the `palette` hex-substitution path.** `test_recolor_writes_manifest_entry_with_correct_metadata` asserts only that the color name appears in the prompt, not that the hex anchor was substituted when a palette is provided. Add one assertion against `"#" in prompt` style.
+
 ## prompt_version invalidation
 
 When the recolor prompt template changes, bump `_PROMPT_VERSION` in `src/smm/recolor/pipeline.py`. Lookup checks: `cache_entry.prompt_version == current`. Older entries are still on disk (not deleted) but won't be served — they're only used if you explicitly downgrade. Lets you upgrade quality without nuking the cache, and lets you A/B by holding two versions.

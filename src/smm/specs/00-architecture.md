@@ -161,7 +161,10 @@ smm reel <script.txt> [-o reel.mp4]
     Full orchestrator: render-source → extract → render.
 
 smm prebake <colors.txt>
-    One-time Gemini batch fill of recolor cache. Sub-spec 5 add-on.
+    One-time Gemini batch fill of recolor cache. v1: stub returning rc=2;
+    full implementation deferred to a future sub-spec — bumping
+    `_PROMPT_VERSION` and re-running `smm reel` warms the cache by
+    side-effect in the meantime.
 ```
 
 Each step is independently runnable; orchestrator is the wrapper.

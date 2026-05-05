@@ -1,7 +1,9 @@
 """Tests for the `smm prebake` subcommand stub.
 
 Per sub-spec 07 plan Q2: prebake is wired but returns rc=2 with a clear
-'not implemented in v1' message. The full implementation lands with sub-spec 05.
+'not implemented in v1' message. Sub-spec 05 (color-matched models)
+shipped the recolor cache itself but deferred the offline batch-fill CLI;
+full prebake implementation is parked for a future sub-spec.
 """
 from __future__ import annotations
 
@@ -34,4 +36,5 @@ def test_smm_prebake_returns_not_implemented(tmp_path):
     )
     assert r.returncode == 2
     assert "not implemented" in r.stderr.lower()
-    assert "sub-spec 05" in r.stderr.lower()
+    # Stub message points operators at the lazy-fill workaround
+    assert "smm reel" in r.stderr

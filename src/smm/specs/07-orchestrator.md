@@ -159,11 +159,25 @@ Integration test in `tests/integration/test_reel_end_to_end.py` runs the full pi
 
 ## Deferred from v1
 
-- **Recolor wiring (sub-spec 05).** Orchestrator routes through the existing
-  random-cutout path in `render_pipeline.render_brief`. When sub-spec 05 lands,
-  swap the cutout-selection step inside `render_brief` to consume recolored
-  PNGs from the recolor cache.
-- **`prebake` command.** Stub only; full implementation lands with sub-spec 05.
+- **Recolor wiring (sub-spec 06 cutover).** Sub-spec 05 (color-matched models,
+  merged 2026-05-05 at `d5d6792`) shipped `recolor_for_segment(base, contrast, n)`
+  and the persistent cache, but the orchestrator's `render_pipeline.render_brief`
+  still selects cutouts via the legacy random-pool path (`_stable_seed`). Wiring
+  this in is sub-spec 06's (compositor R3+R5) job. Integration notes:
+  - Recolor cache lives at `assets/smm/recolored_cache/` — global, shared across
+    runs (good: amortizes cost across briefs).
+  - `--no-cache` clears per-run render artifacts but does NOT touch the recolor
+    cache; the only in-code invalidation is bumping `_PROMPT_VERSION` in
+    `src/smm/recolor/pipeline.py`. Document this in the orchestrator's `--help`
+    when wiring lands.
+  - Brief mtime resume (extract re-runs if `trimmed.srt.mtime > brief.yaml.mtime`):
+    a re-extracted brief may emit different `(base, contrast)` pairs; the cache
+    serves new combos correctly and old combos stay on disk forever (acceptable —
+    cost is bounded by the 12×12 palette × source-pool size).
+  - First-run cost surface: ~24 Gemini calls (~$1) for a 6-segment brief. RVM
+    weight load adds ~1-3s + ~50MB torch.hub download on first ever run.
+- **`prebake` command.** Stub only; full implementation deferred to a future
+  sub-spec. Lazy-fill via `smm reel` is the v1 workaround.
 
 ## Out of scope
 
