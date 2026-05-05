@@ -251,6 +251,45 @@ def test_lookup_unknown_gemini_model_returns_empty(tmp_path):
                         gemini_model="model-B") == []
 
 
+def test_write_entry_same_key_different_model_evicts_prior_row(tmp_path):
+    """write_entry for the same (base, contrast, src_idx) under a different
+    gemini_model evicts the prior manifest row and overwrites the on-disk PNG.
+
+    This is the documented behavior — model is NOT part of the cache key — and
+    the consequence is that "rollback to the prior model" requires re-rendering
+    through Gemini. lookup(model=A) must return empty after the model-B write,
+    and the PNG bytes on disk must be the model-B image.
+    """
+    cache = RecolorCache(tmp_path)
+    cache.write_entry(
+        rematted_rgba=_make_rgba(color=(208, 28, 31, 255)),  # model-A: red
+        base="red", contrast="black", src_idx=1,
+        src_cutout_path="x", gemini_model="model-A", prompt_version=1,
+    )
+    cache.write_entry(
+        rematted_rgba=_make_rgba(color=(0, 83, 156, 255)),  # model-B: blue
+        base="red", contrast="black", src_idx=1,
+        src_cutout_path="x", gemini_model="model-B", prompt_version=1,
+    )
+
+    # Manifest holds exactly one row, owned by model-B.
+    rows = json.loads((tmp_path / "manifest.json").read_text())
+    assert len(rows) == 1
+    assert rows[0]["gemini_model"] == "model-B"
+
+    # lookup(model-A) returns empty even though we wrote it earlier.
+    assert cache.lookup(base="red", contrast="black", prompt_version=1,
+                        gemini_model="model-A") == []
+    hits_b = cache.lookup(base="red", contrast="black", prompt_version=1,
+                          gemini_model="model-B")
+    assert len(hits_b) == 1
+
+    # PNG bytes on disk are model-B's blue, not model-A's red.
+    png_path = tmp_path / "red__black" / "01.png"
+    pixel = Image.open(png_path).getpixel((0, 0))
+    assert pixel == (0, 83, 156, 255)
+
+
 def test_write_entry_overwrites_same_key_in_manifest(tmp_path):
     """Re-writing the same (base, contrast, src_idx) leaves exactly one manifest row.
 

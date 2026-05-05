@@ -1,9 +1,14 @@
 """Color-matched model cutouts via Gemini image-edit + persistent cache.
 
 Public surface:
-    recolor_for_segment(base, contrast, n, *, source_cutouts=None) -> list[Path]
+    recolor_for_segment(
+        base, contrast, n,
+        *, source_cutouts=None, cache_dir=None, gemini=None,
+        rematte_fn=None, palette=None,
+    ) -> list[Path]
     RecolorError                — raised on any failure
     RecolorCache, CacheEntry    — for tooling / inspection (e.g. prebake CLI)
+    CacheError                  — cache I/O failures
     GeminiImageClient           — Protocol; for tests / alternative backends
     GeminiImageGenAIClient      — real google-genai adapter
 """

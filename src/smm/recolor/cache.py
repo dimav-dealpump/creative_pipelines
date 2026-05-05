@@ -88,10 +88,15 @@ class RecolorCache:
     ) -> list[CacheEntry]:
         """Return entries matching (base, contrast, prompt_version, gemini_model), sorted by src_idx ascending.
 
-        Older or different-version rows are silently filtered out — they remain on disk
-        for manual inspection / rollback but are not served. The `gemini_model` filter
-        prevents silent reuse of PNGs produced by a different model after an upgrade
-        (e.g. gemini-2.5-flash-image → gemini-3.0-image) without a `_PROMPT_VERSION` bump.
+        Rows that disagree on `prompt_version` or `gemini_model` are filtered out so a
+        model/prompt upgrade never silently serves stale PNGs.
+
+        Note: this does NOT make older rows recoverable for rollback — `write_entry`
+        uses `key = "{base}__{contrast}__{src_idx}"` (model and prompt_version are NOT
+        in the key), so re-rendering the same `(base, contrast, src_idx)` under a new
+        model evicts the prior manifest row and overwrites the on-disk PNG. To preserve
+        A/B side-by-side, sub-spec 06 wiring would need to fold model + prompt_version
+        into the on-disk path. Today, "rollback" means "re-render through Gemini".
         """
         all_entries = self.load()
         hits = [
@@ -188,6 +193,9 @@ class RecolorCache:
         # with the same key so re-writes (e.g. prompt-template iteration with the
         # same _PROMPT_VERSION) leave the manifest with one row per key — the
         # PNG is always overwritten atomically above, so the manifest must follow.
+        # NOTE: the key is `(base, contrast, src_idx)` — model and prompt_version
+        # are NOT part of it, so a re-render under a different model also evicts
+        # the prior row. lookup() docstring describes the rollback consequence.
         existing = [e for e in self.load() if e.key != entry.key]
         existing.append(entry)
         manifest_rows = [asdict(e) for e in existing]

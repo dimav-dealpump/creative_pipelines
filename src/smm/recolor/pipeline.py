@@ -1,6 +1,10 @@
 """Cache-first Gemini recolor + RVM rematte orchestration.
 
-Public entry: recolor_for_segment(base, contrast, n, *, source_cutouts=None) -> list[Path].
+Public entry: recolor_for_segment(
+    base, contrast, n,
+    *, source_cutouts=None, cache_dir=None, gemini=None,
+    rematte_fn=None, palette=None,
+) -> list[Path].
 
 Lifecycle for one segment:
     1. Load cache; filter for (base, contrast, _PROMPT_VERSION).

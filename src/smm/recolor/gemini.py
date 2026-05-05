@@ -24,11 +24,17 @@ from PIL import Image
 
 MAX_RETRIES = 3
 RETRY_BASE_DELAY_S = 1.0
+assert MAX_RETRIES >= 1, "MAX_RETRIES must be >= 1; recolor() relies on the loop running at least once"
 
 
 def _is_retryable_transport_error(exc: BaseException) -> bool:
     """True for 429/5xx APIErrors and httpx network errors. False for 4xx auth/bad-request,
-    content-filter responses, and any error our own code raises after the SDK returns."""
+    content-filter responses, and any error our own code raises after the SDK returns.
+
+    Assumes the SDK's own retry policy is off (the default with `HttpOptions(timeout=...)`
+    and no `retry_options`). If `retry_options` is ever enabled with `reraise=False`,
+    failures arrive as `tenacity.RetryError` — not handled here; revisit the predicate.
+    """
     if isinstance(exc, genai_errors.APIError):
         code = getattr(exc, "code", 0) or 0
         return code == 429 or 500 <= code < 600

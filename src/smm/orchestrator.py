@@ -188,6 +188,10 @@ def _attach_run_log(run_dir: Path):
     tees its INFO records into the run's `orchestrator.log` without each
     submodule needing to know about the handler.
 
+    The formatter includes `%(name)s` so each line is attributable to its
+    source module (e.g. `smm.recolor INFO ...`). Tools that grep historical
+    logs for the older `<asctime> <level> <msg>` shape will need updating.
+
     Detaches and closes the handler on exit (success or exception) so a second
     `reel()` call doesn't write to the first run's log.
     """

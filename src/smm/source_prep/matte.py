@@ -9,12 +9,22 @@ the color-matched model recolour pipeline.
 """
 from __future__ import annotations
 
+import logging
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from PIL import Image as _PILImage
+
+_log = logging.getLogger("smm.source_prep.matte")
+
+# Empty-mask threshold (peak alpha out of 255). Below this, RVM did not
+# find a person and the frame is rejected (matte_image) or logged
+# (matte_speaker). 32 is conservative — typical speaker frames peak at
+# 240-255 even with heavy occlusion; pure-background frames peak in low
+# single digits. Tune via the peak_alpha INFO log.
+_EMPTY_MASK_PEAK_THRESHOLD = 32
 
 
 class MatteError(RuntimeError):
@@ -101,14 +111,15 @@ def matte_image(rgb: _PILImage.Image) -> _PILImage.Image:
     fgr_np = (fgr.squeeze(0).permute(1, 2, 0).clamp(0, 1) * 255).byte().cpu().numpy()
     pha_np = (pha.squeeze().clamp(0, 1) * 255).byte().cpu().numpy()
 
+    peak_alpha = int(pha_np.max())
+    _log.info("matte_image peak_alpha=%d size=%s", peak_alpha, rgb.size)
+
     # Reject frames where RVM found no person — the recolor pipeline would
-    # otherwise cache an invisible PNG. Threshold 32/255 (~12.5%) is
-    # conservative: real mattes have peak alpha well above this even on
-    # heavily occluded subjects; pure-background frames peak below ~10.
-    if pha_np.max() < 32:
+    # otherwise cache an invisible PNG. See _EMPTY_MASK_PEAK_THRESHOLD docs.
+    if peak_alpha < _EMPTY_MASK_PEAK_THRESHOLD:
         raise MatteError(
-            "RVM produced an empty matte (peak alpha < 32/255) — "
-            "no person detected in the frame"
+            f"RVM produced an empty matte (peak alpha {peak_alpha} < "
+            f"{_EMPTY_MASK_PEAK_THRESHOLD}/255) — no person detected in the frame"
         )
 
     rgba_arr = np.dstack([fgr_np, pha_np])
@@ -196,11 +207,14 @@ def matte_speaker(
 
         fbytes = width * height * 3
         rec = [None] * 4
+        empty_frames = 0
+        frame_idx = 0
         with torch.no_grad():
             while True:
                 sb = src_proc.stdout.read(fbytes)
                 if len(sb) < fbytes:
                     break
+                frame_idx += 1
                 arr = np.frombuffer(sb, dtype=np.uint8).reshape(height, width, 3).copy()
                 src_t = (
                     torch.from_numpy(arr).to(device).permute(2, 0, 1).unsqueeze(0).float() / 255
@@ -208,8 +222,17 @@ def matte_speaker(
                 fgr, pha, *rec = model(src_t, *rec, downsample)
                 fgr_np = (fgr.squeeze(0).permute(1, 2, 0).clamp(0, 1) * 255).byte().cpu().numpy()
                 pha_np = (pha.squeeze().clamp(0, 1) * 255).byte().cpu().numpy()
+                if pha_np.max() < _EMPTY_MASK_PEAK_THRESHOLD:
+                    empty_frames += 1
                 rgba = np.dstack([fgr_np, pha_np])
                 enc_proc.stdin.write(rgba.tobytes())
+        if empty_frames:
+            _log.warning(
+                "matte_speaker emitted %d/%d frames with peak alpha < %d "
+                "(no person detected); video kept (one bad frame ≠ tank the reel) "
+                "but consider re-rendering or trimming source if the count is large",
+                empty_frames, frame_idx, _EMPTY_MASK_PEAK_THRESHOLD,
+            )
 
         if enc_proc.stdin is not None:
             enc_proc.stdin.close()
