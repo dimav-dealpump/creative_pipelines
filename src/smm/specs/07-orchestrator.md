@@ -160,7 +160,9 @@ Integration test in `tests/integration/test_reel_end_to_end.py` runs the full pi
 ## Deferred from v1
 
 - **Recolor wiring (sub-spec 06 cutover).** Sub-spec 05 (color-matched models,
-  merged 2026-05-05 at `d5d6792`) shipped `recolor_for_segment(base, contrast, n)`
+  merged 2026-05-05 at `d5d6792` + cleanup at `f9364f9`) shipped
+  `recolor_for_segment(base, contrast, n, *, source_cutouts=None, cache_dir=None,
+  gemini=None, rematte_fn=None, palette=None)`
   and the persistent cache, but the orchestrator's `render_pipeline.render_brief`
   still selects cutouts via the legacy random-pool path (`_stable_seed`). Wiring
   this in is sub-spec 06's (compositor R3+R5) job. Integration notes:

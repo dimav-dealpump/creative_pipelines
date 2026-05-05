@@ -20,10 +20,17 @@ def recolor_for_segment(
     n: int,
     *,
     source_cutouts: list[Path] | None = None,   # default: all in assets/smm/models/cutouts/
+    cache_dir: Path | None = None,              # default: assets/smm/recolored_cache/
+    gemini: GeminiImageClient | None = None,    # default: GeminiImageGenAIClient()
+    rematte_fn: Callable[[Image], Image] | None = None,  # default: smm.source_prep.matte.matte_image
+    palette: dict[str, str] | None = None,      # name → "#rrggbb"; provides hex anchors
 ) -> list[Path]:
     """Return n PNG paths of cutouts recolored to (base, contrast).
 
-    Cache-first: hits Gemini only for missing entries.
+    Cache-first: hits Gemini only for missing entries. Internally calls
+    `cache.lookup(..., gemini_model=getattr(gemini, "model", DEFAULT_MODEL))`
+    so a model upgrade does not silently serve PNGs from the prior model;
+    see Module layout for the cache surface.
 
     Raises:
         RecolorError: Gemini API failure, RVM rematte failure, or
