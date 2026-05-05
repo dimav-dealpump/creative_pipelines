@@ -87,6 +87,7 @@ def build_filter_complex(
     transition_s: float = 0.4,
     blur_sigma: float = 24,
     fps: int = 25,
+    sfx_volume_db: float = -10.0,
 ) -> str:
     """Pure: state specs + input-index map → filter_complex string. Snapshot-tested."""
     if not state_specs:
@@ -95,6 +96,12 @@ def build_filter_complex(
         raise ValueError(
             f"input-index map mismatch: {len(state_specs)} states vs "
             f"{len(inputs.back_idxs)} back / {len(inputs.front_idxs)} front"
+        )
+    n_states = len(state_specs)
+    if inputs.sfx_idxs and len(inputs.sfx_idxs) != n_states - 1:
+        raise ValueError(
+            f"sfx_idxs count mismatch: {n_states} states expects "
+            f"{n_states - 1} boundaries; got {len(inputs.sfx_idxs)}"
         )
     half = transition_s / 2
     n = len(state_specs)
@@ -155,6 +162,28 @@ def build_filter_complex(
             f"enable='between(t,{en_start:.3f},{en_end:.3f})':format=auto[{nxt}]"
         )
         cur = nxt
+
+    # SFX audio chain — only when sfx_idxs is populated.
+    # Boundary i is the transition from state_specs[i] to state_specs[i+1],
+    # at time state_specs[i+1].start_s. Each boundary gets one whoosh sample,
+    # delayed to the boundary time and volume-adjusted, then amix'd onto bg audio.
+    if inputs.sfx_idxs:
+        sfx_stream_tags: list[str] = []
+        for i, sfx_in_idx in enumerate(inputs.sfx_idxs):
+            boundary_time_s = state_specs[i + 1].start_s
+            boundary_ms = int(round(boundary_time_s * 1000))
+            tag = f"s{i}"
+            filters.append(
+                f"[{sfx_in_idx}:a]"
+                f"adelay={boundary_ms}|{boundary_ms},"
+                f"volume={sfx_volume_db:.1f}dB[{tag}]"
+            )
+            sfx_stream_tags.append(tag)
+        amix_inputs = [f"[{inputs.bg_idx}:a:0]"] + [f"[{t}]" for t in sfx_stream_tags]
+        filters.append(
+            f"{''.join(amix_inputs)}"
+            f"amix=inputs={len(sfx_stream_tags) + 1}:dropout_transition=0[aout]"
+        )
 
     return ";".join(filters)
 

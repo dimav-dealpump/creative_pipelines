@@ -240,3 +240,78 @@ def test_filter_inputs_rejects_negative_sfx_idx():
 def test_compositor_error_is_runtime_error():
     from smm.compositor.ffmpeg_graph import CompositorError
     assert issubclass(CompositorError, RuntimeError)
+
+
+def test_build_filter_complex_no_sfx_omits_audio_chain():
+    """sfx_idxs=() → no [aout], no adelay, no amix nodes."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    out = build_filter_complex(
+        specs, _default_inputs(len(specs)),
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
+    assert "adelay" not in out
+    assert "amix" not in out
+    assert "[aout]" not in out
+
+
+def test_build_filter_complex_with_sfx_emits_audio_chain():
+    """sfx_idxs non-empty → adelay + amix + [aout] nodes appear."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    n = len(specs)
+    inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        back_idxs=tuple(range(2, 2 + n)),
+        front_idxs=tuple(range(2 + n, 2 + 2 * n)),
+        sfx_idxs=tuple(range(2 + 2 * n, 2 + 2 * n + (n - 1))),  # one per boundary
+    )
+    out = build_filter_complex(
+        specs, inputs, transition_s=0.4, blur_sigma=24, fps=25,
+        sfx_volume_db=-10.0,
+    )
+    # K=n-1 adelay nodes, n-1 volume nodes, one amix, one [aout]
+    assert out.count("adelay=") == n - 1
+    assert out.count("volume=-10.0dB") == n - 1
+    assert "amix=inputs=" in out
+    assert f"amix=inputs={n}:dropout_transition=0[aout]" in out
+
+
+def test_build_filter_complex_sfx_idxs_count_mismatch_raises():
+    """len(sfx_idxs) must equal len(state_specs) - 1 when non-empty."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    n = len(specs)
+    bad_inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        back_idxs=tuple(range(2, 2 + n)),
+        front_idxs=tuple(range(2 + n, 2 + 2 * n)),
+        sfx_idxs=(99,),   # 1 sfx but n-1 == 3 boundaries expected
+    )
+    with pytest.raises(ValueError, match="sfx_idxs count"):
+        build_filter_complex(specs, bad_inputs)
+
+
+def test_build_filter_complex_sfx_snapshot():
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    n = len(specs)
+    inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        back_idxs=tuple(range(2, 2 + n)),
+        front_idxs=tuple(range(2 + n, 2 + 2 * n)),
+        sfx_idxs=tuple(range(2 + 2 * n, 2 + 2 * n + (n - 1))),
+    )
+    out = build_filter_complex(
+        specs, inputs, transition_s=0.4, blur_sigma=24, fps=25,
+        sfx_volume_db=-10.0,
+    )
+    expected = (FIX / "expected_filter_complex_sfx.txt").read_text().strip()
+    assert out.strip() == expected, (
+        "filter_complex (with SFX) changed. If intentional, regenerate "
+        "tests/fixtures/smm/expected_filter_complex_sfx.txt with the new value."
+    )
