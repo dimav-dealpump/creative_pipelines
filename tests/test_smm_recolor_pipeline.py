@@ -117,7 +117,13 @@ def test_recolor_partial_cache_calls_gemini_for_missing(tmp_path):
 
 
 def test_recolor_writes_manifest_entry_with_correct_metadata(tmp_path):
-    """Single fresh recolor → cache row with base, contrast, src_idx, prompt_version."""
+    """Single fresh recolor → cache row with base, contrast, src_idx, prompt_version.
+
+    Also exercises the `palette` hex-substitution path: when palette hex is
+    available, both color tokens in the prompt carry their `#rrggbb` anchor
+    so Gemini gets an unambiguous color reference (vs. interpreting the bare
+    color name).
+    """
     cache_dir = tmp_path / "cache"
     sources = _make_source_pool(tmp_path, 1)
     gemini = FakeGeminiClient()
@@ -128,6 +134,7 @@ def test_recolor_writes_manifest_entry_with_correct_metadata(tmp_path):
         cache_dir=cache_dir,
         gemini=gemini,
         rematte_fn=_fake_rematte,
+        palette={"blue": "#0053a0", "white": "#ffffff"},
     )
     assert len(paths) == 1
     rows = RecolorCache(cache_dir).load()
@@ -139,9 +146,12 @@ def test_recolor_writes_manifest_entry_with_correct_metadata(tmp_path):
     assert row.prompt_version == _PROMPT_VERSION
     assert row.rematted is True
     assert row.gemini_model  # non-empty string
-    # Prompt was substituted with both color names
-    assert "blue" in gemini.calls[0]["prompt"].lower()
-    assert "white" in gemini.calls[0]["prompt"].lower()
+    # Prompt was substituted with both color names AND their hex anchors.
+    prompt = gemini.calls[0]["prompt"]
+    assert "blue" in prompt.lower()
+    assert "white" in prompt.lower()
+    assert "#0053a0" in prompt
+    assert "#ffffff" in prompt
 
 
 def test_recolor_rematte_called_before_cache_write(tmp_path):
