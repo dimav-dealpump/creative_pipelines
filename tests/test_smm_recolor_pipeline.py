@@ -9,10 +9,12 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+import smm.recolor.pipeline as recolor_pipeline
 from smm.recolor.cache import RecolorCache
 from smm.recolor.pipeline import (
     RecolorError,
     _PROMPT_VERSION,
+    _list_default_source_cutouts,
     recolor_for_segment,
 )
 
@@ -202,6 +204,27 @@ def test_recolor_gemini_failure_raises_recolor_error(tmp_path):
         )
     # No cache state created
     assert RecolorCache(cache_dir).load() == []
+
+
+def test_list_default_source_cutouts_warns_on_skipped_files(tmp_path, monkeypatch, caplog):
+    """Non-numeric files in CUTOUTS_DIR are dropped from the pool but logged so
+    typos and stale renames don't disappear silently."""
+    pool = tmp_path / "cutouts"
+    pool.mkdir()
+    (pool / "1.png").write_bytes(b"")
+    (pool / "2.png").write_bytes(b"")
+    (pool / "model_a.png").write_bytes(b"")
+    (pool / "_preview.png").write_bytes(b"")
+
+    monkeypatch.setattr(recolor_pipeline, "CUTOUTS_DIR", pool)
+
+    with caplog.at_level("WARNING", logger="smm.recolor"):
+        result = _list_default_source_cutouts()
+
+    assert [p.name for p in result] == ["1.png", "2.png"]
+    assert any("skipped 2 non-numeric" in r.message for r in caplog.records)
+    msg = next(r.message for r in caplog.records if "skipped" in r.message)
+    assert "_preview.png" in msg and "model_a.png" in msg
 
 
 def test_recolor_rematte_failure_raises_recolor_error(tmp_path):

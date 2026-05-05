@@ -50,6 +50,10 @@ _PROMPT_TEMPLATE = (
 
 
 _SOURCE_FILENAME_RE = re.compile(r"^\d+\.png$", re.IGNORECASE)
+"""Restrict the default source pool to digit-only filenames so cached `src_idx`
+stays stable across runs: `_preview.png` and any hand-named cutouts (e.g.
+`model_a.png`) would shift positions if a numeric file were renamed away.
+The pool's identity is the contract — see _list_default_source_cutouts."""
 
 
 class RecolorError(RuntimeError):
@@ -62,13 +66,28 @@ swap RVM for a stub. Production default: smm.source_prep.matte.matte_image."""
 
 
 def _list_default_source_cutouts() -> list[Path]:
-    """Return sorted PNGs in CUTOUTS_DIR matching ^\\d+\\.png$ (skips _preview.png)."""
+    """Return sorted PNGs in CUTOUTS_DIR matching ^\\d+\\.png$ (skips _preview.png).
+
+    Files that exist but don't match the regex are warned about — silent skips
+    have masked typos and renamed-but-not-removed files in past runs.
+    """
     if not CUTOUTS_DIR.is_dir():
         raise RecolorError(f"source cutout dir does not exist: {CUTOUTS_DIR}")
-    return sorted(
-        p for p in CUTOUTS_DIR.iterdir()
-        if p.is_file() and _SOURCE_FILENAME_RE.match(p.name)
-    )
+    matched: list[Path] = []
+    skipped: list[str] = []
+    for p in CUTOUTS_DIR.iterdir():
+        if not p.is_file():
+            continue
+        if _SOURCE_FILENAME_RE.match(p.name):
+            matched.append(p)
+        else:
+            skipped.append(p.name)
+    if skipped:
+        _log.warning(
+            "source cutout pool skipped %d non-numeric file(s) in %s: %s",
+            len(skipped), CUTOUTS_DIR, sorted(skipped),
+        )
+    return sorted(matched)
 
 
 def _format_color_display(name: str, palette_hex: str | None) -> str:
