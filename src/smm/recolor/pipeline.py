@@ -128,7 +128,14 @@ def recolor_for_segment(
             raise RecolorError(f"source cutout missing: {p}")
 
     cache = RecolorCache(cache_dir if cache_dir is not None else RECOLORED_CACHE_DIR)
-    cached = cache.lookup(base=base, contrast=contrast, prompt_version=_PROMPT_VERSION)
+    gemini_client = gemini if gemini is not None else GeminiImageGenAIClient()
+    active_model = getattr(
+        gemini_client, "model", GeminiImageGenAIClient.DEFAULT_MODEL,
+    )
+    cached = cache.lookup(
+        base=base, contrast=contrast,
+        prompt_version=_PROMPT_VERSION, gemini_model=active_model,
+    )
     cached_indices = {e.src_idx for e in cached}
 
     # Cache fully covers demand → return the first n cached PNGs.
@@ -145,7 +152,6 @@ def recolor_for_segment(
             f"in pool of {len(sources)} for ({base}, {contrast})"
         )
 
-    gemini_client = gemini if gemini is not None else GeminiImageGenAIClient()
     rematte = rematte_fn if rematte_fn is not None else matte_image
 
     base_display = _format_color_display(base, (palette or {}).get(base))
@@ -184,8 +190,7 @@ def recolor_for_segment(
                 rematted_rgba=rgba,
                 base=base, contrast=contrast, src_idx=src_idx,
                 src_cutout_path=str(src_path),
-                gemini_model=getattr(gemini_client, "model",
-                                     GeminiImageGenAIClient.DEFAULT_MODEL),
+                gemini_model=active_model,
                 prompt_version=_PROMPT_VERSION,
             )
         except CacheError as e:

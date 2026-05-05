@@ -33,9 +33,15 @@ def _make_source_pool(tmp_path: Path, n: int) -> list[Path]:
 
 
 class FakeGeminiClient:
-    """Returns a canned PIL image (RGB, no alpha) and tracks calls."""
+    """Returns a canned PIL image (RGB, no alpha) and tracks calls.
 
-    def __init__(self) -> None:
+    Exposes `model` so pipeline.py's `active_model` lookup matches what
+    cache.write_entry persists, and the cache.lookup gemini_model filter
+    finds rows we seeded ourselves.
+    """
+
+    def __init__(self, *, model: str = "g") -> None:
+        self.model = model
         self.calls: list[dict] = []
 
     def recolor(self, *, source_png: bytes, prompt: str):
@@ -101,7 +107,8 @@ def test_recolor_partial_cache_calls_gemini_for_missing(tmp_path):
     assert len(paths) == 4
     assert len(gemini.calls) == 2
     # Manifest now has 4 rows total
-    rows = cache.lookup(base="red", contrast="black", prompt_version=_PROMPT_VERSION)
+    rows = cache.lookup(base="red", contrast="black", prompt_version=_PROMPT_VERSION,
+                        gemini_model="g")
     assert {r.src_idx for r in rows} == {1, 2, 3, 4}
     # Returned paths are sorted by src_idx so the compositor's row layout is stable
     assert [p.name for p in paths] == ["01.png", "02.png", "03.png", "04.png"]

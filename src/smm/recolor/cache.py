@@ -79,13 +79,19 @@ class RecolorCache:
         return entries
 
     def lookup(
-        self, *, base: str, contrast: str, prompt_version: int,
+        self,
+        *,
+        base: str,
+        contrast: str,
+        prompt_version: int,
+        gemini_model: str,
     ) -> list[CacheEntry]:
-        """Return entries matching (base, contrast, prompt_version), sorted by src_idx ascending.
+        """Return entries matching (base, contrast, prompt_version, gemini_model), sorted by src_idx ascending.
 
         Older or different-version rows are silently filtered out — they remain on disk
-        for manual inspection / rollback but are not served. See _PROMPT_VERSION docs
-        in pipeline.py.
+        for manual inspection / rollback but are not served. The `gemini_model` filter
+        prevents silent reuse of PNGs produced by a different model after an upgrade
+        (e.g. gemini-2.5-flash-image → gemini-3.0-image) without a `_PROMPT_VERSION` bump.
         """
         all_entries = self.load()
         hits = [
@@ -93,6 +99,7 @@ class RecolorCache:
             if e.base == base
             and e.contrast == contrast
             and e.prompt_version == prompt_version
+            and e.gemini_model == gemini_model
         ]
         hits.sort(key=lambda e: e.src_idx)
         return hits
