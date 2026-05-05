@@ -11,8 +11,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from smm.brief import Brief
+from smm.compositor import sfx as _sfx_module
 from smm.heygen.srt import SrtCue, cue_range_to_seconds
 from smm.overlays.compose_state import StateSpec
+from smm.paths import SFX_DIR
 
 
 class CompositorError(RuntimeError):
@@ -287,17 +289,36 @@ def compose(
     transition_s: float = 0.4,
     blur_sigma: float = 24,
     fps: int = 25,
+    sfx_dir: Path | None = None,
 ) -> Path:
     """Run the ffmpeg compositor for a Brief + pre-rendered overlay PNGs.
 
     ``back_overlays[i]`` and ``front_overlays[i]`` correspond to state i in
     ``brief_to_state_specs(brief, srt_cues)``.
+
+    When ``brief.compositor.sfx.enabled``: enumerate whoosh samples from
+    ``sfx_dir`` (default: ``SFX_DIR``) and mix one per state-boundary. Hard-fails
+    with ``CompositorError`` if the library is missing or empty.
     """
     state_specs = brief_to_state_specs(brief, srt_cues)
+    sfx_paths: list[Path] | None = None
+    if brief.compositor.sfx.enabled and len(state_specs) > 1:
+        try:
+            library = _sfx_module.list_sfx_library(sfx_dir or SFX_DIR)
+        except _sfx_module.SfxLibraryError as e:
+            raise CompositorError(
+                f"SFX requested in brief but library is unavailable: {e}"
+            ) from e
+        sfx_paths = [
+            _sfx_module.pick_sample_for_boundary(library, i)
+            for i in range(len(state_specs) - 1)
+        ]
     cmd, _ = build_compose_argv(
         brief=brief, state_specs=state_specs,
         matted_speaker=matted_speaker,
         back_overlays=back_overlays, front_overlays=front_overlays,
+        sfx_paths=sfx_paths,
+        sfx_volume_db=brief.compositor.sfx.volume_db,
         out=out, transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,
     )
     out.parent.mkdir(parents=True, exist_ok=True)

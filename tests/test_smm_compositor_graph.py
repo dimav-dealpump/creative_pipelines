@@ -12,6 +12,16 @@ from smm.overlays.compose_state import StateSpec
 FIX = Path(__file__).parent / "fixtures" / "smm"
 
 
+class _FakeSubprocess:
+    """Captures subprocess.run calls without actually invoking ffmpeg."""
+    def __init__(self):
+        self.calls = []
+    def run(self, cmd, check):
+        self.calls.append(cmd)
+        class _R: returncode = 0
+        return _R()
+
+
 def _default_inputs(n: int) -> FilterInputs:
     """Same index assignment that build_compose_argv produces — bg=0, speaker=1, back=2..n+1, front=n+2..2n+1."""
     return FilterInputs(
@@ -378,3 +388,101 @@ def test_build_compose_argv_sfx_count_mismatch_raises():
             sfx_paths=[Path("/tmp/whoosh.mp3")],   # 1 vs expected n-1
             out=Path("/tmp/o.mp4"),
         )
+
+
+def test_compose_with_sfx_disabled_does_not_call_library(monkeypatch, tmp_path):
+    """sfx.enabled=False → list_sfx_library is never called."""
+    from smm.brief import SfxConfig
+    import smm.compositor.ffmpeg_graph as fg
+
+    brief = load_brief(FIX / "sample_brief.yaml")
+    brief.compositor.sfx = SfxConfig(enabled=False, volume_db=-10.0)
+    cues = parse_srt(FIX / "full_sample.srt")
+
+    library_calls = []
+    monkeypatch.setattr(
+        "smm.compositor.sfx.list_sfx_library",
+        lambda d: library_calls.append(d) or [],
+    )
+    monkeypatch.setattr(fg, "subprocess", _FakeSubprocess())
+
+    fg.compose(
+        brief=brief, srt_cues=cues,
+        matted_speaker=tmp_path / "m.mov",
+        back_overlays=[tmp_path / f"back_{i}.png" for i in range(4)],
+        front_overlays=[tmp_path / f"front_{i}.png" for i in range(4)],
+        out=tmp_path / "o.mp4",
+    )
+    assert library_calls == []
+
+
+def test_compose_with_sfx_enabled_calls_library_and_picks_per_boundary(
+    monkeypatch, tmp_path,
+):
+    """sfx.enabled=True → list_sfx_library called, pick_sample_for_boundary called per boundary."""
+    from smm.brief import SfxConfig
+    import smm.compositor.ffmpeg_graph as fg
+
+    brief = load_brief(FIX / "sample_brief.yaml")
+    brief.compositor.sfx = SfxConfig(enabled=True, volume_db=-10.0)
+    cues = parse_srt(FIX / "full_sample.srt")
+
+    fake_library = [tmp_path / "whoosh_1.mp3", tmp_path / "whoosh_2.mp3"]
+    monkeypatch.setattr("smm.compositor.sfx.list_sfx_library", lambda d: fake_library)
+    captured_argv = []
+
+    class _Captured:
+        def run(self, cmd, check):
+            captured_argv.append(cmd)
+            class _R: returncode = 0
+            return _R()
+
+    monkeypatch.setattr(fg, "subprocess", _Captured())
+
+    fg.compose(
+        brief=brief, srt_cues=cues,
+        matted_speaker=tmp_path / "m.mov",
+        back_overlays=[tmp_path / f"back_{i}.png" for i in range(4)],
+        front_overlays=[tmp_path / f"front_{i}.png" for i in range(4)],
+        out=tmp_path / "o.mp4",
+    )
+    assert captured_argv, "compose did not invoke ffmpeg"
+    cmd = captured_argv[0]
+    # 4 states → 3 boundaries → with 2-sample library: pick(0)=whoosh_1,
+    # pick(1)=whoosh_2, pick(2)=whoosh_1 (cycled). So whoosh_1 appears twice
+    # in the argv (-i flag), whoosh_2 once.
+    assert cmd.count(str(fake_library[0])) == 2
+    assert cmd.count(str(fake_library[1])) == 1
+    # Audio remapped
+    assert "[aout]" in cmd
+
+
+def test_compose_sfx_enabled_empty_library_raises_compositor_error(
+    monkeypatch, tmp_path,
+):
+    """sfx.enabled=True but library empty → CompositorError, no ffmpeg invocation."""
+    from smm.brief import SfxConfig
+    from smm.compositor.ffmpeg_graph import CompositorError
+    from smm.compositor.sfx import SfxLibraryError
+    import smm.compositor.ffmpeg_graph as fg
+
+    brief = load_brief(FIX / "sample_brief.yaml")
+    brief.compositor.sfx = SfxConfig(enabled=True, volume_db=-10.0)
+    cues = parse_srt(FIX / "full_sample.srt")
+
+    def _raise(d):
+        raise SfxLibraryError(f"no whoosh_*.mp3 files in {d}")
+
+    monkeypatch.setattr("smm.compositor.sfx.list_sfx_library", _raise)
+    fake_subproc = _FakeSubprocess()
+    monkeypatch.setattr(fg, "subprocess", fake_subproc)
+
+    with pytest.raises(CompositorError, match="SFX"):
+        fg.compose(
+            brief=brief, srt_cues=cues,
+            matted_speaker=tmp_path / "m.mov",
+            back_overlays=[tmp_path / f"back_{i}.png" for i in range(4)],
+            front_overlays=[tmp_path / f"front_{i}.png" for i in range(4)],
+            out=tmp_path / "o.mp4",
+        )
+    assert fake_subproc.calls == [], "ffmpeg invoked despite SFX failure"
