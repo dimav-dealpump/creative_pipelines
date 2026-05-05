@@ -364,6 +364,30 @@ def test_matte_image_rejects_non_rgb():
         matte_image(gray)
 
 
+def test_matte_image_raises_on_empty_mask(monkeypatch):
+    """All-zero alpha tensor → MatteError. Prevents invisible PNGs from
+    being cached by the recolor pipeline when RVM finds no person."""
+    from PIL import Image
+
+    rgb = Image.new("RGB", (32, 32), color=(0, 0, 0))
+
+    def _stub_zero_mask(device):
+        import torch
+
+        class _ZeroMaskRVM:
+            def __call__(self, src_t, *args, **kwargs):
+                fgr = src_t.clone()
+                pha = torch.zeros(1, 1, src_t.shape[2], src_t.shape[3])
+                return (fgr, pha, None, None, None, None)
+
+        return _ZeroMaskRVM()
+
+    monkeypatch.setattr(matte_mod, "_load_rvm_model", _stub_zero_mask)
+
+    with pytest.raises(MatteError, match="empty matte"):
+        matte_image(rgb)
+
+
 def test_matte_image_propagates_model_failure(monkeypatch):
     """matte_image wraps inference exceptions as MatteError."""
     from PIL import Image

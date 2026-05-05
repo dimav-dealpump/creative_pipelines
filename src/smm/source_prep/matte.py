@@ -101,6 +101,16 @@ def matte_image(rgb: _PILImage.Image) -> _PILImage.Image:
     fgr_np = (fgr.squeeze(0).permute(1, 2, 0).clamp(0, 1) * 255).byte().cpu().numpy()
     pha_np = (pha.squeeze().clamp(0, 1) * 255).byte().cpu().numpy()
 
+    # Reject frames where RVM found no person — the recolor pipeline would
+    # otherwise cache an invisible PNG. Threshold 32/255 (~12.5%) is
+    # conservative: real mattes have peak alpha well above this even on
+    # heavily occluded subjects; pure-background frames peak below ~10.
+    if pha_np.max() < 32:
+        raise MatteError(
+            "RVM produced an empty matte (peak alpha < 32/255) — "
+            "no person detected in the frame"
+        )
+
     rgba_arr = np.dstack([fgr_np, pha_np])
     return _PILImage.fromarray(rgba_arr, mode="RGBA")
 
