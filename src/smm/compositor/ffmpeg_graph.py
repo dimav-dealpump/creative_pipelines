@@ -10,7 +10,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from smm.brief import Brief
+from smm.brief import Brief, TransitionsConfig
 from smm.compositor import sfx as _sfx_module
 from smm.heygen.srt import SrtCue, cue_range_to_seconds
 from smm.overlays.compose_state import StateSpec
@@ -25,35 +25,50 @@ class CompositorError(RuntimeError):
 class FilterInputs:
     """Maps ffmpeg `-i` positions to filter-graph stream tags.
 
-    All indices are 0-based ffmpeg input positions, matching the order
-    the corresponding `-i` flags appear in the argv produced by
-    `build_compose_argv`.
+    Sentinel `-1` in a layer index tuple means "this state doesn't have
+    this layer" — non-outro states have `cta_idxs[i] == -1`, outro states
+    have `left_card_idxs[i] == -1` (etc.). Sentinels are validated in
+    build_filter_complex against the corresponding StateSpec.kind.
     """
-    bg_idx: int                    # clean source video (used for blurred bg + audio)
-    speaker_idx: int               # matted speaker MOV (RGBA)
-    back_idxs: tuple[int, ...]     # back-overlay PNGs, one per state
-    front_idxs: tuple[int, ...]    # front-overlay PNGs, one per state
-    sfx_idxs: tuple[int, ...] = ()  # whoosh samples, one per state-boundary; empty = SFX off
+    bg_idx: int
+    speaker_idx: int
+    left_card_idxs: tuple[int, ...]
+    right_card_idxs: tuple[int, ...]
+    caption_idxs: tuple[int, ...]
+    models_row_idxs: tuple[int, ...]
+    cta_idxs: tuple[int, ...]
+    sfx_idxs: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
-        # All indices must be non-negative ints
-        all_idxs = (
-            self.bg_idx, self.speaker_idx,
-            *self.back_idxs, *self.front_idxs, *self.sfx_idxs,
+        layer_idxs = (
+            *self.left_card_idxs, *self.right_card_idxs,
+            *self.caption_idxs, *self.models_row_idxs, *self.cta_idxs,
         )
+        all_idxs = (self.bg_idx, self.speaker_idx, *layer_idxs, *self.sfx_idxs)
         for idx in all_idxs:
             if not isinstance(idx, int) or isinstance(idx, bool):
                 raise TypeError(
                     f"FilterInputs indices must be int (not bool); got {idx!r}"
                 )
-            if idx < 0:
-                raise ValueError(
-                    f"FilterInputs indices must be non-negative; got {idx}"
-                )
-        # No duplicates — every -i position is consumed by exactly one stream tag
-        if len(set(all_idxs)) != len(all_idxs):
+        if self.bg_idx < 0 or self.speaker_idx < 0:
             raise ValueError(
-                f"FilterInputs contains duplicate input indices: {all_idxs!r}"
+                f"bg_idx and speaker_idx must be non-negative; "
+                f"got bg={self.bg_idx}, speaker={self.speaker_idx}"
+            )
+        for idx in self.sfx_idxs:
+            if idx < 0:
+                raise ValueError(f"sfx_idxs entries must be non-negative; got {idx}")
+        # Layer idxs may be -1 (sentinel); other negatives are invalid
+        for idx in layer_idxs:
+            if idx < -1:
+                raise ValueError(
+                    f"layer indices must be -1 (sentinel) or non-negative; got {idx}"
+                )
+        # No duplicates among non-sentinel idxs
+        non_sentinel = [i for i in all_idxs if i >= 0]
+        if len(set(non_sentinel)) != len(non_sentinel):
+            raise ValueError(
+                f"FilterInputs contains duplicate input indices: {non_sentinel!r}"
             )
 
 
@@ -82,96 +97,160 @@ def brief_to_state_specs(brief: Brief, srt_cues: list[SrtCue]) -> list[StateSpec
     return specs
 
 
+def _filter_alpha_fade_prep(
+    in_idx: int, out_tag: str, *,
+    start_vis: float, dur: float, transition_s: float,
+    suppress_in_fade: bool = False,
+) -> str:
+    """Prep substring for an alpha-fade layer.
+
+    Output substring shape:
+      [in_idx:v]format=rgba,(fade_in,)?fade_out,setpts=PTS+start_vis/TB[out_tag]
+
+    Phase 1 uses this for ALL element layers; Phase 2 (T6) dispatches by
+    transition kind from brief.compositor.transitions.
+    """
+    fade_in = "" if suppress_in_fade else f"fade=t=in:st=0:d={transition_s}:alpha=1,"
+    fade_out = f"fade=t=out:st={dur - transition_s:.3f}:d={transition_s}:alpha=1"
+    return (
+        f"[{in_idx}:v]format=rgba,{fade_in}{fade_out},"
+        f"setpts=PTS+{start_vis:.3f}/TB[{out_tag}]"
+    )
+
+
 def build_filter_complex(
     state_specs: list[StateSpec],
     inputs: FilterInputs,
     *,
+    transitions: "TransitionsConfig | None" = None,
     transition_s: float = 0.4,
     blur_sigma: float = 24,
     fps: int = 25,
     sfx_volume_db: float = -10.0,
+    canvas_size: tuple[int, int] = (1080, 1920),
 ) -> str:
-    """Pure: state specs + input-index map → filter_complex string. Snapshot-tested."""
+    """Pure: state specs + input-index map + transitions config → filter_complex string.
+
+    Phase 1: `transitions` is accepted but only `alpha_fade` is honored
+    everywhere (all four element fields and segment_boundary). Phase 2 (T6)
+    threads per-element directional factories.
+    """
     if not state_specs:
         raise ValueError("state_specs is empty; nothing to compose")
-    if len(inputs.back_idxs) != len(state_specs) or len(inputs.front_idxs) != len(state_specs):
-        raise ValueError(
-            f"input-index map mismatch: {len(state_specs)} states vs "
-            f"{len(inputs.back_idxs)} back / {len(inputs.front_idxs)} front"
-        )
-    half = transition_s / 2
+
     n = len(state_specs)
+    for name, idxs in (
+        ("left_card_idxs", inputs.left_card_idxs),
+        ("right_card_idxs", inputs.right_card_idxs),
+        ("caption_idxs", inputs.caption_idxs),
+        ("models_row_idxs", inputs.models_row_idxs),
+        ("cta_idxs", inputs.cta_idxs),
+    ):
+        if len(idxs) != n:
+            raise ValueError(
+                f"input-index map mismatch: {n} states vs {len(idxs)} {name}"
+            )
     if inputs.sfx_idxs and len(inputs.sfx_idxs) != n - 1:
         raise ValueError(
-            f"sfx_idxs count mismatch: {n} states expects "
-            f"{n - 1} boundaries; got {len(inputs.sfx_idxs)}"
+            f"sfx_idxs count mismatch: {n} states expects {n - 1} boundaries; "
+            f"got {len(inputs.sfx_idxs)}"
         )
-    filters: list[str] = [
-        f"[{inputs.bg_idx}:v]gblur=sigma={blur_sigma},fps={fps},format=yuva420p[bg]"
-    ]
+
+    # Validate sentinel placement: outro states must have non-outro layers as -1,
+    # and non-outro states must have cta as -1.
+    for i, st in enumerate(state_specs):
+        is_outro = st.kind == "outro"
+        for name, idxs, expected_sentinel in (
+            ("left_card", inputs.left_card_idxs, is_outro),
+            ("right_card", inputs.right_card_idxs, is_outro),
+            ("caption", inputs.caption_idxs, is_outro),
+            ("models_row", inputs.models_row_idxs, is_outro),
+            ("cta", inputs.cta_idxs, not is_outro),
+        ):
+            if expected_sentinel and idxs[i] != -1:
+                raise ValueError(
+                    f"state {i} ({st.kind}): {name}_idxs[{i}] should be -1 sentinel; "
+                    f"got {idxs[i]}"
+                )
+            if not expected_sentinel and idxs[i] < 0:
+                raise ValueError(
+                    f"state {i} ({st.kind}): {name}_idxs[{i}] must be a real input "
+                    f"index; got {idxs[i]}"
+                )
+
+    half = transition_s / 2
 
     def _slot(st: StateSpec) -> tuple[float, float, float]:
         start_vis = max(0.0, st.start_s - half)
         end_vis = st.end_s + half
         return start_vis, end_vis, end_vis - start_vis
 
-    # Back-overlay PNGs
-    for i, st in enumerate(state_specs):
-        in_idx = inputs.back_idxs[i]
-        start_vis, _, dur = _slot(st)
-        fade_in = "" if st.start_s <= 0.001 else \
-            f"fade=t=in:st=0:d={transition_s}:alpha=1,"
-        fade_out = f"fade=t=out:st={dur - transition_s:.3f}:d={transition_s}:alpha=1"
-        filters.append(
-            f"[{in_idx}:v]format=rgba,{fade_in}{fade_out},"
-            f"setpts=PTS+{start_vis:.3f}/TB[b{i}]"
-        )
+    filters: list[str] = [
+        f"[{inputs.bg_idx}:v]gblur=sigma={blur_sigma},fps={fps},format=yuva420p[bg]"
+    ]
 
-    # Front-overlay PNGs
-    for i, st in enumerate(state_specs):
-        in_idx = inputs.front_idxs[i]
-        start_vis, _, dur = _slot(st)
-        fade_in = "" if st.start_s <= 0.001 else \
-            f"fade=t=in:st=0:d={transition_s}:alpha=1,"
-        fade_out = f"fade=t=out:st={dur - transition_s:.3f}:d={transition_s}:alpha=1"
-        filters.append(
-            f"[{in_idx}:v]format=rgba,{fade_in}{fade_out},"
-            f"setpts=PTS+{start_vis:.3f}/TB[f{i}]"
-        )
+    # Per-element prep (alpha_fade Phase 1 — all 5 layer kinds use the same factory)
+    layer_specs: list[tuple[str, tuple[int, ...]]] = [
+        ("lc", inputs.left_card_idxs),
+        ("rc", inputs.right_card_idxs),
+        ("cap", inputs.caption_idxs),
+        ("mr", inputs.models_row_idxs),
+        ("cta", inputs.cta_idxs),
+    ]
+    for tag_prefix, idxs in layer_specs:
+        for i, st in enumerate(state_specs):
+            in_idx = idxs[i]
+            if in_idx < 0:
+                continue  # sentinel — layer absent for this state
+            start_vis, _, dur = _slot(st)
+            filters.append(_filter_alpha_fade_prep(
+                in_idx=in_idx, out_tag=f"{tag_prefix}{i}",
+                start_vis=start_vis, dur=dur, transition_s=transition_s,
+                suppress_in_fade=(st.start_s <= 0.001),
+            ))
 
-    # Chain back overlays onto bg
+    # Z-order chain: bg → left_card → right_card → speaker → caption → models_row → cta
     cur = "bg"
-    for i, st in enumerate(state_specs):
-        nxt = f"vb{i}"
-        en_start, en_end, _ = _slot(st)
-        filters.append(
-            f"[{cur}][b{i}]overlay="
-            f"enable='between(t,{en_start:.3f},{en_end:.3f})':format=auto[{nxt}]"
-        )
-        cur = nxt
 
-    # Speaker on top of cards
+    def _overlay_chain(tag_prefix: str, idxs: tuple[int, ...], cur_tag: str, last: bool) -> str:
+        nonlocal filters
+        for i, st in enumerate(state_specs):
+            if idxs[i] < 0:
+                continue
+            en_start, en_end, _ = _slot(st)
+            nxt = f"v{tag_prefix}{i}"
+            filters.append(
+                f"[{cur_tag}][{tag_prefix}{i}]overlay="
+                f"enable='between(t,{en_start:.3f},{en_end:.3f})':format=auto[{nxt}]"
+            )
+            cur_tag = nxt
+        if last:
+            # Rename the last produced tag to "vout"
+            last_filter = filters[-1]
+            filters[-1] = last_filter.rsplit(f"[{cur_tag}]", 1)[0] + "[vout]"
+            cur_tag = "vout"
+        return cur_tag
+
+    # bg → left_card layers
+    cur = _overlay_chain("lc", inputs.left_card_idxs, cur, last=False)
+    # → right_card
+    cur = _overlay_chain("rc", inputs.right_card_idxs, cur, last=False)
+    # → speaker
     filters.append(f"[{cur}][{inputs.speaker_idx}:v]overlay=format=auto[withSpk]")
     cur = "withSpk"
+    # → caption
+    cur = _overlay_chain("cap", inputs.caption_idxs, cur, last=False)
+    # → models_row
+    cur = _overlay_chain("mr", inputs.models_row_idxs, cur, last=False)
+    # → cta (final layer; rename last tag to vout)
+    if any(idx >= 0 for idx in inputs.cta_idxs):
+        cur = _overlay_chain("cta", inputs.cta_idxs, cur, last=True)
+    else:
+        # No outro state — rename the last produced overlay's output to vout.
+        last_filter = filters[-1]
+        filters[-1] = last_filter.rsplit(f"[{cur}]", 1)[0] + "[vout]"
 
-    # Front overlays on top of speaker
-    for i, st in enumerate(state_specs):
-        nxt = f"vf{i}" if i < n - 1 else "vout"
-        en_start, en_end, _ = _slot(st)
-        filters.append(
-            f"[{cur}][f{i}]overlay="
-            f"enable='between(t,{en_start:.3f},{en_end:.3f})':format=auto[{nxt}]"
-        )
-        cur = nxt
-
-    # SFX audio chain — only when sfx_idxs is populated.
-    # Boundary i is the transition from state_specs[i] to state_specs[i+1],
-    # at time state_specs[i+1].start_s. The visual cross-fade spans
-    # [start_s - transition_s/2, start_s + transition_s/2]; we delay each
-    # whoosh by `start_s - transition_s/2` so its leading edge coincides with
-    # the visual fade-in start (peak whoosh ≈ visual midpoint), rather than
-    # firing at the visual midpoint and trailing it. Clamped to >= 0 so the
-    # earliest possible boundary still produces a valid adelay.
+    # SFX audio chain (unchanged from sub-spec 06 v1).
     if inputs.sfx_idxs:
         sfx_stream_tags: list[str] = []
         for i, sfx_in_idx in enumerate(inputs.sfx_idxs):
@@ -184,10 +263,6 @@ def build_filter_complex(
                 f"volume={sfx_volume_db:.1f}dB[{tag}]"
             )
             sfx_stream_tags.append(tag)
-        # normalize=0 disables amix's default 1/N divide. Otherwise N inputs
-        # (1 bg + K sfx) attenuate the VO by ~20·log10(N) dB — for K=3 boundaries
-        # that's ~-12 dB, audible as "VO got quieter when SFX turned on."
-        # Per-stream volume is the only level control we want to expose.
         amix_inputs = [f"[{inputs.bg_idx}:a:0]"] + [f"[{t}]" for t in sfx_stream_tags]
         filters.append(
             f"{''.join(amix_inputs)}"
@@ -202,8 +277,11 @@ def build_compose_argv(
     brief: Brief,
     state_specs: list[StateSpec],
     matted_speaker: Path,
-    back_overlays: list[Path],
-    front_overlays: list[Path],
+    left_card_overlays: list[Path],
+    right_card_overlays: list[Path],
+    caption_overlays: list[Path],
+    models_row_overlays: list[Path],
+    cta_overlays: list[Path],
     out: Path,
     transition_s: float = 0.4,
     blur_sigma: float = 24,
@@ -211,23 +289,30 @@ def build_compose_argv(
     sfx_paths: list[Path] | None = None,
     sfx_volume_db: float = -10.0,
 ) -> tuple[list[str], FilterInputs]:
-    """Pure: build the full ffmpeg argv + matching input-index map.
+    """Pure: build ffmpeg argv + matching FilterInputs.
 
-    No subprocess invocation. The returned argv can be passed to
-    subprocess.run; the FilterInputs documents which `-i` position
-    each stream came from.
+    Each per-element overlay list has length len(state_specs); for states
+    where the layer doesn't apply (e.g. cta on a non-outro state), the
+    list entry's path is recorded but skipped — FilterInputs marks the
+    slot with sentinel -1 so the filter graph skips it.
     """
-    if len(back_overlays) != len(state_specs) or len(front_overlays) != len(state_specs):
-        raise ValueError(
-            f"overlay count mismatch: {len(state_specs)} states vs "
-            f"{len(back_overlays)} back / {len(front_overlays)} front"
-        )
-
+    n = len(state_specs)
+    for name, lst in (
+        ("left_card_overlays", left_card_overlays),
+        ("right_card_overlays", right_card_overlays),
+        ("caption_overlays", caption_overlays),
+        ("models_row_overlays", models_row_overlays),
+        ("cta_overlays", cta_overlays),
+    ):
+        if len(lst) != n:
+            raise ValueError(
+                f"overlay count mismatch: {n} states vs {len(lst)} {name}"
+            )
     sfx_paths = list(sfx_paths) if sfx_paths is not None else []
-    if sfx_paths and len(sfx_paths) != len(state_specs) - 1:
+    if sfx_paths and len(sfx_paths) != n - 1:
         raise ValueError(
-            f"sfx_paths count mismatch: {len(state_specs)} states expects "
-            f"{len(state_specs) - 1} boundaries; got {len(sfx_paths)}"
+            f"sfx_paths count mismatch: {n} states expects {n - 1} boundaries; "
+            f"got {len(sfx_paths)}"
         )
 
     half = transition_s / 2
@@ -235,39 +320,48 @@ def build_compose_argv(
                        "-i", str(matted_speaker)]
     bg_idx = 0
     speaker_idx = 1
-
-    back_idxs: list[int] = []
     next_idx = 2
-    for st, p in zip(state_specs, back_overlays):
-        dur = (st.end_s + half) - max(0.0, st.start_s - half)
-        args += ["-loop", "1", "-t", f"{dur:.3f}", "-i", str(p)]
-        back_idxs.append(next_idx)
-        next_idx += 1
 
-    front_idxs: list[int] = []
-    for st, p in zip(state_specs, front_overlays):
-        dur = (st.end_s + half) - max(0.0, st.start_s - half)
-        args += ["-loop", "1", "-t", f"{dur:.3f}", "-i", str(p)]
-        front_idxs.append(next_idx)
-        next_idx += 1
+    def _emit_layer_inputs(overlays: list[Path], skip_for_kind: str | None) -> tuple[int, ...]:
+        nonlocal next_idx
+        idxs: list[int] = []
+        for st, p in zip(state_specs, overlays):
+            if skip_for_kind is not None and (
+                (skip_for_kind == "outro" and st.kind == "outro") or
+                (skip_for_kind == "non-outro" and st.kind != "outro")
+            ):
+                idxs.append(-1)
+                continue
+            dur = (st.end_s + half) - max(0.0, st.start_s - half)
+            args.extend(["-loop", "1", "-t", f"{dur:.3f}", "-i", str(p)])
+            idxs.append(next_idx)
+            next_idx += 1
+        return tuple(idxs)
 
-    # SFX inputs use bare -i (no -loop / -t): the audio file plays once on
-    # its own timeline and adelay in the filter graph positions it at the
-    # boundary time. Overlays need -loop 1 -t <dur> because PNGs become
-    # finite video streams.
+    left_card_idxs = _emit_layer_inputs(left_card_overlays, skip_for_kind="outro")
+    right_card_idxs = _emit_layer_inputs(right_card_overlays, skip_for_kind="outro")
+    caption_idxs = _emit_layer_inputs(caption_overlays, skip_for_kind="outro")
+    models_row_idxs = _emit_layer_inputs(models_row_overlays, skip_for_kind="outro")
+    cta_idxs = _emit_layer_inputs(cta_overlays, skip_for_kind="non-outro")
+
     sfx_idxs: list[int] = []
     for p in sfx_paths:
-        args += ["-i", str(p)]
+        args.extend(["-i", str(p)])
         sfx_idxs.append(next_idx)
         next_idx += 1
 
     inputs = FilterInputs(
         bg_idx=bg_idx, speaker_idx=speaker_idx,
-        back_idxs=tuple(back_idxs), front_idxs=tuple(front_idxs),
+        left_card_idxs=left_card_idxs,
+        right_card_idxs=right_card_idxs,
+        caption_idxs=caption_idxs,
+        models_row_idxs=models_row_idxs,
+        cta_idxs=cta_idxs,
         sfx_idxs=tuple(sfx_idxs),
     )
     fc = build_filter_complex(
         state_specs, inputs,
+        transitions=brief.compositor.transitions,
         transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,
         sfx_volume_db=sfx_volume_db,
     )
@@ -291,22 +385,26 @@ def compose(
     brief: Brief,
     srt_cues: list[SrtCue],
     matted_speaker: Path,
-    back_overlays: list[Path],
-    front_overlays: list[Path],
+    left_card_overlays: list[Path],
+    right_card_overlays: list[Path],
+    caption_overlays: list[Path],
+    models_row_overlays: list[Path],
+    cta_overlays: list[Path],
     out: Path,
     transition_s: float = 0.4,
     blur_sigma: float = 24,
     fps: int = 25,
     sfx_dir: Path | None = None,
 ) -> Path:
-    """Run the ffmpeg compositor for a Brief + pre-rendered overlay PNGs.
+    """Run the ffmpeg compositor for a Brief + per-element overlay PNGs.
 
-    ``back_overlays[i]`` and ``front_overlays[i]`` correspond to state i in
-    ``brief_to_state_specs(brief, srt_cues)``.
+    Each `<element>_overlays[i]` corresponds to state i in
+    ``brief_to_state_specs(brief, srt_cues)``. For states where a layer
+    doesn't apply (cta on non-outro, cards/caption/models_row on outro),
+    pass any path; FilterInputs marks the slot with sentinel -1 so the
+    filter graph skips it.
 
-    When ``brief.compositor.sfx.enabled``: enumerate whoosh samples from
-    ``sfx_dir`` (default: ``SFX_DIR``) and mix one per state-boundary. Hard-fails
-    with ``CompositorError`` if the library is missing or empty.
+    SFX behavior is unchanged from sub-spec 06 v1.
     """
     state_specs = brief_to_state_specs(brief, srt_cues)
     sfx_paths: list[Path] | None = None
@@ -324,7 +422,11 @@ def compose(
     cmd, _ = build_compose_argv(
         brief=brief, state_specs=state_specs,
         matted_speaker=matted_speaker,
-        back_overlays=back_overlays, front_overlays=front_overlays,
+        left_card_overlays=left_card_overlays,
+        right_card_overlays=right_card_overlays,
+        caption_overlays=caption_overlays,
+        models_row_overlays=models_row_overlays,
+        cta_overlays=cta_overlays,
         sfx_paths=sfx_paths,
         sfx_volume_db=brief.compositor.sfx.volume_db,
         out=out, transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,

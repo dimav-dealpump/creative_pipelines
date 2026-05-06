@@ -23,12 +23,31 @@ class _FakeSubprocess:
         return _R()
 
 
-def _default_inputs(n: int) -> FilterInputs:
-    """Same index assignment that build_compose_argv produces — bg=0, speaker=1, back=2..n+1, front=n+2..2n+1."""
+def _default_inputs(state_specs: list) -> FilterInputs:
+    """Mirror the index assignment build_compose_argv produces."""
+    next_idx = 2
+
+    def _alloc(skip_for_outro: bool) -> tuple[int, ...]:
+        nonlocal next_idx
+        idxs = []
+        for st in state_specs:
+            if (skip_for_outro and st.kind == "outro") or \
+               (not skip_for_outro and st.kind != "outro"):
+                idxs.append(-1)
+            else:
+                idxs.append(next_idx)
+                next_idx += 1
+        return tuple(idxs)
+
+    lc = _alloc(skip_for_outro=True)
+    rc = _alloc(skip_for_outro=True)
+    cap = _alloc(skip_for_outro=True)
+    mr = _alloc(skip_for_outro=True)
+    cta = _alloc(skip_for_outro=False)
     return FilterInputs(
         bg_idx=0, speaker_idx=1,
-        back_idxs=tuple(range(2, 2 + n)),
-        front_idxs=tuple(range(2 + n, 2 + 2 * n)),
+        left_card_idxs=lc, right_card_idxs=rc, caption_idxs=cap,
+        models_row_idxs=mr, cta_idxs=cta,
     )
 
 
@@ -68,7 +87,11 @@ def test_build_filter_complex_snapshot():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
-    out = build_filter_complex(specs, _default_inputs(len(specs)), transition_s=0.4, blur_sigma=24, fps=25)
+    out = build_filter_complex(
+        specs, _default_inputs(specs),
+        transitions=brief.compositor.transitions,
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
     expected = (FIX / "expected_filter_complex.txt").read_text().strip()
     assert out.strip() == expected, (
         "filter_complex changed. If intentional, regenerate "
@@ -80,7 +103,11 @@ def test_build_filter_complex_includes_bg_and_speaker():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
-    out = build_filter_complex(specs, _default_inputs(len(specs)), transition_s=0.4, blur_sigma=24, fps=25)
+    out = build_filter_complex(
+        specs, _default_inputs(specs),
+        transitions=brief.compositor.transitions,
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
     assert "[0:v]gblur=sigma=24" in out
     assert "[1:v]overlay=format=auto[withSpk]" in out
 
@@ -89,15 +116,28 @@ def test_build_filter_complex_state_count_matches():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
-    out = build_filter_complex(specs, _default_inputs(len(specs)), transition_s=0.4, blur_sigma=24, fps=25)
+    out = build_filter_complex(
+        specs, _default_inputs(specs),
+        transitions=brief.compositor.transitions,
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
     n = len(specs)
-    # one back-overlay setpts node per state, one front-overlay setpts node per state
-    assert out.count(",setpts=PTS+") == 2 * n
+    n_non_outro = sum(1 for s in specs if s.kind != "outro")
+    n_outro = sum(1 for s in specs if s.kind == "outro")
+    expected_prep_count = 4 * n_non_outro + n_outro
+    assert out.count(",setpts=PTS+") == expected_prep_count
 
 
 def test_build_filter_complex_empty_state_specs_raises():
     with pytest.raises(ValueError, match="empty"):
-        build_filter_complex([], _default_inputs(0), transition_s=0.4, blur_sigma=24, fps=25)
+        build_filter_complex(
+            [], FilterInputs(
+                bg_idx=0, speaker_idx=1,
+                left_card_idxs=(), right_card_idxs=(), caption_idxs=(),
+                models_row_idxs=(), cta_idxs=(),
+            ),
+            transition_s=0.4, blur_sigma=24, fps=25,
+        )
 
 
 def test_build_compose_argv_snapshot():
@@ -106,12 +146,20 @@ def test_build_compose_argv_snapshot():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
-    back = [Path(f"/tmp/back_{i}.png") for i in range(len(specs))]
-    front = [Path(f"/tmp/front_{i}.png") for i in range(len(specs))]
+    n = len(specs)
+    lc = [Path(f"/tmp/lc_{i}.png") for i in range(n)]
+    rc = [Path(f"/tmp/rc_{i}.png") for i in range(n)]
+    cap = [Path(f"/tmp/cap_{i}.png") for i in range(n)]
+    mr = [Path(f"/tmp/mr_{i}.png") for i in range(n)]
+    cta = [Path(f"/tmp/cta_{i}.png") for i in range(n)]
     cmd, inputs = build_compose_argv(
         brief=brief, state_specs=specs,
         matted_speaker=Path("/tmp/m.mov"),
-        back_overlays=back, front_overlays=front,
+        left_card_overlays=lc,
+        right_card_overlays=rc,
+        caption_overlays=cap,
+        models_row_overlays=mr,
+        cta_overlays=cta,
         out=Path("/tmp/o.mp4"),
         transition_s=0.4, blur_sigma=24, fps=25,
     )
@@ -123,20 +171,28 @@ def test_build_compose_argv_snapshot():
     # Also assert the default index assignment:
     assert inputs.bg_idx == 0
     assert inputs.speaker_idx == 1
-    assert inputs.back_idxs == (2, 3, 4, 5)   # 4 states in sample_brief
-    assert inputs.front_idxs == (6, 7, 8, 9)
+    # 4 non-outro states → lc/rc/cap/mr each get 4 real idxs (no outro)
+    assert inputs.left_card_idxs == (2, 3, 4, 5)
+    assert inputs.right_card_idxs == (6, 7, 8, 9)
+    assert inputs.caption_idxs == (10, 11, 12, 13)
+    assert inputs.models_row_idxs == (14, 15, 16, 17)
+    assert inputs.cta_idxs == (-1, -1, -1, -1)  # no outro states
 
 
 def test_build_compose_argv_overlay_count_mismatch_raises():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
+    n = len(specs)
     with pytest.raises(ValueError, match="overlay count mismatch"):
         build_compose_argv(
             brief=brief, state_specs=specs,
             matted_speaker=Path("/tmp/m.mov"),
-            back_overlays=[Path("/tmp/back_0.png")],  # too few
-            front_overlays=[Path(f"/tmp/front_{i}.png") for i in range(len(specs))],
+            left_card_overlays=[Path("/tmp/lc_0.png")],  # too few
+            right_card_overlays=[Path(f"/tmp/rc_{i}.png") for i in range(n)],
+            caption_overlays=[Path(f"/tmp/cap_{i}.png") for i in range(n)],
+            models_row_overlays=[Path(f"/tmp/mr_{i}.png") for i in range(n)],
+            cta_overlays=[Path(f"/tmp/cta_{i}.png") for i in range(n)],
             out=Path("/tmp/o.mp4"),
             transition_s=0.4, blur_sigma=24, fps=25,
         )
@@ -149,48 +205,68 @@ def test_build_filter_complex_index_map_mismatch_raises():
         load_brief(FIX / "sample_brief.yaml"),
         parse_srt(FIX / "full_sample.srt"),
     )
-    # Mismatched: 2 back but only 1 state → should raise
+    n = len(specs)
+    # Mismatched: too many left_card_idxs
     bad_inputs = FilterInputs(
         bg_idx=0, speaker_idx=1,
-        back_idxs=tuple(range(2, 2 + len(specs) + 1)),   # one too many
-        front_idxs=tuple(range(2 + len(specs) + 1, 2 + 2 * len(specs) + 1)),
+        left_card_idxs=tuple(range(2, 2 + n + 1)),   # one too many
+        right_card_idxs=tuple(range(2 + n + 1, 2 + 2 * n + 1)),
+        caption_idxs=tuple(range(2 + 2 * n + 1, 2 + 3 * n + 1)),
+        models_row_idxs=tuple(range(2 + 3 * n + 1, 2 + 4 * n + 1)),
+        cta_idxs=tuple(range(2 + 4 * n + 1, 2 + 5 * n + 1)),
     )
     with pytest.raises(ValueError, match="input-index map mismatch"):
         build_filter_complex(specs, bad_inputs)
 
 
-def test_filter_inputs_rejects_negative_index():
-    with pytest.raises(ValueError, match="non-negative"):
-        FilterInputs(bg_idx=0, speaker_idx=1,
-                     back_idxs=(-1, 3, 4, 5), front_idxs=(6, 7, 8, 9))
+def test_filter_inputs_rejects_negative_layer_index():
+    with pytest.raises(ValueError, match="must be -1"):
+        FilterInputs(
+            bg_idx=0, speaker_idx=1,
+            left_card_idxs=(-2,), right_card_idxs=(2,),
+            caption_idxs=(3,), models_row_idxs=(4,), cta_idxs=(-1,),
+        )
 
 
 def test_filter_inputs_rejects_duplicate_indices():
     with pytest.raises(ValueError, match="duplicate"):
-        FilterInputs(bg_idx=0, speaker_idx=1,
-                     back_idxs=(2, 2, 4, 5), front_idxs=(6, 7, 8, 9))
+        FilterInputs(
+            bg_idx=0, speaker_idx=0,
+            left_card_idxs=(2,), right_card_idxs=(3,),
+            caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+        )
 
 
 def test_filter_inputs_rejects_speaker_eq_bg():
     """bg and speaker must be distinct (otherwise they collide as the same -i)."""
     with pytest.raises(ValueError, match="duplicate"):
-        FilterInputs(bg_idx=0, speaker_idx=0,
-                     back_idxs=(2, 3, 4, 5), front_idxs=(6, 7, 8, 9))
+        FilterInputs(
+            bg_idx=0, speaker_idx=0,
+            left_card_idxs=(2,), right_card_idxs=(3,),
+            caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+        )
 
 
 def test_filter_inputs_rejects_bool_index():
     """bool is technically int subclass; explicitly reject."""
     with pytest.raises(TypeError, match="int"):
-        FilterInputs(bg_idx=True, speaker_idx=1,
-                     back_idxs=(2, 3, 4, 5), front_idxs=(6, 7, 8, 9))
+        FilterInputs(
+            bg_idx=True, speaker_idx=1,
+            left_card_idxs=(2,), right_card_idxs=(3,),
+            caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+        )
 
 
 def test_filter_inputs_accepts_valid_layout():
-    """Sanity: the canonical bg=0, speaker=1, back=2..5, front=6..9 is accepted."""
-    fi = FilterInputs(bg_idx=0, speaker_idx=1,
-                      back_idxs=(2, 3, 4, 5), front_idxs=(6, 7, 8, 9))
+    """Sanity: a valid layout with sentinels is accepted."""
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, 3), right_card_idxs=(4, 5),
+        caption_idxs=(6, 7), models_row_idxs=(8, 9),
+        cta_idxs=(-1, -1),
+    )
     assert fi.bg_idx == 0
-    assert fi.back_idxs == (2, 3, 4, 5)
+    assert fi.left_card_idxs == (2, 3)
 
 
 def test_build_compose_argv_passes_transition_s_through_to_filter_complex():
@@ -198,19 +274,25 @@ def test_build_compose_argv_passes_transition_s_through_to_filter_complex():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
-    back = [Path(f"/tmp/back_{i}.png") for i in range(len(specs))]
-    front = [Path(f"/tmp/front_{i}.png") for i in range(len(specs))]
+    n = len(specs)
+    lc = [Path(f"/tmp/lc_{i}.png") for i in range(n)]
+    rc = [Path(f"/tmp/rc_{i}.png") for i in range(n)]
+    cap = [Path(f"/tmp/cap_{i}.png") for i in range(n)]
+    mr = [Path(f"/tmp/mr_{i}.png") for i in range(n)]
+    cta = [Path(f"/tmp/cta_{i}.png") for i in range(n)]
     cmd_default, _ = build_compose_argv(
         brief=brief, state_specs=specs,
         matted_speaker=Path("/tmp/m.mov"),
-        back_overlays=back, front_overlays=front,
+        left_card_overlays=lc, right_card_overlays=rc,
+        caption_overlays=cap, models_row_overlays=mr, cta_overlays=cta,
         out=Path("/tmp/o.mp4"),
         transition_s=0.4, blur_sigma=24, fps=25,
     )
     cmd_long, _ = build_compose_argv(
         brief=brief, state_specs=specs,
         matted_speaker=Path("/tmp/m.mov"),
-        back_overlays=back, front_overlays=front,
+        left_card_overlays=lc, right_card_overlays=rc,
+        caption_overlays=cap, models_row_overlays=mr, cta_overlays=cta,
         out=Path("/tmp/o.mp4"),
         transition_s=0.7, blur_sigma=24, fps=25,
     )
@@ -222,30 +304,42 @@ def test_build_compose_argv_passes_transition_s_through_to_filter_complex():
 
 
 def test_filter_inputs_sfx_idxs_default_empty():
-    fi = FilterInputs(bg_idx=0, speaker_idx=1,
-                      back_idxs=(2, 3), front_idxs=(4, 5))
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2,), right_card_idxs=(3,),
+        caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+    )
     assert fi.sfx_idxs == ()
 
 
 def test_filter_inputs_accepts_sfx_idxs():
-    fi = FilterInputs(bg_idx=0, speaker_idx=1,
-                      back_idxs=(2, 3), front_idxs=(4, 5),
-                      sfx_idxs=(6, 7))
-    assert fi.sfx_idxs == (6, 7)
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2,), right_card_idxs=(3,),
+        caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+        sfx_idxs=(6,),
+    )
+    assert fi.sfx_idxs == (6,)
 
 
 def test_filter_inputs_rejects_sfx_idx_collision_with_bg():
     with pytest.raises(ValueError, match="duplicate"):
-        FilterInputs(bg_idx=0, speaker_idx=1,
-                     back_idxs=(2, 3), front_idxs=(4, 5),
-                     sfx_idxs=(0,))   # collides with bg
+        FilterInputs(
+            bg_idx=0, speaker_idx=1,
+            left_card_idxs=(2,), right_card_idxs=(3,),
+            caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+            sfx_idxs=(0,),   # collides with bg
+        )
 
 
 def test_filter_inputs_rejects_negative_sfx_idx():
     with pytest.raises(ValueError, match="non-negative"):
-        FilterInputs(bg_idx=0, speaker_idx=1,
-                     back_idxs=(2, 3), front_idxs=(4, 5),
-                     sfx_idxs=(-1,))
+        FilterInputs(
+            bg_idx=0, speaker_idx=1,
+            left_card_idxs=(2,), right_card_idxs=(3,),
+            caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+            sfx_idxs=(-1,),
+        )
 
 
 def test_compositor_error_is_runtime_error():
@@ -259,12 +353,44 @@ def test_build_filter_complex_no_sfx_omits_audio_chain():
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
     out = build_filter_complex(
-        specs, _default_inputs(len(specs)),
+        specs, _default_inputs(specs),
+        transitions=brief.compositor.transitions,
         transition_s=0.4, blur_sigma=24, fps=25,
     )
     assert "adelay" not in out
     assert "amix" not in out
     assert "[aout]" not in out
+
+
+def _default_inputs_with_sfx(state_specs: list) -> FilterInputs:
+    """Like _default_inputs but also allocates SFX indices (n-1 of them)."""
+    next_idx = 2
+
+    def _alloc(skip_for_outro: bool) -> tuple[int, ...]:
+        nonlocal next_idx
+        idxs = []
+        for st in state_specs:
+            if (skip_for_outro and st.kind == "outro") or \
+               (not skip_for_outro and st.kind != "outro"):
+                idxs.append(-1)
+            else:
+                idxs.append(next_idx)
+                next_idx += 1
+        return tuple(idxs)
+
+    lc = _alloc(skip_for_outro=True)
+    rc = _alloc(skip_for_outro=True)
+    cap = _alloc(skip_for_outro=True)
+    mr = _alloc(skip_for_outro=True)
+    cta = _alloc(skip_for_outro=False)
+    n = len(state_specs)
+    sfx = tuple(range(next_idx, next_idx + n - 1))
+    return FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=lc, right_card_idxs=rc, caption_idxs=cap,
+        models_row_idxs=mr, cta_idxs=cta,
+        sfx_idxs=sfx,
+    )
 
 
 def test_build_filter_complex_with_sfx_emits_audio_chain():
@@ -273,12 +399,7 @@ def test_build_filter_complex_with_sfx_emits_audio_chain():
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
     n = len(specs)
-    inputs = FilterInputs(
-        bg_idx=0, speaker_idx=1,
-        back_idxs=tuple(range(2, 2 + n)),
-        front_idxs=tuple(range(2 + n, 2 + 2 * n)),
-        sfx_idxs=tuple(range(2 + 2 * n, 2 + 2 * n + (n - 1))),  # one per boundary
-    )
+    inputs = _default_inputs_with_sfx(specs)
     out = build_filter_complex(
         specs, inputs, transition_s=0.4, blur_sigma=24, fps=25,
         sfx_volume_db=-10.0,
@@ -301,13 +422,7 @@ def test_build_filter_complex_sfx_boundary_time_leads_visual_midpoint():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
-    n = len(specs)
-    inputs = FilterInputs(
-        bg_idx=0, speaker_idx=1,
-        back_idxs=tuple(range(2, 2 + n)),
-        front_idxs=tuple(range(2 + n, 2 + 2 * n)),
-        sfx_idxs=tuple(range(2 + 2 * n, 2 + 2 * n + (n - 1))),
-    )
+    inputs = _default_inputs_with_sfx(specs)
     out = build_filter_complex(
         specs, inputs, transition_s=0.4, blur_sigma=24, fps=25,
         sfx_volume_db=-10.0,
@@ -331,8 +446,10 @@ def test_build_filter_complex_sfx_boundary_time_clamps_to_zero():
     ]
     inputs = FilterInputs(
         bg_idx=0, speaker_idx=1,
-        back_idxs=(2, 3), front_idxs=(4, 5),
-        sfx_idxs=(6,),  # 1 boundary
+        left_card_idxs=(2, 3), right_card_idxs=(4, 5),
+        caption_idxs=(6, 7), models_row_idxs=(8, 9),
+        cta_idxs=(-1, -1),
+        sfx_idxs=(10,),  # 1 boundary
     )
     out = build_filter_complex(
         specs, inputs, transition_s=0.4, blur_sigma=24, fps=25,
@@ -348,11 +465,26 @@ def test_build_filter_complex_sfx_idxs_count_mismatch_raises():
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
     n = len(specs)
+    # Build a valid FilterInputs but with wrong sfx count
+    next_idx = 2
+    def _alloc_no_outro():
+        nonlocal next_idx
+        idxs = []
+        for st in specs:
+            idxs.append(next_idx)
+            next_idx += 1
+        return tuple(idxs)
+    lc = tuple(range(2, 2 + n))
+    next_idx = 2 + n
+    rc = tuple(range(next_idx, next_idx + n)); next_idx += n
+    cap = tuple(range(next_idx, next_idx + n)); next_idx += n
+    mr = tuple(range(next_idx, next_idx + n)); next_idx += n
+    cta = (-1,) * n  # no outro
     bad_inputs = FilterInputs(
         bg_idx=0, speaker_idx=1,
-        back_idxs=tuple(range(2, 2 + n)),
-        front_idxs=tuple(range(2 + n, 2 + 2 * n)),
-        sfx_idxs=(99,),   # 1 sfx but n-1 == 3 boundaries expected
+        left_card_idxs=lc, right_card_idxs=rc,
+        caption_idxs=cap, models_row_idxs=mr, cta_idxs=cta,
+        sfx_idxs=(next_idx,),   # 1 sfx but n-1 == 3 boundaries expected
     )
     with pytest.raises(ValueError, match="sfx_idxs count"):
         build_filter_complex(specs, bad_inputs)
@@ -362,13 +494,7 @@ def test_build_filter_complex_sfx_snapshot():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
-    n = len(specs)
-    inputs = FilterInputs(
-        bg_idx=0, speaker_idx=1,
-        back_idxs=tuple(range(2, 2 + n)),
-        front_idxs=tuple(range(2 + n, 2 + 2 * n)),
-        sfx_idxs=tuple(range(2 + 2 * n, 2 + 2 * n + (n - 1))),
-    )
+    inputs = _default_inputs_with_sfx(specs)
     out = build_filter_complex(
         specs, inputs, transition_s=0.4, blur_sigma=24, fps=25,
         sfx_volume_db=-10.0,
@@ -385,12 +511,17 @@ def test_build_compose_argv_no_sfx_maps_bg_audio_directly():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
-    back = [Path(f"/tmp/back_{i}.png") for i in range(len(specs))]
-    front = [Path(f"/tmp/front_{i}.png") for i in range(len(specs))]
+    n = len(specs)
+    lc = [Path(f"/tmp/lc_{i}.png") for i in range(n)]
+    rc = [Path(f"/tmp/rc_{i}.png") for i in range(n)]
+    cap = [Path(f"/tmp/cap_{i}.png") for i in range(n)]
+    mr = [Path(f"/tmp/mr_{i}.png") for i in range(n)]
+    cta = [Path(f"/tmp/cta_{i}.png") for i in range(n)]
     cmd, inputs = build_compose_argv(
         brief=brief, state_specs=specs,
         matted_speaker=Path("/tmp/m.mov"),
-        back_overlays=back, front_overlays=front,
+        left_card_overlays=lc, right_card_overlays=rc,
+        caption_overlays=cap, models_row_overlays=mr, cta_overlays=cta,
         out=Path("/tmp/o.mp4"),
         transition_s=0.4, blur_sigma=24, fps=25,
     )
@@ -405,19 +536,25 @@ def test_build_compose_argv_with_sfx_registers_inputs_and_remaps_audio():
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
     n = len(specs)
-    back = [Path(f"/tmp/back_{i}.png") for i in range(n)]
-    front = [Path(f"/tmp/front_{i}.png") for i in range(n)]
+    lc = [Path(f"/tmp/lc_{i}.png") for i in range(n)]
+    rc = [Path(f"/tmp/rc_{i}.png") for i in range(n)]
+    cap = [Path(f"/tmp/cap_{i}.png") for i in range(n)]
+    mr = [Path(f"/tmp/mr_{i}.png") for i in range(n)]
+    cta = [Path(f"/tmp/cta_{i}.png") for i in range(n)]
     sfx_paths = [Path(f"/tmp/whoosh_{i}.mp3") for i in range(n - 1)]
     cmd, inputs = build_compose_argv(
         brief=brief, state_specs=specs,
         matted_speaker=Path("/tmp/m.mov"),
-        back_overlays=back, front_overlays=front,
+        left_card_overlays=lc, right_card_overlays=rc,
+        caption_overlays=cap, models_row_overlays=mr, cta_overlays=cta,
         sfx_paths=sfx_paths, sfx_volume_db=-10.0,
         out=Path("/tmp/o.mp4"),
         transition_s=0.4, blur_sigma=24, fps=25,
     )
-    # sfx inputs registered after front overlays
-    assert inputs.sfx_idxs == tuple(range(2 + 2 * n, 2 + 2 * n + (n - 1)))
+    # sfx inputs registered after all overlay layers
+    # 4 non-outro states × 4 element layers = 16 overlay inputs → sfx at 18..20
+    expected_sfx_start = 2 + 4 * n  # bg(0)+speaker(1)+4*n overlays
+    assert inputs.sfx_idxs == tuple(range(expected_sfx_start, expected_sfx_start + (n - 1)))
     # -i appears for each whoosh
     for p in sfx_paths:
         assert str(p) in cmd
@@ -431,13 +568,17 @@ def test_build_compose_argv_sfx_count_mismatch_raises():
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
     n = len(specs)
-    back = [Path(f"/tmp/back_{i}.png") for i in range(n)]
-    front = [Path(f"/tmp/front_{i}.png") for i in range(n)]
+    lc = [Path(f"/tmp/lc_{i}.png") for i in range(n)]
+    rc = [Path(f"/tmp/rc_{i}.png") for i in range(n)]
+    cap = [Path(f"/tmp/cap_{i}.png") for i in range(n)]
+    mr = [Path(f"/tmp/mr_{i}.png") for i in range(n)]
+    cta = [Path(f"/tmp/cta_{i}.png") for i in range(n)]
     with pytest.raises(ValueError, match="sfx_paths count"):
         build_compose_argv(
             brief=brief, state_specs=specs,
             matted_speaker=Path("/tmp/m.mov"),
-            back_overlays=back, front_overlays=front,
+            left_card_overlays=lc, right_card_overlays=rc,
+            caption_overlays=cap, models_row_overlays=mr, cta_overlays=cta,
             sfx_paths=[Path("/tmp/whoosh.mp3")],   # 1 vs expected n-1
             out=Path("/tmp/o.mp4"),
         )
@@ -459,11 +600,15 @@ def test_compose_with_sfx_disabled_does_not_call_library(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(fg, "subprocess", _FakeSubprocess())
 
+    n = 4  # sample_brief has 4 states (no outro)
     fg.compose(
         brief=brief, srt_cues=cues,
         matted_speaker=tmp_path / "m.mov",
-        back_overlays=[tmp_path / f"back_{i}.png" for i in range(4)],
-        front_overlays=[tmp_path / f"front_{i}.png" for i in range(4)],
+        left_card_overlays=[tmp_path / f"lc_{i}.png" for i in range(n)],
+        right_card_overlays=[tmp_path / f"rc_{i}.png" for i in range(n)],
+        caption_overlays=[tmp_path / f"cap_{i}.png" for i in range(n)],
+        models_row_overlays=[tmp_path / f"mr_{i}.png" for i in range(n)],
+        cta_overlays=[tmp_path / f"cta_{i}.png" for i in range(n)],
         out=tmp_path / "o.mp4",
     )
     assert library_calls == []
@@ -493,11 +638,15 @@ def test_compose_with_sfx_enabled_calls_library_and_picks_per_boundary(
 
     monkeypatch.setattr(fg, "subprocess", _Captured())
 
+    n = 4  # sample_brief has 4 states (no outro)
     fg.compose(
         brief=brief, srt_cues=cues,
         matted_speaker=tmp_path / "m.mov",
-        back_overlays=[tmp_path / f"back_{i}.png" for i in range(4)],
-        front_overlays=[tmp_path / f"front_{i}.png" for i in range(4)],
+        left_card_overlays=[tmp_path / f"lc_{i}.png" for i in range(n)],
+        right_card_overlays=[tmp_path / f"rc_{i}.png" for i in range(n)],
+        caption_overlays=[tmp_path / f"cap_{i}.png" for i in range(n)],
+        models_row_overlays=[tmp_path / f"mr_{i}.png" for i in range(n)],
+        cta_overlays=[tmp_path / f"cta_{i}.png" for i in range(n)],
         out=tmp_path / "o.mp4",
     )
     assert captured_argv, "compose did not invoke ffmpeg"
@@ -531,12 +680,16 @@ def test_compose_sfx_enabled_empty_library_raises_compositor_error(
     fake_subproc = _FakeSubprocess()
     monkeypatch.setattr(fg, "subprocess", fake_subproc)
 
+    n = 4  # sample_brief has 4 states (no outro)
     with pytest.raises(CompositorError, match="SFX"):
         fg.compose(
             brief=brief, srt_cues=cues,
             matted_speaker=tmp_path / "m.mov",
-            back_overlays=[tmp_path / f"back_{i}.png" for i in range(4)],
-            front_overlays=[tmp_path / f"front_{i}.png" for i in range(4)],
+            left_card_overlays=[tmp_path / f"lc_{i}.png" for i in range(n)],
+            right_card_overlays=[tmp_path / f"rc_{i}.png" for i in range(n)],
+            caption_overlays=[tmp_path / f"cap_{i}.png" for i in range(n)],
+            models_row_overlays=[tmp_path / f"mr_{i}.png" for i in range(n)],
+            cta_overlays=[tmp_path / f"cta_{i}.png" for i in range(n)],
             out=tmp_path / "o.mp4",
         )
     assert fake_subproc.calls == [], "ffmpeg invoked despite SFX failure"

@@ -352,7 +352,7 @@ def test_render_brief_overlay_filenames_include_per_element_layers(monkeypatch, 
         recolor_fn=lambda b, c, n: [Path(f"r_{i}.png") for i in range(n)],
     )
 
-    # Filter to per-element PNGs only (exclude the Phase-1 stop-gap _phase1_state_* files)
+    # Filter to per-element PNGs matching the state_NN_HASH_<element>.png naming scheme.
     pattern = re.compile(
         r"state_\d{2}_[0-9a-f]{8}_(left_card|right_card|caption|models_row|cta)\.png$"
     )

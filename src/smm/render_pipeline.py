@@ -269,41 +269,14 @@ def render_brief(
         models_row_paths.append(mr_p)
         cta_paths.append(cta_p)
 
-    # Phase 1 stop-gap: merge per-element PNGs back into back+front PNGs for the
-    # legacy compose() signature. T4 replaces this with per-element-aware compose().
-    # Layers that don't apply for a state (cta on non-outro; lc/rc/cap/mr on outro)
-    # are skipped — their PNG paths are non-existent and silently bypassed.
-    from PIL import Image
-    back_paths: list[Path] = []
-    front_paths: list[Path] = []
-    for i, st in enumerate(state_specs):
-        merged_back = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
-        merged_front = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
-        is_outro_i = st.kind == "outro"
-        if not is_outro_i:
-            for layer_p in (left_card_paths[i], right_card_paths[i]):
-                if layer_p.exists():
-                    with Image.open(layer_p) as L:
-                        merged_back.alpha_composite(L.convert("RGBA"))
-            for layer_p in (caption_paths[i], models_row_paths[i]):
-                if layer_p.exists():
-                    with Image.open(layer_p) as L:
-                        merged_front.alpha_composite(L.convert("RGBA"))
-        else:
-            if cta_paths[i].exists():
-                with Image.open(cta_paths[i]) as L:
-                    merged_front.alpha_composite(L.convert("RGBA"))
-        back_p = OVERLAYS_DIR / f"_phase1_state_{i:02d}_back.png"
-        front_p = OVERLAYS_DIR / f"_phase1_state_{i:02d}_front.png"
-        merged_back.save(back_p)
-        merged_front.save(front_p)
-        back_paths.append(back_p)
-        front_paths.append(front_p)
-
     compose(
         brief=brief, srt_cues=cues,
         matted_speaker=MATTED_MOV,
-        back_overlays=back_paths, front_overlays=front_paths,
+        left_card_overlays=left_card_paths,
+        right_card_overlays=right_card_paths,
+        caption_overlays=caption_paths,
+        models_row_overlays=models_row_paths,
+        cta_overlays=cta_paths,
         out=out_path, fps=FPS,
         transition_s=brief.compositor.transition_s,
     )
