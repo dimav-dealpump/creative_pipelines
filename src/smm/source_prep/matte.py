@@ -168,15 +168,21 @@ def matte_speaker(
     height: int = 1920,
     downsample: float = 0.25,
 ) -> Path:
-    """Generate a matted MOV with alpha. Cached at `out`; pass force=True to rebuild."""
+    """Generate a matted MOV with alpha at `out`.
+
+    Caller owns `out`'s lifecycle: render_pipeline writes to a tempfile and
+    deletes after compose. The function still short-circuits if `out` already
+    exists and validates clean (used in tests that pre-stage a known-good
+    matte) — pass `force=True` to overwrite unconditionally.
+    """
     out = Path(out)
+    src = Path(src)
     if out.exists() and not force:
         if _matte_is_valid(out):
             return out
         print(f"[matte] cached matte invalid; rebuilding: {out}")
         out.unlink()
 
-    src = Path(src)
     if not src.exists():
         raise MatteError(f"source video missing: {src}")
 
@@ -207,7 +213,11 @@ def matte_speaker(
              "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{width}x{height}", "-r", str(fps),
              "-i", "-",
              "-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le",
-             "-vendor", "ap10", str(tmp_out)],
+             "-vendor", "ap10",
+             # `-f mov` is explicit because tmp_out has a `.mov.tmp` suffix for
+             # atomic write — without this, ffmpeg can't infer the container.
+             # Same fix as silence_trim hit (sub-spec 03).
+             "-f", "mov", str(tmp_out)],
             stdin=subprocess.PIPE,
         )
 

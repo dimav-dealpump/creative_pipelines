@@ -3,7 +3,6 @@ from smm.paths import (
     CARDS_DIR,
     CUTOUTS_DIR,
     HEYGEN_RUNS_DIR,
-    MATTED_MOV,
     OVERLAYS_DIR,
     PALETTE_JSON,
     PROJECT_ROOT,
@@ -28,7 +27,7 @@ def test_palette_json_under_assets():
 def test_path_constants_are_absolute():
     """All exported paths should be absolute, not CWD-relative."""
     for p in (
-        PROJECT_ROOT, ASSETS, PALETTE_JSON, MATTED_MOV, OVERLAYS_DIR,
+        PROJECT_ROOT, ASSETS, PALETTE_JSON, OVERLAYS_DIR,
         CUTOUTS_DIR, CARDS_DIR, HEYGEN_RUNS_DIR, RECOLORED_CACHE_DIR,
     ):
         assert p.is_absolute(), f"{p} is not absolute"

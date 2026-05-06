@@ -38,7 +38,7 @@ from smm.source_prep.matte import matte_image
 _log = logging.getLogger("smm.recolor")
 
 
-_PROMPT_VERSION: int = 2
+_PROMPT_VERSION: int = 3
 """Bump when the prompt template below changes.
 
 Older cache entries remain on disk (they are not auto-pruned), but
@@ -48,13 +48,16 @@ History:
 - v1: name + hex anchor format ("blue (#0053a0)").
 - v2 (FB5, 2026-05-06): hex-only format ("the color #0053a0") to drop name
   ambiguity. See docs/superpowers/specs/2026-05-06-smm-demo-feedback-tasks.md.
+- v3 (2026-05-06): drop "top + accents" garment assumption — now garment-
+  agnostic ("outfit using A and B"). v2 biased Gemini to reinterpret
+  dresses/jumpsuits as tops.
 """
 
 
 _PROMPT_TEMPLATE = (
-    "Recolor this person's outfit to a top in the color {base_display} with "
-    "accents in {contrast_display}. Preserve the pose, face, hair, body, and "
-    "background transparency. Photorealistic, fashion editorial style."
+    "Recolor this person's outfit using {base_display} and {contrast_display}. "
+    "Preserve the pose, face, hair and body. "
+    "Photorealistic, fashion editorial style."
 )
 
 
