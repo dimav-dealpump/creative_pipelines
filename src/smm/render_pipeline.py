@@ -81,6 +81,28 @@ def _spec_cache_key(
     return h.hexdigest()[:8]
 
 
+def _sample_models_for_state(
+    spec: StateSpec,
+    *,
+    pool: list[Path],
+    model_row: ModelRowConfig,
+    legacy_rng: bool,
+    k: int = 4,
+) -> list[Path]:
+    """Deterministic random sample of k paths from `pool`, seeded by spec identity.
+
+    Same StateSpec + same model_row + same legacy_rng flag → same sample on every
+    re-render, so re-runs of `smm render` reproduce the cast exactly. Different
+    specs get different casts (with overwhelming probability for k=4 of N=12).
+
+    If the pool has < k entries, returns the full pool (cast smaller than 4).
+    """
+    if len(pool) <= k:
+        return list(pool)
+    seed = int(_spec_cache_key(spec, model_row=model_row, legacy_rng=legacy_rng), 16)
+    return random.Random(seed).sample(pool, k)
+
+
 def render_brief(
     brief_path: Path,
     out_path: Path,
@@ -161,7 +183,12 @@ def render_brief(
             elif legacy_rng_state is not None:
                 seg_models = legacy_rng_state.sample(cutouts, k=4)
             else:
-                seg_models = active_recolor_fn(spec.base, spec.contrast, 4)
+                pool_size = brief.compositor.model_pool_size
+                pool = active_recolor_fn(spec.base, spec.contrast, pool_size)
+                seg_models = _sample_models_for_state(
+                    spec, pool=pool, model_row=brief.compositor.model_row,
+                    legacy_rng=False,
+                )
             if spec.kind == "outro" and brief.outro is not None:
                 cta_title = brief.outro.text
                 cta_subtitle = brief.outro.cta_subtitle

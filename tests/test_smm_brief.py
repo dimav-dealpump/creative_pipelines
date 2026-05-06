@@ -348,3 +348,30 @@ def test_palette_hex_codes_are_well_formed():
     pattern = re.compile(r"^#[0-9a-f]{6}$")
     bad = {k: palette[k] for k in palette if not pattern.fullmatch(palette[k])}
     assert not bad, f"palette entries with malformed hex: {bad}"
+
+
+def test_brief_parses_model_pool_size_with_default():
+    """FB3: CompositorConfig.model_pool_size parses (and defaults to 12 if absent)."""
+    from smm.brief import CompositorConfig, _brief_from_dict
+    cfg = CompositorConfig()
+    assert cfg.model_pool_size == 12
+
+    # YAML round-trip: explicit value preserved
+    import yaml
+    minimal_yaml = """
+schema_version: 1
+source:
+  script: hi
+  heygen: {avatar_id: a, voice_id: v}
+  artifacts: {video_path: x.mp4, srt_path: x.srt, duration_s: 10.0}
+segments:
+  - cue_range: [1, 1]
+    base: red
+    halves:
+      - {contrast: black, adj: bold}
+      - {contrast: cream, adj: elegant}
+compositor:
+  model_pool_size: 8
+"""
+    brief = _brief_from_dict(yaml.safe_load(minimal_yaml))
+    assert brief.compositor.model_pool_size == 8
