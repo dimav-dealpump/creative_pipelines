@@ -852,3 +852,69 @@ def test_build_filter_complex_caption_can_be_slide_left():
     )
     # Caption layers (cap0..capN) should now have x= expressions like the cards
     assert "x='if(lt(t" in out
+
+
+def test_build_filter_complex_with_outro_state_alpha_fade(tmp_path):
+    """Mixed outro + non-outro states through build_filter_complex (alpha_fade default).
+
+    Coverage for the cta dispatch branch and mixed sentinel-validation logic.
+    Asserts: cta prep node present (1), lc/rc/cap/mr prep nodes present (4 each),
+    last overlay clause renames to [vout] via the cta branch.
+    """
+    src = (FIX / "sample_brief.yaml").read_text()
+    src += "\noutro:\n  cue_range: [3, 3]\n  text: HELLO\n  cta_subtitle: WORLD\n"
+    p = tmp_path / "with_outro.yaml"
+    p.write_text(src)
+    brief = load_brief(p)
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    assert any(s.kind == "outro" for s in specs)  # sanity
+
+    out = build_filter_complex(
+        specs, _default_inputs(specs),
+        transitions=brief.compositor.transitions,
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
+    n_non_outro = sum(1 for s in specs if s.kind != "outro")
+    n_outro = sum(1 for s in specs if s.kind == "outro")
+
+    # 4 layers/non-outro + 1 layer/outro (cta) prep nodes
+    assert out.count(",setpts=PTS+") == 4 * n_non_outro + n_outro
+    # cta layer prep tag
+    assert "[cta" in out
+    # final overlay output is [vout]
+    assert out.endswith("[vout]") or "[vout]" in out.split(";")[-1]
+
+
+def test_build_filter_complex_segment_boundary_slide_left(tmp_path):
+    """Directional segment_boundary on the cta layer dispatches through _filter_slide_left.
+
+    Coverage for the cta + canvas_w kwarg path. Pre-T6-amend, cta could not
+    receive directional kinds because the canvas-kwarg gate ANDed expr_kw
+    (which was empty for cta) with the kind check.
+    """
+    src = (FIX / "sample_brief.yaml").read_text()
+    src += "\noutro:\n  cue_range: [3, 3]\n  text: HELLO\n  cta_subtitle: WORLD\n"
+    p = tmp_path / "with_outro_slide.yaml"
+    p.write_text(src)
+    brief = load_brief(p)
+    brief.compositor.transitions.segment_boundary = "slide_left"
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+
+    out = build_filter_complex(
+        specs, _default_inputs(specs),
+        transitions=brief.compositor.transitions,
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
+    # cta layer's overlay clause must carry an x= expression (slide_left motion)
+    cta_overlay_segments = [seg for seg in out.split(";") if "[cta" in seg and "overlay=" in seg]
+    assert cta_overlay_segments, "expected at least one cta overlay clause"
+    for seg in cta_overlay_segments:
+        assert "x='if(lt(t" in seg, f"cta overlay should have slide_left x expr; got: {seg}"
+    # cta prep substring must NOT contain alpha-fade
+    cta_prep_segments = [seg for seg in out.split(";") if seg.startswith("[") and "[cta" in seg and "format=rgba" in seg]
+    assert cta_prep_segments
+    for seg in cta_prep_segments:
+        assert "fade=t=in" not in seg
+        assert "fade=t=out" not in seg

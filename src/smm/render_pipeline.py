@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import tempfile
 from pathlib import Path
 from typing import Callable
 
@@ -24,7 +25,7 @@ from smm.overlays.compose_state import (
     render_right_card_state,
 )
 from smm.pantone import load_palette
-from smm.paths import CUTOUTS_DIR, MATTED_MOV, OVERLAYS_DIR
+from smm.paths import CUTOUTS_DIR, OVERLAYS_DIR
 from smm.recolor import recolor_for_segment
 from smm.source_prep.matte import matte_speaker
 
@@ -171,7 +172,16 @@ def render_brief(
 
     src_video = Path(brief.source.artifacts.video_path)
 
-    matte_speaker(src=src_video, out=MATTED_MOV, force=rebuild_matte)
+    # Matte is intermediate work — write to a tempfile, delete after compose.
+    # No persistent matte cache: the prior global cache silently served stale
+    # matte across briefs (and hogged ~2 GB on disk per video).
+    matted_tmp = Path(tempfile.mkstemp(prefix="smm_matte_", suffix=".mov")[1])
+    # tempfile.mkstemp leaves an open fd-backed empty file; matte_speaker would
+    # short-circuit on `out.exists()`. Remove the placeholder so the rebuild path
+    # runs unconditionally — `force=rebuild_matte` retained for parity with the
+    # render_brief flag, though it's now a no-op given the empty start.
+    matted_tmp.unlink(missing_ok=True)
+    matte_speaker(src=src_video, out=matted_tmp, force=rebuild_matte)
 
     OVERLAYS_DIR.mkdir(parents=True, exist_ok=True)
     state_specs = brief_to_state_specs(brief, cues)
@@ -227,8 +237,8 @@ def render_brief(
         # Per-state writes are gated by kind: non-outro states write 4 PNGs
         # (lc/rc/cap/mr); outro states write 1 PNG (cta). The path lists
         # always have one entry per state — for layers that don't apply,
-        # the path is recorded but never written/read (FilterInputs sentinel
-        # -1 in T4 ensures build_filter_complex skips it).
+        # the path is recorded but never written/read.
+        # (FilterInputs sentinel -1 in build_filter_complex marks the slot as skipped.)
         if not is_outro:
             if rebuild_overlays or not lc_p.exists():
                 render_left_card_state(spec, palette=palette, canvas_size=canvas_size).save(lc_p)
@@ -269,15 +279,20 @@ def render_brief(
         models_row_paths.append(mr_p)
         cta_paths.append(cta_p)
 
-    compose(
-        brief=brief, srt_cues=cues,
-        matted_speaker=MATTED_MOV,
-        left_card_overlays=left_card_paths,
-        right_card_overlays=right_card_paths,
-        caption_overlays=caption_paths,
-        models_row_overlays=models_row_paths,
-        cta_overlays=cta_paths,
-        out=out_path, fps=FPS,
-        transition_s=brief.compositor.transition_s,
-    )
+    try:
+        compose(
+            brief=brief, srt_cues=cues,
+            matted_speaker=matted_tmp,
+            left_card_overlays=left_card_paths,
+            right_card_overlays=right_card_paths,
+            caption_overlays=caption_paths,
+            models_row_overlays=models_row_paths,
+            cta_overlays=cta_paths,
+            out=out_path, fps=FPS,
+            transition_s=brief.compositor.transition_s,
+        )
+    finally:
+        # Always clean up the matte — success or compose failure. ~2 GB per
+        # render is too much to leak.
+        matted_tmp.unlink(missing_ok=True)
     return out_path

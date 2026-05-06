@@ -85,8 +85,7 @@ def test_render_cmd_passes_brief_transition_s_to_compose(tmp_path, monkeypatch):
     # Mock the heavy steps in render_pipeline (where they now live)
     monkeypatch.setattr(rp, "compose", fake_compose)
     monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
-    # Redirect OVERLAYS_DIR and stub all 5 per-element renderers so the
-    # Phase-1 stop-gap can actually write and re-open the per-element PNGs.
+    # Stub all 5 per-element renderers (replacing the pre-FB6 back/front pair).
     monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
     monkeypatch.setattr(rp, "render_left_card_state", _stub_render_layer)
     monkeypatch.setattr(rp, "render_right_card_state", _stub_render_layer)

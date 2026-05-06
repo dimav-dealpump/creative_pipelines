@@ -1,8 +1,7 @@
-"""Real-ffmpeg byte-equivalence smoke for sub-spec 06b Phase 1.
+"""Real-ffmpeg smokes for sub-spec 06b — Phase 1 (alpha-fade byte-equivalence) and Phase 2 (directional transitions).
 
-Gated `RUN_FFMPEG=1`. Renders a short fixture brief through the full
-per-element pipeline with all-alpha-fade config; asserts mp4 byte-size
-is non-zero and basic stream metadata via ffprobe.
+Gated `RUN_FFMPEG=1`. Renders short fixture briefs through the full
+per-element pipeline and asserts mp4 byte-size + stream metadata via ffprobe.
 """
 from __future__ import annotations
 

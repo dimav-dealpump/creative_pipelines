@@ -102,13 +102,13 @@ def _filter_alpha_fade_prep(
     start_vis: float, dur: float, transition_s: float,
     suppress_in_fade: bool = False,
 ) -> str:
-    """Prep substring for an alpha-fade layer.
+    """Prep substring for the alpha-fade factory.
 
     Output substring shape:
       [in_idx:v]format=rgba,(fade_in,)?fade_out,setpts=PTS+start_vis/TB[out_tag]
 
-    Phase 1 uses this for ALL element layers; Phase 2 (T6) dispatches by
-    transition kind from brief.compositor.transitions.
+    Called by `_filter_alpha_fade` (the alpha_fade factory entry in
+    `_TRANSITION_FACTORIES`).
     """
     fade_in = "" if suppress_in_fade else f"fade=t=in:st=0:d={transition_s}:alpha=1,"
     fade_out = f"fade=t=out:st={dur - transition_s:.3f}:d={transition_s}:alpha=1"
