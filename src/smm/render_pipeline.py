@@ -81,26 +81,42 @@ def _spec_cache_key(
     return h.hexdigest()[:8]
 
 
+_CAST_SIZE = 4
+"""Number of recolored cutouts shown in the model row per state.
+
+The compositor's row-layout assumption (`render_models_row` in
+`overlays.compose_state`) is `n` slots whatever `n` is; today every brief
+emits four. If row width or arrangement ever supports a variable cast, lift
+this into `Brief.compositor` alongside `model_pool_size`.
+"""
+
+
 def _sample_models_for_state(
     spec: StateSpec,
     *,
     pool: list[Path],
     model_row: ModelRowConfig,
-    legacy_rng: bool,
-    k: int = 4,
 ) -> list[Path]:
-    """Deterministic random sample of k paths from `pool`, seeded by spec identity.
+    """Deterministic random sample of `_CAST_SIZE` paths from `pool`, seeded by spec identity.
 
-    Same StateSpec + same model_row + same legacy_rng flag → same sample on every
-    re-render, so re-runs of `smm render` reproduce the cast exactly. Different
-    specs get different casts (with overwhelming probability for k=4 of N=12).
+    Same StateSpec + same model_row → same sample on every re-render, so a
+    re-run of `smm render` reproduces the cast exactly. Distinct specs (any
+    differing field in the cache-key payload) get distinct casts.
 
-    If the pool has < k entries, returns the full pool (cast smaller than 4).
+    Edge case: if the pool has ≤ `_CAST_SIZE` entries, returns a copy of the
+    full pool (cast shrinks rather than crashing). Callers are non-legacy_rng
+    only; legacy_rng=True takes the Random(42).sample path in render_brief
+    directly.
+
+    Coupling: the seed is derived from `_spec_cache_key`'s 8-hex digest. The
+    digest is 32 bits of entropy — plenty for Mersenne Twister. If the cache
+    key digest length or content ever changes, every cast assignment shifts;
+    `test_sample_models_pinned_output_for_known_spec` is the regression guard.
     """
-    if len(pool) <= k:
+    if len(pool) <= _CAST_SIZE:
         return list(pool)
-    seed = int(_spec_cache_key(spec, model_row=model_row, legacy_rng=legacy_rng), 16)
-    return random.Random(seed).sample(pool, k)
+    seed = int(_spec_cache_key(spec, model_row=model_row, legacy_rng=False), 16)
+    return random.Random(seed).sample(pool, _CAST_SIZE)
 
 
 def render_brief(
@@ -187,7 +203,6 @@ def render_brief(
                 pool = active_recolor_fn(spec.base, spec.contrast, pool_size)
                 seg_models = _sample_models_for_state(
                     spec, pool=pool, model_row=brief.compositor.model_row,
-                    legacy_rng=False,
                 )
             if spec.kind == "outro" and brief.outro is not None:
                 cta_title = brief.outro.text
