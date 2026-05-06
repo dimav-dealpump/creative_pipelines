@@ -65,6 +65,13 @@ def _spec_cache_key(
 
     8 hex chars = 32 bits → birthday-bound collision probability at ~2k briefs
     is ~10^-6, fine for a non-security cache key.
+
+    NOTE: this digest is also reused as the seed for `_sample_models_for_state`
+    (FB3). Any change to digest length, hash algorithm, or hashed-field set
+    shifts every cast assignment in production. The pinned-output test
+    `test_sample_models_pinned_output_for_known_spec` is the regression guard
+    — if it fails after a change here, that's the signal to verify the cast
+    drift is intentional.
     """
     h = hashlib.md5(usedforsecurity=False)
     payload = "|".join([
