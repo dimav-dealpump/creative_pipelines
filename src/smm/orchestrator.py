@@ -214,9 +214,16 @@ def _attach_run_log(run_dir: Path):
 
 
 def _build_default_llm_client():
-    """Lazy import — keeps the LLM SDK optional. Tests monkeypatch this seam."""
+    """Lazy import — keeps the LLM SDK optional. Tests monkeypatch this seam.
+
+    Honors $SMM_EXTRACT_MODEL as an override (e.g. to A/B a preview model)
+    without touching code; unset → GeminiClient.DEFAULT_MODEL applies.
+    """
+    import os
+
     from smm.extraction.gemini_client import GeminiClient
-    return GeminiClient()
+
+    return GeminiClient(model=os.environ.get("SMM_EXTRACT_MODEL") or None)
 
 
 def reel(
