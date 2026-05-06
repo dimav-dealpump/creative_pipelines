@@ -21,6 +21,7 @@ class HeygenConfig:
     avatar_id: str
     voice_id: str
     aspect_ratio: str = "9:16"
+    speed: float = 1.0  # FB2: HeyGen-side speech-rate multiplier; 1.0 = no change.
 
 
 @dataclass
@@ -45,6 +46,7 @@ class TrimConfig:
     removed_total_s: float = 0.0
     trimmed_video_path: Optional[str] = None
     retimed_srt_path: Optional[str] = None
+    audio_speedup: float = 1.0  # FB2: post-trim atempo filter; 1.0 = no change.
 
 
 @dataclass

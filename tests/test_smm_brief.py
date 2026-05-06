@@ -375,3 +375,57 @@ compositor:
 """
     brief = _brief_from_dict(yaml.safe_load(minimal_yaml))
     assert brief.compositor.model_pool_size == 8
+
+
+def test_brief_parses_heygen_speed_with_default():
+    """FB2: Source.heygen.speed defaults to 1.0; explicit value round-trips."""
+    from smm.brief import HeygenConfig, _brief_from_dict
+    cfg = HeygenConfig(avatar_id="a", voice_id="v")
+    assert cfg.speed == 1.0
+
+    import yaml
+    minimal = """
+schema_version: 1
+source:
+  script: hi
+  heygen: {avatar_id: a, voice_id: v, speed: 1.15}
+  artifacts: {video_path: x.mp4, srt_path: x.srt, duration_s: 10.0}
+segments:
+  - cue_range: [1, 1]
+    base: red
+    halves:
+      - {contrast: black, adj: bold}
+      - {contrast: cream, adj: elegant}
+"""
+    brief = _brief_from_dict(yaml.safe_load(minimal))
+    assert brief.source.heygen.speed == 1.15
+
+
+def test_brief_parses_trim_audio_speedup_with_default():
+    """FB2: TrimConfig.audio_speedup defaults to 1.0; explicit value round-trips."""
+    from smm.brief import TrimConfig, _brief_from_dict
+    cfg = TrimConfig()
+    assert cfg.audio_speedup == 1.0
+
+    import yaml
+    minimal = """
+schema_version: 1
+source:
+  script: hi
+  heygen: {avatar_id: a, voice_id: v}
+  artifacts: {video_path: x.mp4, srt_path: x.srt, duration_s: 10.0}
+segments:
+  - cue_range: [1, 1]
+    base: red
+    halves:
+      - {contrast: black, adj: bold}
+      - {contrast: cream, adj: elegant}
+trim:
+  applied: true
+  silence_threshold_db: -30.0
+  silence_min_s: 0.4
+  removed_total_s: 1.5
+  audio_speedup: 1.15
+"""
+    brief = _brief_from_dict(yaml.safe_load(minimal))
+    assert brief.trim is not None and brief.trim.audio_speedup == 1.15
