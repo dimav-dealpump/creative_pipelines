@@ -425,7 +425,7 @@ def _patch_pipeline(monkeypatch, *, duration_s, has_audio, silence_regions, new_
         lambda src, *, threshold_db, min_silence_s, total_duration_s: silence_regions,
     )
 
-    def fake_concat(*, src, speech_regions, out):
+    def fake_concat(*, src, speech_regions, out, audio_speedup=1.0):
         out.write_bytes(b"\x00" * 2048)
     monkeypatch.setattr(st_mod, "_run_trim_concat", fake_concat)
 
@@ -531,3 +531,63 @@ def test_trim_silence_missing_srt_raises(tmp_path):
             src, tmp_path / "missing.srt",
             tmp_path / "out.mp4", tmp_path / "out.srt",
         )
+
+
+# -- FB2 T3: audio_speedup / atempo -----------------------------------------
+
+def test_build_filter_complex_with_audio_speedup_appends_atempo():
+    """FB2: audio_speedup > 1.0 appends `atempo=X` to the audio filter chain."""
+    from smm.source_prep.silence_trim import _build_filter_complex
+    fc = _build_filter_complex([(0.0, 1.0), (2.0, 3.0)], audio_speedup=1.15)
+    # Audio chain should end with `atempo=1.15[a]`
+    assert ",atempo=1.15[a]" in fc
+    # Video chain unchanged (atempo is audio-only)
+    audio_part = fc.split("[0:a]")[1]
+    video_part = fc.split("[0:v]")[1].split(";")[0]
+    assert "atempo" not in video_part
+
+
+def test_build_filter_complex_speedup_default_omits_atempo():
+    """FB2: audio_speedup=1.0 → no atempo (pass-through)."""
+    from smm.source_prep.silence_trim import _build_filter_complex
+    fc = _build_filter_complex([(0.0, 1.0)], audio_speedup=1.0)
+    assert "atempo" not in fc
+
+
+def test_trim_silence_rejects_audio_speedup_outside_range(tmp_path):
+    """FB2: 0.5x is below 1.0 (slowdown unsupported); 2.5x exceeds atempo's 0.5-2.0."""
+    from smm.source_prep.silence_trim import TrimError, trim_silence
+    # Argument validation happens before file checks.
+    with pytest.raises(TrimError, match="audio_speedup"):
+        trim_silence(
+            tmp_path / "in.mp4", tmp_path / "in.srt",
+            tmp_path / "out.mp4", tmp_path / "out.srt",
+            audio_speedup=0.5,
+        )
+    with pytest.raises(TrimError, match="audio_speedup"):
+        trim_silence(
+            tmp_path / "in.mp4", tmp_path / "in.srt",
+            tmp_path / "out.mp4", tmp_path / "out.srt",
+            audio_speedup=2.5,
+        )
+
+
+def test_retime_cues_with_audio_speedup_compresses_timestamps():
+    """FB2: with audio_speedup > 1.0, every cue's start/end divides by speedup."""
+    from smm.heygen.srt import SrtCue
+    from smm.source_prep.silence_trim import retime_cues
+
+    # 3-cue SRT, no silence (speech regions span entire timeline).
+    cues = [
+        SrtCue(index=1, start_s=0.0, end_s=2.0, text="A"),
+        SrtCue(index=2, start_s=2.0, end_s=4.0, text="B"),
+        SrtCue(index=3, start_s=4.0, end_s=6.0, text="C"),
+    ]
+    speech_regions = [(0.0, 6.0)]
+    retimed, dropped = retime_cues(cues, speech_regions, audio_speedup=1.15)
+    assert dropped == []
+    # Original (0.0, 2.0, 4.0, 6.0) → divided by 1.15 → (0.0, 1.739, 3.478, 5.217)
+    assert retimed[0].start_s == pytest.approx(0.0, abs=0.001)
+    assert retimed[0].end_s == pytest.approx(2.0 / 1.15, abs=0.001)
+    assert retimed[1].start_s == pytest.approx(2.0 / 1.15, abs=0.001)
+    assert retimed[2].end_s == pytest.approx(6.0 / 1.15, abs=0.001)

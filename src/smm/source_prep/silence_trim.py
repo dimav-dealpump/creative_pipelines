@@ -152,6 +152,8 @@ def _shift_to_new_timeline(t_s: float, speech_regions: list[tuple[float, float]]
 def retime_cues(
     cues: list[SrtCue],
     speech_regions: list[tuple[float, float]],
+    *,
+    audio_speedup: float = 1.0,
 ) -> tuple[list[SrtCue], list[int]]:
     """Re-time cues onto the trimmed timeline; drop cues fully inside silence.
 
@@ -159,6 +161,10 @@ def retime_cues(
     speech region's start, end retreats to the previous speech region's end.
     Surviving cues keep their original 1-based indices (the extractor's
     cue_range contract depends on stable indexing).
+
+    audio_speedup: when > 1.0, every surviving cue's start/end divides by
+    this value (FB2). Stacks with the silence-trim shift: silence cut
+    first, then audio compressed.
 
     Returns (retimed_cues_in_order, dropped_indices_in_order).
     """
@@ -210,6 +216,10 @@ def retime_cues(
         if new_end <= new_start:
             dropped.append(c.index)
             continue
+
+        if audio_speedup != 1.0:
+            new_start = new_start / audio_speedup
+            new_end = new_end / audio_speedup
 
         retimed.append(SrtCue(
             index=c.index, start_s=new_start, end_s=new_end, text=c.text,
@@ -279,21 +289,31 @@ def _run_silencedetect(
     return parse_silencedetect_stderr(out.stderr, total_duration_s=total_duration_s)
 
 
-def _build_filter_complex(speech_regions: list[tuple[float, float]]) -> str:
+def _build_filter_complex(
+    speech_regions: list[tuple[float, float]],
+    *,
+    audio_speedup: float = 1.0,
+) -> str:
     """Build the select+aselect+concat filter_complex string.
 
+    audio_speedup > 1.0 appends `atempo={speedup}` to the audio chain so
+    the trimmed audio runs faster; the video chain is unaffected.
     Assumes input 0 has at least one video stream and at least one audio
     stream (the [0:v] / [0:a] selectors). HeyGen v3 output guarantees both.
     """
     expr = "+".join(f"between(t,{s},{e})" for s, e in speech_regions)
+    audio_chain = f"[0:a]aselect='{expr}',asetpts=N/SR/TB"
+    if audio_speedup != 1.0:
+        audio_chain += f",atempo={audio_speedup}"
     return (
         f"[0:v]select='{expr}',setpts=N/FRAME_RATE/TB[v];"
-        f"[0:a]aselect='{expr}',asetpts=N/SR/TB[a]"
+        f"{audio_chain}[a]"
     )
 
 
 def _run_trim_concat(
     *, src: Path, speech_regions: list[tuple[float, float]], out: Path,
+    audio_speedup: float = 1.0,
 ) -> None:
     """Run ffmpeg select+aselect+concat → re-encoded mp4 at `out`.
 
@@ -305,7 +325,7 @@ def _run_trim_concat(
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(out.suffix + ".tmp")
-    fc = _build_filter_complex(speech_regions)
+    fc = _build_filter_complex(speech_regions, audio_speedup=audio_speedup)
     try:
         subprocess.run(
             ["ffmpeg", "-y", "-nostdin", "-hide_banner",
@@ -338,6 +358,7 @@ def trim_silence(
     threshold_db: float = -30.0,
     min_silence_s: float = 0.4,
     max_remove_ratio: float = 0.5,
+    audio_speedup: float = 1.0,
 ) -> TrimResult:
     """Cut silence from src_video and re-time src_srt onto the trimmed timeline.
 
@@ -345,10 +366,23 @@ def trim_silence(
     50% maximum removal ratio (above which we raise rather than guess
     the threshold was wrong).
 
+    audio_speedup: post-trim atempo multiplier; must be in [1.0, 2.0]. 1.0 =
+    no change. ffmpeg's atempo accepts 0.5-2.0 per pass; we restrict to
+    [1.0, 2.0] because FB2 only needs speedups (slowdown is out of scope)
+    and we don't chain atempo for >2x. Compresses SRT cue timestamps by
+    1/audio_speedup so the retimed SRT still aligns with the trimmed audio.
+
     Raises:
         TrimError: missing inputs, no audio stream, ffmpeg/ffprobe failure,
-                   removal ratio exceeds max_remove_ratio, malformed SRT.
+                   removal ratio exceeds max_remove_ratio, malformed SRT,
+                   audio_speedup out of [1.0, 2.0] range.
     """
+    if not (1.0 <= audio_speedup <= 2.0):
+        raise TrimError(
+            f"audio_speedup must be in [1.0, 2.0]; got {audio_speedup}. "
+            f"Slowdown (<1.0) is out of FB2 scope; >2.0 needs atempo chaining."
+        )
+
     src_video = Path(src_video)
     src_srt = Path(src_srt)
     out_video = Path(out_video)
@@ -393,11 +427,12 @@ def trim_silence(
             f"{max_remove_ratio:.1%}; the threshold ({threshold_db} dB) is likely wrong"
         )
 
-    _run_trim_concat(src=src_video, speech_regions=speech_regions, out=out_video)
+    _run_trim_concat(src=src_video, speech_regions=speech_regions, out=out_video,
+                     audio_speedup=audio_speedup)
     new_duration_s = _probe_duration_s(out_video)
 
     cues = parse_srt(src_srt)
-    retimed, dropped = retime_cues(cues, speech_regions)
+    retimed, dropped = retime_cues(cues, speech_regions, audio_speedup=audio_speedup)
     if not retimed:
         raise TrimError(
             f"all SRT cues fell into silence regions or were clipped to zero duration; "
