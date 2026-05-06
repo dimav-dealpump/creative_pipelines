@@ -86,3 +86,13 @@ def test_format_user_prompt_collapses_multiline_cue_text():
             break
     else:
         raise AssertionError("no [1] line found in user prompt")
+
+
+def test_system_prompt_lists_new_palette_colors():
+    """FB1: build_system_prompt must inject every palette key into the
+    canonical color list — including the demo-run vocabulary."""
+    from smm.extraction.prompts import build_system_prompt
+    from smm.pantone import load_palette
+    sp = build_system_prompt(load_palette())
+    for name in ("caramel", "olive", "mustard", "blush", "terracotta"):
+        assert f"- {name}" in sp, f"system prompt missing color: {name}"

@@ -317,3 +317,28 @@ def test_model_row_config_defaults_match_spec():
     assert cfg.slot_h == 700
     assert cfg.overlap == 0.35
     assert cfg.y_offset == 60
+
+
+def test_palette_includes_demo_run_vocabulary():
+    """FB1: Palette must cover the avatar's actual vocabulary.
+
+    Without these entries, the LLM extractor silently substitutes (caramel→brown,
+    beige→cream, olive→???) so brief.yaml lies about what the audio says. The
+    full demo-run vocabulary is the floor; additional curated colors are fine.
+    """
+    palette = load_palette()
+    required = {
+        "caramel", "beige", "olive", "mustard", "chocolate", "blush", "tan",
+        "sage", "coral", "teal", "mint", "charcoal", "peach", "lavender",
+        "mauve", "rust", "terracotta",
+    }
+    missing = required - set(palette)
+    assert not missing, f"palette missing FB1 entries: {sorted(missing)}"
+
+
+def test_palette_hex_codes_are_well_formed():
+    """Every palette entry maps to a 6-hex-char string starting with '#'."""
+    palette = load_palette()
+    bad = {k: palette[k] for k in palette
+           if not (isinstance(palette[k], str) and palette[k].startswith("#") and len(palette[k]) == 7)}
+    assert not bad, f"palette entries with malformed hex: {bad}"
