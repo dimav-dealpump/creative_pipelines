@@ -257,11 +257,23 @@ def reel(
             the brief points at the raw HeyGen output.
         no_cache: If True, every stage re-runs even if artifacts exist.
         speed: HeyGen speech-rate multiplier forwarded to the render-source
-            stage ([1.0, 2.0]); 1.0 = no change. Honored on TTS-driven avatars;
-            may be ignored by avatar_iv engines.
+            stage; 1.0 = no change. Honored on TTS-driven avatars; ignored on
+            avatar_iv engines (pre-recorded playback). When ignored, set
+            `audio_speedup` instead — that's the deterministic fallback.
+            Forwarded to HeyGen unchanged with no client-side range validation
+            (HeyGen returns 4xx for unsupported values, surfaced as
+            HeygenAPIError); contrast with `audio_speedup` which is strictly
+            validated in [1.0, 2.0] because atempo's per-pass ceiling is 2.0.
         audio_speedup: Post-trim atempo multiplier forwarded to the
-            silence-trim stage ([1.0, 2.0]); 1.0 = no change. Deterministic
-            fallback when HeyGen speed is ignored by the avatar engine.
+            silence-trim stage. Strictly validated in [1.0, 2.0] (TrimError
+            outside the range). Stacks multiplicatively with `speed` if both
+            are non-default — `speed=1.15, audio_speedup=1.15` ≈ 1.32× total.
+
+    Cache note: changing `speed` or `audio_speedup` against an existing
+    run_dir does NOT re-run the stages on its own — the orchestrator skips
+    stages whose primary artifacts already exist. To pick up a parameter
+    change, pass `no_cache=True` (or `--no-cache` from the CLI), or wipe
+    the relevant artifacts under `run_dir`.
 
     Returns:
         Absolute path to the produced reel.

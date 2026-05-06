@@ -57,11 +57,16 @@ def main(argv: list[str] | None = None) -> int:
                         help="Re-run every stage even if artifacts exist")
     p_reel.add_argument("--speed", type=float, default=1.0,
                         help="HeyGen speech-rate multiplier (1.0 = no change). "
-                             "Honored on TTS-driven avatars; ignored on avatar_iv.")
+                             "Honored on TTS-driven avatars; ignored on avatar_iv. "
+                             "Stacks multiplicatively with --audio-speedup. "
+                             "Changing this against an existing --run-dir needs "
+                             "--no-cache to take effect.")
     p_reel.add_argument("--audio-speedup", type=float, default=1.0,
                         help="Post-trim atempo multiplier (1.0 = no change). "
                              "Range [1.0, 2.0]. Deterministic fallback when "
-                             "HeyGen --speed is ignored.")
+                             "HeyGen --speed is ignored. Stacks multiplicatively "
+                             "with --speed. Changing this against an existing "
+                             "--run-dir needs --no-cache to take effect.")
 
     p_prebake = sub.add_parser("prebake",
                                help="Pre-fill the recolor cache (sub-spec 05; not implemented in v1)")

@@ -21,7 +21,10 @@ class HeygenConfig:
     avatar_id: str
     voice_id: str
     aspect_ratio: str = "9:16"
-    speed: float = 1.0  # FB2: HeyGen-side speech-rate multiplier; 1.0 = no change.
+    # FB2: HeyGen-side speech-rate multiplier; 1.0 = no change. Provenance
+    # only — `smm render <brief.yaml>` does NOT re-apply this; it consumes the
+    # already-rendered MP4 referenced by Source.artifacts.video_path.
+    speed: float = 1.0
 
 
 @dataclass
@@ -46,7 +49,10 @@ class TrimConfig:
     removed_total_s: float = 0.0
     trimmed_video_path: Optional[str] = None
     retimed_srt_path: Optional[str] = None
-    audio_speedup: float = 1.0  # FB2: post-trim atempo filter; 1.0 = no change.
+    # FB2: post-trim atempo filter; 1.0 = no change. Provenance only —
+    # `smm render <brief.yaml>` does NOT re-apply this; it consumes the
+    # already-trimmed MP4 referenced by trimmed_video_path.
+    audio_speedup: float = 1.0
 
 
 @dataclass

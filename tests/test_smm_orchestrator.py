@@ -811,3 +811,25 @@ def test_assembled_brief_records_audio_speedup_for_provenance(monkeypatch, tmp_p
 
     brief_data = yaml.safe_load((run_dir / "brief.yaml").read_text())
     assert brief_data["trim"]["audio_speedup"] == pytest.approx(1.15)
+
+
+def test_reel_combined_speed_and_audio_speedup_threads_both(monkeypatch, tmp_path):
+    """FB2: reel(speed=1.15, audio_speedup=1.15) threads both knobs independently
+    AND records both in brief.yaml. Pins the stacking-multiplicatively contract."""
+    import yaml
+    calls, captured = _make_full_mocked_stages(monkeypatch, tmp_path)
+    script = tmp_path / "x.txt"
+    script.write_text("Red and black.")
+    run_dir = tmp_path / "run"
+
+    reel(script, tmp_path / "reel.mp4",
+         avatar_id="a", voice_id="b", run_dir=run_dir,
+         speed=1.15, audio_speedup=1.15)
+
+    # Both stage seams received the right kwarg
+    assert captured["render_kwargs"]["speed"] == 1.15
+    assert captured["trim_kwargs"]["audio_speedup"] == 1.15
+    # Both fields recorded on the assembled brief for provenance
+    brief_data = yaml.safe_load((run_dir / "brief.yaml").read_text())
+    assert brief_data["source"]["heygen"]["speed"] == pytest.approx(1.15)
+    assert brief_data["trim"]["audio_speedup"] == pytest.approx(1.15)
