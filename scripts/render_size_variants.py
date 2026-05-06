@@ -48,7 +48,7 @@ def main() -> int:
 
     base_brief = load_brief(args.brief)
 
-    for name, dims in PROFILES.items():
+    for i, (name, dims) in enumerate(PROFILES.items(), start=1):
         variant = deepcopy(base_brief)
         variant.compositor.model_row.slot_w = dims["slot_w"]
         variant.compositor.model_row.slot_h = dims["slot_h"]
@@ -62,7 +62,7 @@ def main() -> int:
 
         # Force-rebuild overlays so each profile renders its own caption_y / row geometry.
         out_mp4 = out_dir / "reel.mp4"
-        print(f"[render_size_variants] {name}: {dims}  →  {out_mp4}")
+        print(f"[render_size_variants] [{i}/{len(PROFILES)}] {name}: {dims}  →  {out_mp4}")
         render_brief(
             brief_path=variant_brief_path,
             out_path=out_mp4,
