@@ -20,12 +20,20 @@ def render(
     avatar_id: str,
     voice_id: str,
     out_dir: Path,
+    *,
     aspect_ratio: str = "9:16",
     resolution: str = "1080p",
+    speed: float = 1.0,
 ) -> HeygenArtifacts:
     """Render a HeyGen avatar speaking the script.
 
     Writes <out_dir>/source.mp4 and <out_dir>/source.srt.
+
+    speed: speech-rate multiplier (FB2, 2026-05-06). Injected into the v3
+    create-payload as a top-level `speed` field only when != 1.0. HeyGen
+    honors this on TTS-driven avatars; avatar_iv engines (pre-recorded
+    playback) ignore it. Use TrimConfig.audio_speedup as the deterministic
+    fallback for avatar_iv.
 
     Raises:
         HeygenAPIError: 4xx, or 5xx after retries.

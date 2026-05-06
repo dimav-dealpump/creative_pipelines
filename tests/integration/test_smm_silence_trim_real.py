@@ -86,3 +86,71 @@ def test_trim_silence_real_ffmpeg(tmp_path):
     assert 4.7 <= cues[1].start_s <= 5.3, cues[1].start_s
     # No cues dropped (both phrases sit in speech regions)
     assert result.dropped_cue_indices == []
+
+
+@requires_ffmpeg
+def test_trim_silence_audio_speedup_real_ffmpeg(tmp_path):
+    """FB2 T3: audio_speedup=1.5 compresses output duration and SRT timestamps.
+
+    Generates the same 10s fixture (4s tone, 1s silence, 5s tone), trims with
+    both audio_speedup=1.0 (baseline) and audio_speedup=1.5 (fast), then:
+      - asserts fast_duration / base_duration ≈ 1/1.5 ± 5%
+      - asserts the retimed SRT's last cue end_s for the 1.5× run is
+        ≈ (1.0× last cue end_s) / 1.5 ± 5%
+    """
+    import subprocess as _sp
+
+    from smm.heygen.srt import parse_srt
+    from smm.source_prep.silence_trim import trim_silence
+
+    src_video, src_srt = _make_fixture(tmp_path)
+
+    # Baseline: silence trimmed, no atempo.
+    base_video = tmp_path / "base.mp4"
+    base_srt = tmp_path / "base.srt"
+    trim_silence(
+        src_video, src_srt, base_video, base_srt,
+        threshold_db=-30.0, min_silence_s=0.4,
+        audio_speedup=1.0,
+    )
+
+    # Speedup: same trim + atempo=1.5.
+    fast_video = tmp_path / "fast.mp4"
+    fast_srt = tmp_path / "fast.srt"
+    trim_silence(
+        src_video, src_srt, fast_video, fast_srt,
+        threshold_db=-30.0, min_silence_s=0.4,
+        audio_speedup=1.5,
+    )
+
+    def _ffprobe_duration(path: Path) -> float:
+        out = _sp.run(
+            ["ffprobe", "-v", "error",
+             "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1",
+             str(path)],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        return float(out.stdout.strip())
+
+    base_dur = _ffprobe_duration(base_video)
+    fast_dur = _ffprobe_duration(fast_video)
+
+    # fast should be ~1/1.5 of base duration (±5% tolerance)
+    expected_ratio = 1.0 / 1.5
+    actual_ratio = fast_dur / base_dur
+    assert abs(actual_ratio - expected_ratio) / expected_ratio < 0.05, (
+        f"fast_dur={fast_dur:.3f}s base_dur={base_dur:.3f}s "
+        f"ratio={actual_ratio:.4f} expected≈{expected_ratio:.4f}"
+    )
+
+    # SRT last-cue end_s should also compress by 1/1.5
+    base_cues = parse_srt(base_srt)
+    fast_cues = parse_srt(fast_srt)
+    base_last_end = base_cues[-1].end_s
+    fast_last_end = fast_cues[-1].end_s
+    expected_end = base_last_end / 1.5
+    assert abs(fast_last_end - expected_end) / expected_end < 0.05, (
+        f"fast_last_end={fast_last_end:.3f}s expected≈{expected_end:.3f}s "
+        f"(base_last_end={base_last_end:.3f}s / 1.5)"
+    )

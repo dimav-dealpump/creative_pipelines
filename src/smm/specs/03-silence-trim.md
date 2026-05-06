@@ -24,11 +24,20 @@ def trim_silence(
     threshold_db: float = -30.0,
     min_silence_s: float = 0.4,
     max_remove_ratio: float = 0.5,
+    audio_speedup: float = 1.0,
 ) -> TrimResult:
     """Cut silence regions from src_video; re-time SRT cues.
 
+    audio_speedup: post-trim atempo multiplier (FB2, 2026-05-06). Range
+    [1.0, 2.0]; 1.0 = no change. When > 1.0, ffmpeg's atempo filter speeds
+    the audio chain only (video stream untouched), and SRT cue timestamps
+    compress by 1/audio_speedup so cue ranges still align with the trimmed
+    audio. Slowdown (<1.0) and >2.0 (atempo's per-pass ceiling) raise
+    TrimError. Use this when HeyGen's `speed` field is ignored (e.g.
+    avatar_iv engines).
+
     Raises:
-        TrimError: ffmpeg failure or SRT misalignment.
+        TrimError: ffmpeg failure, SRT misalignment, or audio_speedup outside [1.0, 2.0].
     """
 
 @dataclass(frozen=True)
