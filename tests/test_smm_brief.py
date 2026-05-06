@@ -429,3 +429,70 @@ trim:
 """
     brief = _brief_from_dict(yaml.safe_load(minimal))
     assert brief.trim is not None and brief.trim.audio_speedup == 1.15
+
+
+# ---------------------------------------------------------------------------
+# FB6 T1: per-element TransitionsConfig fields + validation
+# ---------------------------------------------------------------------------
+
+def test_transitions_config_per_element_defaults():
+    from smm.brief import TransitionsConfig
+    cfg = TransitionsConfig()
+    assert cfg.left_card == "alpha_fade"
+    assert cfg.right_card == "alpha_fade"
+    assert cfg.model_row == "alpha_fade"
+    assert cfg.caption == "alpha_fade"
+    assert cfg.segment_boundary == "alpha_fade"
+
+
+def test_transitions_config_drops_unused_default_field():
+    """The pre-FB6 `default` field was informational-only; FB6 removes it."""
+    import dataclasses
+    from smm.brief import TransitionsConfig
+    field_names = {f.name for f in dataclasses.fields(TransitionsConfig)}
+    assert "default" not in field_names
+    assert field_names == {
+        "left_card", "right_card", "model_row", "caption", "segment_boundary",
+    }
+
+
+@pytest.mark.parametrize(
+    "field_name", ["left_card", "right_card", "model_row", "caption", "segment_boundary"],
+)
+def test_validate_brief_rejects_unknown_transition_value(field_name, tmp_path):
+    """Each transition field rejects values outside the supported set."""
+    src = (FIXTURE_DIR / "sample_brief.yaml").read_text()
+    # Replace the existing compositor.transitions block with one that has
+    # an invalid value for `field_name`.
+    block = "compositor:\n  transitions:\n    " + field_name + ": flip_world\n  sfx: { enabled: false }\n"
+    src = src.split("compositor:")[0] + block
+    p = tmp_path / "bad.yaml"
+    p.write_text(src)
+
+    brief = load_brief(p)
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    palette = load_palette()
+    with pytest.raises(BriefValidationError, match=field_name):
+        validate_brief(brief, palette=palette, srt_cues=cues)
+
+
+def test_validate_brief_accepts_all_supported_transition_kinds(tmp_path):
+    """All four supported names plus alpha_fade pass validation."""
+    src = (FIXTURE_DIR / "sample_brief.yaml").read_text()
+    block = (
+        "compositor:\n  transitions:\n"
+        "    left_card: slide_left\n"
+        "    right_card: slide_right\n"
+        "    model_row: slide_down\n"
+        "    caption: alpha_fade\n"
+        "    segment_boundary: alpha_fade\n"
+        "  sfx: { enabled: false }\n"
+    )
+    src = src.split("compositor:")[0] + block
+    p = tmp_path / "ok.yaml"
+    p.write_text(src)
+
+    brief = load_brief(p)
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    palette = load_palette()
+    validate_brief(brief, palette=palette, srt_cues=cues)  # must not raise

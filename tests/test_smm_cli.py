@@ -93,8 +93,8 @@ def test_render_cmd_passes_brief_transition_s_to_compose(tmp_path, monkeypatch):
     src = fix.read_text()
     # Inject transition_s under the compositor block
     src = src.replace(
-        "  transitions: { default: alpha_fade, segment_boundary: alpha_fade }",
-        "  transitions: { default: alpha_fade, segment_boundary: alpha_fade }\n  transition_s: 0.7",
+        "  transitions: { segment_boundary: alpha_fade }",
+        "  transitions: { segment_boundary: alpha_fade }\n  transition_s: 0.7",
     )
     brief_path = tmp_path / "b.yaml"
     brief_path.write_text(src)

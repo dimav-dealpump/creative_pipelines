@@ -39,8 +39,8 @@ def test_render_brief_passes_transition_s_to_compose(monkeypatch, tmp_path):
     )
 
     src = FIX.read_text().replace(
-        "  transitions: { default: alpha_fade, segment_boundary: alpha_fade }",
-        "  transitions: { default: alpha_fade, segment_boundary: alpha_fade }\n  transition_s: 0.7",
+        "  transitions: { segment_boundary: alpha_fade }",
+        "  transitions: { segment_boundary: alpha_fade }\n  transition_s: 0.7",
     )
     brief_path = tmp_path / "b.yaml"
     brief_path.write_text(src)

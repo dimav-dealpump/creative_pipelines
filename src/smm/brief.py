@@ -85,10 +85,13 @@ class ModelRowConfig:
 
 @dataclass
 class TransitionsConfig:
-    # Currently informational only; `transition_s` (on CompositorConfig) controls
-    # duration. Future work wires `default`/`segment_boundary` to per-boundary
-    # transition kinds.
-    default: str = "alpha_fade"
+    # Per-element transition kinds. Each value must be one of:
+    # "slide_left", "slide_right", "slide_down", "alpha_fade".
+    # See sub-spec 06b (docs/superpowers/specs/2026-05-06-smm-sub-spec-06b-transitions.md).
+    left_card: str = "alpha_fade"
+    right_card: str = "alpha_fade"
+    model_row: str = "alpha_fade"
+    caption: str = "alpha_fade"
     segment_boundary: str = "alpha_fade"
 
 
@@ -123,6 +126,9 @@ class BriefValidationError(ValueError):
 
 _MAX_CTA_TITLE_LEN = 40
 _MAX_CTA_SUBTITLE_LEN = 60
+_SUPPORTED_TRANSITION_KINDS: frozenset[str] = frozenset(
+    {"slide_left", "slide_right", "slide_down", "alpha_fade"}
+)
 
 
 def _half_from_dict(d: dict) -> Half:
@@ -279,6 +285,17 @@ def validate_brief(
             UserWarning,
             stacklevel=2,
         )
+
+    # Per-element transition kinds (sub-spec 06b)
+    transitions = brief.compositor.transitions
+    for field_name in ("left_card", "right_card", "model_row", "caption", "segment_boundary"):
+        kind = getattr(transitions, field_name)
+        if kind not in _SUPPORTED_TRANSITION_KINDS:
+            supported_list = sorted(_SUPPORTED_TRANSITION_KINDS)
+            raise BriefValidationError(
+                f"compositor.transitions.{field_name} = {kind!r} is not supported; "
+                f"must be one of {supported_list}"
+            )
 
     # Outro (if present)
     if brief.outro is not None:

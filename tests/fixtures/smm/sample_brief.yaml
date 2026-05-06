@@ -26,5 +26,5 @@ segments:
       - { contrast: navy, adj: refined }
 
 compositor:
-  transitions: { default: alpha_fade, segment_boundary: alpha_fade }
+  transitions: { segment_boundary: alpha_fade }
   sfx: { enabled: false, volume_db: -10 }
