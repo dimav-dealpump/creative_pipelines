@@ -65,6 +65,11 @@ def test_render_cmd_validates_brief(monkeypatch, tmp_path):
     assert rc != 0
 
 
+def _stub_render_layer(spec, **kwargs):
+    from PIL import Image
+    return Image.new("RGBA", (10, 10))
+
+
 def test_render_cmd_passes_brief_transition_s_to_compose(tmp_path, monkeypatch):
     """cli_render.render_cmd must thread brief.compositor.transition_s into compose()."""
     import argparse
@@ -80,8 +85,14 @@ def test_render_cmd_passes_brief_transition_s_to_compose(tmp_path, monkeypatch):
     # Mock the heavy steps in render_pipeline (where they now live)
     monkeypatch.setattr(rp, "compose", fake_compose)
     monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
-    # Skip overlay generation by claiming overlays already exist
-    monkeypatch.setattr("pathlib.Path.exists", lambda self: True)
+    # Redirect OVERLAYS_DIR and stub all 5 per-element renderers so the
+    # Phase-1 stop-gap can actually write and re-open the per-element PNGs.
+    monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
+    monkeypatch.setattr(rp, "render_left_card_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_right_card_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_caption_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_models_row_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_cta_state", _stub_render_layer)
     # Ensure cutouts dir glob returns enough fake paths
     monkeypatch.setattr(
         "pathlib.Path.glob",
@@ -99,11 +110,15 @@ def test_render_cmd_passes_brief_transition_s_to_compose(tmp_path, monkeypatch):
     brief_path = tmp_path / "b.yaml"
     brief_path.write_text(src)
 
+    # Stub recolor_for_segment so it doesn't hit Gemini/RVM
+    monkeypatch.setattr(rp, "recolor_for_segment",
+                        lambda b, c, n: [Path(f"r_{i}.png") for i in range(n)])
+
     args = argparse.Namespace(
         brief=str(brief_path),
         out=str(tmp_path / "test.mp4"),
         rebuild_matte=False,
-        rebuild_overlays=False,
+        rebuild_overlays=True,
         legacy_rng=False,
     )
     cli_render.render_cmd(args)

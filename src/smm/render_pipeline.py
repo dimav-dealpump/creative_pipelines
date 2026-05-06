@@ -15,7 +15,14 @@ from typing import Callable
 from smm.brief import BriefValidationError, ModelRowConfig, load_brief, validate_brief
 from smm.compositor.ffmpeg_graph import brief_to_state_specs, compose
 from smm.heygen.srt import parse_srt
-from smm.overlays.compose_state import StateSpec
+from smm.overlays.compose_state import (
+    StateSpec,
+    render_caption_state,
+    render_cta_state,
+    render_left_card_state,
+    render_models_row_state,
+    render_right_card_state,
+)
 from smm.pantone import load_palette
 from smm.paths import CUTOUTS_DIR, MATTED_MOV, OVERLAYS_DIR
 from smm.recolor import recolor_for_segment
@@ -181,11 +188,13 @@ def render_brief(
     outro_text = brief.outro.text if brief.outro is not None else None
     outro_cta = brief.outro.cta_subtitle if brief.outro is not None else None
 
-    back_paths: list[Path] = []
-    front_paths: list[Path] = []
+    left_card_paths: list[Path] = []
+    right_card_paths: list[Path] = []
+    caption_paths: list[Path] = []
+    models_row_paths: list[Path] = []
+    cta_paths: list[Path] = []
+
     for i, spec in enumerate(state_specs):
-        # Outro fields only contribute to the outro state's key; for non-outro
-        # states they're constant inputs that don't affect the rendered PNG.
         is_outro = spec.kind == "outro"
         key = _spec_cache_key(
             spec,
@@ -194,43 +203,100 @@ def render_brief(
             outro_text=outro_text if is_outro else None,
             outro_cta_subtitle=outro_cta if is_outro else None,
         )
-        back_p = OVERLAYS_DIR / f"state_{i:02d}_{key}_back.png"
-        front_p = OVERLAYS_DIR / f"state_{i:02d}_{key}_front.png"
-        if rebuild_overlays or not back_p.exists():
-            render_back_state(
-                spec, palette=palette, canvas_size=(CANVAS_W, CANVAS_H),
-            ).save(back_p)
-        if rebuild_overlays or not front_p.exists():
-            if spec.kind == "outro":
-                seg_models = []
-            elif legacy_rng_state is not None:
-                seg_models = legacy_rng_state.sample(cutouts, k=4)
-            else:
-                pool_size = brief.compositor.model_pool_size
-                pool = active_recolor_fn(spec.base, spec.contrast, pool_size)
-                seg_models = _sample_models_for_state(
-                    spec, pool=pool, model_row=brief.compositor.model_row,
-                )
-            if spec.kind == "outro" and brief.outro is not None:
-                cta_title = brief.outro.text
-                cta_subtitle = brief.outro.cta_subtitle
-            else:
-                cta_title = cta_subtitle = None
-            render_front_state(
-                spec, cutouts=seg_models, palette=palette,
-                canvas_size=(CANVAS_W, CANVAS_H),
-                slot_w=brief.compositor.model_row.slot_w,
-                slot_h=brief.compositor.model_row.slot_h,
-                overlap=brief.compositor.model_row.overlap,
-                y_offset=brief.compositor.model_row.y_offset,
-                caption_y=_caption_y_for_row(
-                    canvas_h=CANVAS_H,
+        prefix = OVERLAYS_DIR / f"state_{i:02d}_{key}"
+
+        # Per-element PNG paths. Non-outro states emit 4 layers; outro emits 1
+        # (cta only). Both branches still write transparent PNGs for the
+        # other-mode layers so build_filter_complex always has an input file.
+        lc_p = Path(f"{prefix}_left_card.png")
+        rc_p = Path(f"{prefix}_right_card.png")
+        cap_p = Path(f"{prefix}_caption.png")
+        mr_p = Path(f"{prefix}_models_row.png")
+        cta_p = Path(f"{prefix}_cta.png")
+
+        cta_title = brief.outro.text if is_outro and brief.outro is not None else None
+        cta_subtitle = brief.outro.cta_subtitle if is_outro and brief.outro is not None else None
+
+        canvas_size = (CANVAS_W, CANVAS_H)
+        cap_y = _caption_y_for_row(
+            canvas_h=CANVAS_H,
+            slot_h=brief.compositor.model_row.slot_h,
+            y_offset=brief.compositor.model_row.y_offset,
+        )
+
+        # Per-state writes are gated by kind: non-outro states write 4 PNGs
+        # (lc/rc/cap/mr); outro states write 1 PNG (cta). The path lists
+        # always have one entry per state — for layers that don't apply,
+        # the path is recorded but never written/read (FilterInputs sentinel
+        # -1 in T4 ensures build_filter_complex skips it).
+        if not is_outro:
+            if rebuild_overlays or not lc_p.exists():
+                render_left_card_state(spec, palette=palette, canvas_size=canvas_size).save(lc_p)
+            if rebuild_overlays or not rc_p.exists():
+                render_right_card_state(spec, palette=palette, canvas_size=canvas_size).save(rc_p)
+            if rebuild_overlays or not cap_p.exists():
+                render_caption_state(
+                    spec, palette=palette, canvas_size=canvas_size, caption_y=cap_y,
+                ).save(cap_p)
+            if rebuild_overlays or not mr_p.exists():
+                # Cutouts are resolved lazily — only when the models_row PNG
+                # actually needs to be rendered (cache miss or rebuild forced).
+                if legacy_rng_state is not None:
+                    seg_models: list[Path] = legacy_rng_state.sample(cutouts, k=4)
+                else:
+                    pool_size = brief.compositor.model_pool_size
+                    pool = active_recolor_fn(spec.base, spec.contrast, pool_size)
+                    seg_models = _sample_models_for_state(
+                        spec, pool=pool, model_row=brief.compositor.model_row,
+                    )
+                render_models_row_state(
+                    spec, cutouts=seg_models, canvas_size=canvas_size,
+                    slot_w=brief.compositor.model_row.slot_w,
                     slot_h=brief.compositor.model_row.slot_h,
+                    overlap=brief.compositor.model_row.overlap,
                     y_offset=brief.compositor.model_row.y_offset,
-                ),
-                cta_title=cta_title,
-                cta_subtitle=cta_subtitle,
-            ).save(front_p)
+                ).save(mr_p)
+        else:
+            if rebuild_overlays or not cta_p.exists():
+                render_cta_state(
+                    spec, canvas_size=canvas_size, cta_y=1380,
+                    cta_title=cta_title, cta_subtitle=cta_subtitle,
+                ).save(cta_p)
+
+        left_card_paths.append(lc_p)
+        right_card_paths.append(rc_p)
+        caption_paths.append(cap_p)
+        models_row_paths.append(mr_p)
+        cta_paths.append(cta_p)
+
+    # Phase 1 stop-gap: merge per-element PNGs back into back+front PNGs for the
+    # legacy compose() signature. T4 replaces this with per-element-aware compose().
+    # Layers that don't apply for a state (cta on non-outro; lc/rc/cap/mr on outro)
+    # are skipped — their PNG paths are non-existent and silently bypassed.
+    from PIL import Image
+    back_paths: list[Path] = []
+    front_paths: list[Path] = []
+    for i, st in enumerate(state_specs):
+        merged_back = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
+        merged_front = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
+        is_outro_i = st.kind == "outro"
+        if not is_outro_i:
+            for layer_p in (left_card_paths[i], right_card_paths[i]):
+                if layer_p.exists():
+                    with Image.open(layer_p) as L:
+                        merged_back.alpha_composite(L.convert("RGBA"))
+            for layer_p in (caption_paths[i], models_row_paths[i]):
+                if layer_p.exists():
+                    with Image.open(layer_p) as L:
+                        merged_front.alpha_composite(L.convert("RGBA"))
+        else:
+            if cta_paths[i].exists():
+                with Image.open(cta_paths[i]) as L:
+                    merged_front.alpha_composite(L.convert("RGBA"))
+        back_p = OVERLAYS_DIR / f"_phase1_state_{i:02d}_back.png"
+        front_p = OVERLAYS_DIR / f"_phase1_state_{i:02d}_front.png"
+        merged_back.save(back_p)
+        merged_front.save(front_p)
         back_paths.append(back_p)
         front_paths.append(front_p)
 
