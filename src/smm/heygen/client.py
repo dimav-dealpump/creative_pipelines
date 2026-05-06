@@ -1,7 +1,7 @@
 """HeyGen v3 client: render speaker MP4 + SRT sidecar from a script.
 
 Public API:
-    render(script, avatar_id, voice_id, out_dir, *, aspect_ratio, resolution)
+    render(script, avatar_id, voice_id, out_dir, *, aspect_ratio, resolution, speed)
         → HeygenArtifacts
 """
 from __future__ import annotations
@@ -43,6 +43,7 @@ def _build_create_payload(
     voice_id: str,
     aspect_ratio: str,
     resolution: str,
+    speed: float = 1.0,
 ) -> dict:
     if not script.strip():
         raise ValueError("script must be a non-empty string")
@@ -50,7 +51,7 @@ def _build_create_payload(
         raise ValueError("avatar_id must be a non-empty string")
     if not voice_id.strip():
         raise ValueError("voice_id must be a non-empty string")
-    return {
+    payload = {
         "type": "avatar",
         "avatar_id": avatar_id,
         "voice_id": voice_id,
@@ -60,6 +61,11 @@ def _build_create_payload(
         "aspect_ratio": aspect_ratio,
         "caption": {"file_format": "srt"},
     }
+    # FB2: only inject `speed` when non-default — preserves backward compat
+    # with HeyGen API tiers that don't recognize the field.
+    if speed != 1.0:
+        payload["speed"] = float(speed)
+    return payload
 
 
 def _unwrap(body: Any) -> Any:
@@ -215,11 +221,17 @@ def render(
     *,
     aspect_ratio: str = "9:16",
     resolution: str = "1080p",
+    speed: float = 1.0,
 ) -> HeygenArtifacts:
     """Render a HeyGen avatar speaking the script.
 
     Writes <out_dir>/source.mp4 and <out_dir>/source.srt. Returns artifact
     paths + ffprobe-measured duration.
+
+    speed: speech-rate multiplier (1.0 = default). Passed to HeyGen's v3
+    payload as a top-level field; honored on TTS-driven avatars, may be
+    ignored on avatar_iv engines (which play a pre-recorded loop). Use
+    TrimConfig.audio_speedup as a deterministic fallback for avatar_iv.
 
     Raises:
         HeygenAPIError: 4xx, or 5xx after retries (from request_with_retry).
@@ -239,6 +251,7 @@ def render(
     payload = _build_create_payload(
         script=script, avatar_id=avatar_id, voice_id=voice_id,
         aspect_ratio=aspect_ratio, resolution=resolution,
+        speed=speed,
     )
 
     with make_client(api_key=api_key) as client:

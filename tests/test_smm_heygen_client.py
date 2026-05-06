@@ -507,6 +507,29 @@ def test_render_writes_source_mp4_and_srt_at_expected_paths(monkeypatch, tmp_pat
     assert list(out.glob("*.tmp")) == []
 
 
+def test_build_create_payload_omits_speed_when_default():
+    """FB2: speed=1.0 means no change; payload must NOT include `speed`
+    so older HeyGen API versions don't see an unknown field."""
+    from smm.heygen.client import _build_create_payload
+    p = _build_create_payload(
+        script="hello", avatar_id="a", voice_id="v",
+        aspect_ratio="9:16", resolution="1080p",
+    )
+    assert "speed" not in p
+
+
+def test_build_create_payload_includes_speed_when_non_default():
+    """FB2: speed != 1.0 injects a top-level `speed` field as float."""
+    from smm.heygen.client import _build_create_payload
+    p = _build_create_payload(
+        script="hello", avatar_id="a", voice_id="v",
+        aspect_ratio="9:16", resolution="1080p",
+        speed=1.15,
+    )
+    assert p["speed"] == 1.15
+    assert isinstance(p["speed"], float)
+
+
 def test_rendered_srt_is_parseable_by_existing_parser(monkeypatch, tmp_path):
     """Downstream stages call smm.heygen.srt.parse_srt on the artifact —
     confirm the bytes we write are well-formed."""
