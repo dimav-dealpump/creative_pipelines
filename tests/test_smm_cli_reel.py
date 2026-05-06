@@ -45,6 +45,7 @@ def test_reel_cmd_invokes_orchestrator(monkeypatch, tmp_path):
         script=str(script), out=str(out),
         avatar=None, voice=None, run_dir=None,
         skip_silence_trim=False, no_cache=False,
+        speed=1.0, audio_speedup=1.0,
     )
     rc = reel_cmd(args)
     assert rc == 0
@@ -70,6 +71,7 @@ def test_reel_cmd_propagates_orchestrator_error(monkeypatch, tmp_path):
         script=str(script), out=str(tmp_path / "out.mp4"),
         avatar=None, voice=None, run_dir=None,
         skip_silence_trim=False, no_cache=False,
+        speed=1.0, audio_speedup=1.0,
     )
     rc = reel_cmd(args)
     assert rc == 1
@@ -81,6 +83,7 @@ def test_reel_cmd_missing_script_returns_2(tmp_path):
         out=str(tmp_path / "out.mp4"),
         avatar=None, voice=None, run_dir=None,
         skip_silence_trim=False, no_cache=False,
+        speed=1.0, audio_speedup=1.0,
     )
     assert reel_cmd(args) == 2
 
@@ -92,6 +95,7 @@ def _orchestrator_args(tmp_path):
         script=str(script), out=str(tmp_path / "out.mp4"),
         avatar=None, voice=None, run_dir=None,
         skip_silence_trim=False, no_cache=False,
+        speed=1.0, audio_speedup=1.0,
     )
 
 

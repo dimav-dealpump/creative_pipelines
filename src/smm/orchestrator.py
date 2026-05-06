@@ -97,6 +97,8 @@ def _assemble_brief(
     trim_result: TrimResult | None,
     extraction: ExtractionResult,
     aspect_ratio: str = "9:16",
+    speed: float = 1.0,
+    audio_speedup: float = 1.0,
 ) -> Brief:
     """Combine extraction output + source metadata into a final Brief.
 
@@ -123,6 +125,7 @@ def _assemble_brief(
             removed_total_s=trim_result.removed_total_s,
             trimmed_video_path=str(trim_result.out_video),
             retimed_srt_path=str(trim_result.out_srt),
+            audio_speedup=audio_speedup,
         )
     else:
         artifacts = SourceArtifacts(
@@ -138,6 +141,7 @@ def _assemble_brief(
             script=script,
             heygen=HeygenConfig(
                 avatar_id=avatar_id, voice_id=voice_id, aspect_ratio=aspect_ratio,
+                speed=speed,
             ),
             artifacts=artifacts,
         ),
@@ -235,6 +239,8 @@ def reel(
     run_dir: Path | None = None,
     skip_silence_trim: bool = False,
     no_cache: bool = False,
+    speed: float = 1.0,
+    audio_speedup: float = 1.0,
 ) -> Path:
     """End-to-end: text → reel.mp4.
 
@@ -250,6 +256,12 @@ def reel(
         skip_silence_trim: If True, the trim stage is bypassed entirely and
             the brief points at the raw HeyGen output.
         no_cache: If True, every stage re-runs even if artifacts exist.
+        speed: HeyGen speech-rate multiplier forwarded to the render-source
+            stage ([1.0, 2.0]); 1.0 = no change. Honored on TTS-driven avatars;
+            may be ignored by avatar_iv engines.
+        audio_speedup: Post-trim atempo multiplier forwarded to the
+            silence-trim stage ([1.0, 2.0]); 1.0 = no change. Deterministic
+            fallback when HeyGen speed is ignored by the avatar engine.
 
     Returns:
         Absolute path to the produced reel.
@@ -291,6 +303,7 @@ def reel(
             return _heygen_render(
                 script_text, avatar, voice, run_dir,
                 aspect_ratio=DEFAULT_ASPECT_RATIO,
+                speed=speed,
             )
 
         render_result = _run_stage(
@@ -316,7 +329,10 @@ def reel(
         trim_result = None
         if not skip_silence_trim:
             def stage_trim():
-                return _trim_silence(src_video, src_srt, trimmed_video, trimmed_srt)
+                return _trim_silence(
+                    src_video, src_srt, trimmed_video, trimmed_srt,
+                    audio_speedup=audio_speedup,
+                )
 
             trim_result = _run_stage(
                 name="silence-trim",
@@ -372,6 +388,8 @@ def reel(
                 trim_result=trim_result if not skip_silence_trim else None,
                 extraction=er,
                 aspect_ratio=DEFAULT_ASPECT_RATIO,
+                speed=speed,
+                audio_speedup=audio_speedup,
             )
             save_brief(brief, brief_path)
             return brief

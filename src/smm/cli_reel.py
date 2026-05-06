@@ -25,6 +25,8 @@ def reel_cmd(args: argparse.Namespace) -> int:
             run_dir=run_dir,
             skip_silence_trim=args.skip_silence_trim,
             no_cache=args.no_cache,
+            speed=args.speed,
+            audio_speedup=args.audio_speedup,
         )
     except OrchestratorError as e:
         print(f"error: {e}", file=sys.stderr)

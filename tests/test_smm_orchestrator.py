@@ -349,7 +349,7 @@ def mocked_stages(monkeypatch, tmp_path):
     calls = {"render": 0, "trim": 0, "extract": 0, "render_brief": 0}
 
     def fake_render(script, avatar_id, voice_id, out_dir, *, aspect_ratio="9:16",
-                    resolution="1080p"):
+                    resolution="1080p", speed=1.0):
         calls["render"] += 1
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -683,3 +683,131 @@ def test_reel_log_includes_stage_failure_message(monkeypatch, tmp_path):
 
     log = (run_dir / "orchestrator.log").read_text(encoding="utf-8")
     assert "[extract] start" in log
+
+
+# -- FB2: speed + audio_speedup threading ------------------------------------
+
+def _make_full_mocked_stages(monkeypatch, tmp_path):
+    """Set up fully mocked stages and return dicts for captured kwargs and call counts."""
+    import smm.orchestrator as orch
+
+    calls = {"render": 0, "trim": 0, "extract": 0, "render_brief": 0}
+    captured = {"render_kwargs": {}, "trim_kwargs": {}}
+
+    def fake_render(script, avatar_id, voice_id, out_dir, *, aspect_ratio="9:16",
+                    resolution="1080p", speed=1.0):
+        calls["render"] += 1
+        captured["render_kwargs"]["speed"] = speed
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        v = out_dir / "source.mp4"
+        s = out_dir / "source.srt"
+        v.write_bytes(b"\x00" * 16)
+        s.write_text(
+            "1\n00:00:00,500 --> 00:00:01,500\nRed and black\n\n"
+            "2\n00:00:02,000 --> 00:00:03,000\nFind your style\n",
+            encoding="utf-8",
+        )
+        return HeygenArtifacts(video_path=v, srt_path=s, duration_s=4.0)
+
+    def fake_trim(src_video, src_srt, out_video, out_srt, **kw):
+        calls["trim"] += 1
+        captured["trim_kwargs"].update(kw)
+        out_video = Path(out_video)
+        out_srt = Path(out_srt)
+        out_video.write_bytes(b"\x00" * 16)
+        shutil.copyfile(src_srt, out_srt)
+        return TrimResult(
+            out_video=out_video, out_srt=out_srt,
+            removed_total_s=0.5,
+            speech_regions=[(0.0, 1.5), (2.0, 4.0)],
+            new_duration_s=3.5,
+            dropped_cue_indices=[],
+        )
+
+    def fake_extract(script, srt_cues, palette, *, llm):
+        calls["extract"] += 1
+        return ExtractionResult(
+            segments=[
+                Segment(cue_range=[1, 1], base="red",
+                        halves=[Half(contrast="black", adj="bold"),
+                                Half(contrast="cream", adj="elegant")]),
+            ],
+            outro=Outro(cue_range=[2, 2], text="FIND YOUR STYLE",
+                        cta_subtitle='COMMENT "QUIZ" → BIO'),
+        )
+
+    def fake_render_brief(brief_path, out_path, **kw):
+        calls["render_brief"] += 1
+        out_path = Path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"\x00" * 32)
+        return out_path
+
+    monkeypatch.setattr(orch, "_heygen_render", fake_render)
+    monkeypatch.setattr(orch, "_trim_silence", fake_trim)
+    monkeypatch.setattr(orch, "_extract", fake_extract)
+    monkeypatch.setattr(orch, "_render_brief", fake_render_brief)
+    monkeypatch.setattr(orch, "_build_default_llm_client", lambda: object())
+    monkeypatch.setattr(
+        "smm.source_prep.silence_trim._probe_duration_s", lambda p: 4.0,
+    )
+    return calls, captured
+
+
+def test_reel_threads_speed_to_heygen_render(monkeypatch, tmp_path):
+    """FB2: reel(speed=1.15) must forward speed=1.15 to the HeyGen render stage."""
+    calls, captured = _make_full_mocked_stages(monkeypatch, tmp_path)
+    script = tmp_path / "x.txt"
+    script.write_text("Red and black.")
+    run_dir = tmp_path / "run"
+
+    reel(script, tmp_path / "reel.mp4",
+         avatar_id="a", voice_id="b", run_dir=run_dir, speed=1.15)
+
+    assert calls["render"] == 1
+    assert captured["render_kwargs"]["speed"] == 1.15
+
+
+def test_reel_threads_audio_speedup_to_trim_silence(monkeypatch, tmp_path):
+    """FB2: reel(audio_speedup=1.15) must forward audio_speedup=1.15 to silence_trim."""
+    calls, captured = _make_full_mocked_stages(monkeypatch, tmp_path)
+    script = tmp_path / "x.txt"
+    script.write_text("Red and black.")
+    run_dir = tmp_path / "run"
+
+    reel(script, tmp_path / "reel.mp4",
+         avatar_id="a", voice_id="b", run_dir=run_dir, audio_speedup=1.15)
+
+    assert calls["trim"] == 1
+    assert captured["trim_kwargs"]["audio_speedup"] == 1.15
+
+
+def test_assembled_brief_records_speed_for_provenance(monkeypatch, tmp_path):
+    """FB2: After reel(speed=1.15), the produced brief.yaml has source.heygen.speed=1.15."""
+    import yaml
+    _make_full_mocked_stages(monkeypatch, tmp_path)
+    script = tmp_path / "x.txt"
+    script.write_text("Red and black.")
+    run_dir = tmp_path / "run"
+
+    reel(script, tmp_path / "reel.mp4",
+         avatar_id="a", voice_id="b", run_dir=run_dir, speed=1.15)
+
+    brief_data = yaml.safe_load((run_dir / "brief.yaml").read_text())
+    assert brief_data["source"]["heygen"]["speed"] == pytest.approx(1.15)
+
+
+def test_assembled_brief_records_audio_speedup_for_provenance(monkeypatch, tmp_path):
+    """FB2: After reel(audio_speedup=1.15), brief.yaml has trim.audio_speedup=1.15."""
+    import yaml
+    _make_full_mocked_stages(monkeypatch, tmp_path)
+    script = tmp_path / "x.txt"
+    script.write_text("Red and black.")
+    run_dir = tmp_path / "run"
+
+    reel(script, tmp_path / "reel.mp4",
+         avatar_id="a", voice_id="b", run_dir=run_dir, audio_speedup=1.15)
+
+    brief_data = yaml.safe_load((run_dir / "brief.yaml").read_text())
+    assert brief_data["trim"]["audio_speedup"] == pytest.approx(1.15)
