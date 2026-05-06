@@ -778,3 +778,77 @@ def test_filter_slide_down_uses_y_expr():
     )
     assert tg.overlay_x_expr == "0"
     assert "1920" in tg.overlay_y_expr  # exits downward off the bottom
+
+
+# ---------------------------------------------------------------------------
+# T6: Per-element directional routing in build_filter_complex (Phase 2)
+# ---------------------------------------------------------------------------
+
+def test_build_filter_complex_directional_snapshot(tmp_path):
+    """Directional transitions snapshot: left_card slides left, right_card slides
+    right, model_row slides down, caption fades, segment_boundary fades."""
+    src = (FIX / "sample_brief.yaml").read_text()
+    src = src.split("compositor:")[0] + (
+        "compositor:\n"
+        "  transitions:\n"
+        "    left_card: slide_left\n"
+        "    right_card: slide_right\n"
+        "    model_row: slide_down\n"
+        "    caption: alpha_fade\n"
+        "    segment_boundary: alpha_fade\n"
+        "  sfx: { enabled: false }\n"
+    )
+    p = tmp_path / "directional.yaml"
+    p.write_text(src)
+    brief = load_brief(p)
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    out = build_filter_complex(
+        specs, _default_inputs(specs),
+        transitions=brief.compositor.transitions,
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
+    expected = (FIX / "expected_filter_complex_directional.txt").read_text().strip()
+    assert out.strip() == expected, (
+        "directional filter_complex changed. If intentional, regenerate "
+        "tests/fixtures/smm/expected_filter_complex_directional.txt with the new value."
+    )
+
+
+def test_build_filter_complex_directional_uses_x_y_in_overlay():
+    """Directional config produces overlay= clauses with x= and y= expressions."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    # Mutate the in-memory transitions; no need for a separate yaml file.
+    brief.compositor.transitions.left_card = "slide_left"
+    brief.compositor.transitions.model_row = "slide_down"
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    out = build_filter_complex(
+        specs, _default_inputs(specs),
+        transitions=brief.compositor.transitions,
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
+    # left_card layers ride on an x= expression
+    assert ":x=" in out or "x='" in out
+    # model_row layers ride on a y= expression
+    assert ":y=" in out or "y='" in out
+
+
+def test_build_filter_complex_caption_can_be_slide_left():
+    """Regression guard: caption layer must accept slide_left without TypeError.
+
+    Pre-fix, the layer_specs_dispatch table had a per-position expr_kw column
+    that was ANDed with the kind check; for caption (expr_kw="") + slide_left,
+    canvas_w wasn't passed and the factory crashed. Fix: gate purely on kind.
+    """
+    brief = load_brief(FIX / "sample_brief.yaml")
+    brief.compositor.transitions.caption = "slide_left"
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    out = build_filter_complex(
+        specs, _default_inputs(specs),
+        transitions=brief.compositor.transitions,
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
+    # Caption layers (cap0..capN) should now have x= expressions like the cards
+    assert "x='if(lt(t" in out

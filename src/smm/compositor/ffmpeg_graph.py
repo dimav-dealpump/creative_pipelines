@@ -280,9 +280,10 @@ def build_filter_complex(
 ) -> str:
     """Pure: state specs + input-index map + transitions config → filter_complex string.
 
-    Phase 1: `transitions` is accepted but only `alpha_fade` is honored
-    everywhere (all four element fields and segment_boundary). Phase 2 (T6)
-    threads per-element directional factories.
+    Phase 2 (T6): dispatches each element layer through `_TRANSITION_FACTORIES`
+    keyed by the per-element kind from `transitions` (left_card, right_card,
+    model_row, caption, segment_boundary). Passing `transitions=None` defaults
+    all elements to alpha_fade.
     """
     if not state_specs:
         raise ValueError("state_specs is empty; nothing to compose")
@@ -338,62 +339,84 @@ def build_filter_complex(
         f"[{inputs.bg_idx}:v]gblur=sigma={blur_sigma},fps={fps},format=yuva420p[bg]"
     ]
 
-    # Per-element prep (alpha_fade Phase 1 — all 5 layer kinds use the same factory)
-    layer_specs: list[tuple[str, tuple[int, ...]]] = [
-        ("lc", inputs.left_card_idxs),
-        ("rc", inputs.right_card_idxs),
-        ("cap", inputs.caption_idxs),
-        ("mr", inputs.models_row_idxs),
-        ("cta", inputs.cta_idxs),
+    # Per-element transition dispatch (Phase 2: reads per-element kind from transitions).
+    if transitions is None:
+        transitions = TransitionsConfig()  # all-alpha_fade defaults
+
+    layer_specs_dispatch: list[tuple[str, tuple[int, ...], str]] = [
+        # (tag_prefix, idxs, transition_kind)
+        ("lc", inputs.left_card_idxs, transitions.left_card),
+        ("rc", inputs.right_card_idxs, transitions.right_card),
+        ("cap", inputs.caption_idxs, transitions.caption),
+        ("mr", inputs.models_row_idxs, transitions.model_row),
+        ("cta", inputs.cta_idxs, transitions.segment_boundary),
     ]
-    for tag_prefix, idxs in layer_specs:
+
+    # Track per-(prefix, state_idx) → TransitionGraph for the overlay chain
+    layer_graphs: dict[tuple[str, int], TransitionGraph] = {}
+
+    for tag_prefix, idxs, kind in layer_specs_dispatch:
+        factory = _TRANSITION_FACTORIES[kind]
         for i, st in enumerate(state_specs):
             in_idx = idxs[i]
             if in_idx < 0:
-                continue  # sentinel — layer absent for this state
-            start_vis, _, dur = _slot(st)
-            filters.append(_filter_alpha_fade_prep(
-                in_idx=in_idx, out_tag=f"{tag_prefix}{i}",
-                start_vis=start_vis, dur=dur, transition_s=transition_s,
+                continue
+            start_vis, end_vis, dur = _slot(st)
+            kwargs: dict = dict(
+                in_idx=in_idx, state_idx=i,
+                start_vis=start_vis, end_vis=end_vis, dur=dur,
+                transition_s=transition_s,
                 suppress_in_fade=(st.start_s <= 0.001),
-            ))
+                tag_prefix=tag_prefix,
+            )
+            if kind in ("slide_left", "slide_right"):
+                kwargs["canvas_w"] = canvas_size[0]
+            elif kind == "slide_down":
+                kwargs["canvas_h"] = canvas_size[1]
+            tg = factory(**kwargs)  # type: ignore[operator]
+            filters.append(tg.prep)
+            layer_graphs[(tag_prefix, i)] = tg
 
     # Z-order chain: bg → left_card → right_card → speaker → caption → models_row → cta
     cur = "bg"
 
-    def _overlay_chain(tag_prefix: str, idxs: tuple[int, ...], cur_tag: str, last: bool) -> str:
+    def _overlay_chain_directional(
+        tag_prefix: str, idxs: tuple[int, ...], cur_tag: str, last: bool,
+    ) -> str:
         nonlocal filters
-        for i, st in enumerate(state_specs):
+        for i, _st in enumerate(state_specs):
             if idxs[i] < 0:
                 continue
-            en_start, en_end, _ = _slot(st)
+            tg = layer_graphs[(tag_prefix, i)]
             nxt = f"v{tag_prefix}{i}"
+            xy_clause = ""
+            if tg.overlay_x_expr != "0" or tg.overlay_y_expr != "0":
+                xy_clause = f":x='{tg.overlay_x_expr}':y='{tg.overlay_y_expr}'"
             filters.append(
-                f"[{cur_tag}][{tag_prefix}{i}]overlay="
-                f"enable='between(t,{en_start:.3f},{en_end:.3f})':format=auto[{nxt}]"
+                f"[{cur_tag}]{tg.prep_tag}overlay="
+                f"enable='{tg.enable}'{xy_clause}:format=auto[{nxt}]"
             )
             cur_tag = nxt
         if last:
-            # Rename the last produced tag to "vout"
             last_filter = filters[-1]
             filters[-1] = last_filter.rsplit(f"[{cur_tag}]", 1)[0] + "[vout]"
             cur_tag = "vout"
         return cur_tag
 
     # bg → left_card layers
-    cur = _overlay_chain("lc", inputs.left_card_idxs, cur, last=False)
+    cur = _overlay_chain_directional("lc", inputs.left_card_idxs, cur, last=False)
     # → right_card
-    cur = _overlay_chain("rc", inputs.right_card_idxs, cur, last=False)
+    cur = _overlay_chain_directional("rc", inputs.right_card_idxs, cur, last=False)
     # → speaker
     filters.append(f"[{cur}][{inputs.speaker_idx}:v]overlay=format=auto[withSpk]")
     cur = "withSpk"
     # → caption
-    cur = _overlay_chain("cap", inputs.caption_idxs, cur, last=False)
+    cur = _overlay_chain_directional("cap", inputs.caption_idxs, cur, last=False)
     # → models_row
-    cur = _overlay_chain("mr", inputs.models_row_idxs, cur, last=False)
+    cur = _overlay_chain_directional("mr", inputs.models_row_idxs, cur, last=False)
     # → cta (final layer; rename last tag to vout)
     if any(idx >= 0 for idx in inputs.cta_idxs):
-        cur = _overlay_chain("cta", inputs.cta_idxs, cur, last=True)
+        cur = _overlay_chain_directional("cta", inputs.cta_idxs, cur, last=True)
     else:
         # No outro state — rename the last produced overlay's output to vout.
         last_filter = filters[-1]
