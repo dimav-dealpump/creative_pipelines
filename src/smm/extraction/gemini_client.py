@@ -13,6 +13,7 @@ raises immediately so auth / bad-prompt failures don't burn three attempts.
 """
 from __future__ import annotations
 
+import logging
 import time
 from typing import Callable
 
@@ -21,6 +22,7 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai.types import HttpOptions
 
+_log = logging.getLogger("smm.extract")
 
 MAX_RETRIES = 3
 RETRY_BASE_DELAY_S = 1.0
@@ -88,6 +90,10 @@ class GeminiClient:
         last_exc: BaseException | None = None
         for attempt in range(MAX_RETRIES):
             try:
+                _log.info(
+                    "gemini_call model=%s attempt=%d/%d",
+                    self.model, attempt + 1, MAX_RETRIES,
+                )
                 response = client.models.generate_content(
                     model=self.model,
                     contents=user,
@@ -105,10 +111,25 @@ class GeminiClient:
                     # contract. Catches google.genai.errors.APIError (Exception
                     # subclass, NOT RuntimeError), httpx.HTTPError, timeouts, and
                     # any other unexpected raise.
+                    if attempt + 1 == MAX_RETRIES:
+                        _log.error(
+                            "gemini retries exhausted (%d/%d): %s: %s",
+                            attempt + 1, MAX_RETRIES, type(e).__name__, e,
+                        )
+                    else:
+                        _log.warning(
+                            "gemini non-retryable error: %s: %s",
+                            type(e).__name__, e,
+                        )
                     raise RuntimeError(
                         f"Gemini transport error: {type(e).__name__}: {e}"
                     ) from e
-                self._sleep_fn(RETRY_BASE_DELAY_S * (2 ** attempt))
+                delay = RETRY_BASE_DELAY_S * (2 ** attempt)
+                _log.warning(
+                    "gemini retryable error (attempt %d/%d): %s: %s — sleeping %.1fs",
+                    attempt + 1, MAX_RETRIES, type(e).__name__, e, delay,
+                )
+                self._sleep_fn(delay)
         else:  # pragma: no cover — loop always breaks or raises above
             raise RuntimeError(
                 f"Gemini transport error after {MAX_RETRIES} attempts: {last_exc}"
