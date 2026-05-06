@@ -10,11 +10,16 @@ FIXTURE_DIR = Path(__file__).parent / "fixtures" / "smm"
 
 
 def test_build_system_prompt_includes_all_palette_colors():
+    """Every palette color appears as a `- name` bullet in the canonical list.
+
+    The bullet form (vs. raw substring) prevents a false pass when a color
+    appears elsewhere as part of a longer word (e.g. 'caramelize').
+    """
     from smm.extraction.prompts import build_system_prompt
     palette = load_palette()
     prompt = build_system_prompt(palette)
     for color in palette:
-        assert color in prompt, f"system prompt missing palette color {color!r}"
+        assert f"- {color}" in prompt, f"system prompt missing palette color {color!r}"
 
 
 def test_build_system_prompt_describes_output_schema():
@@ -88,11 +93,3 @@ def test_format_user_prompt_collapses_multiline_cue_text():
         raise AssertionError("no [1] line found in user prompt")
 
 
-def test_system_prompt_lists_new_palette_colors():
-    """FB1: build_system_prompt must inject every palette key into the
-    canonical color list — including the demo-run vocabulary."""
-    from smm.extraction.prompts import build_system_prompt
-    from smm.pantone import load_palette
-    sp = build_system_prompt(load_palette())
-    for name in ("caramel", "olive", "mustard", "blush", "terracotta"):
-        assert f"- {name}" in sp, f"system prompt missing color: {name}"

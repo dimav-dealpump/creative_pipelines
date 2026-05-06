@@ -337,8 +337,14 @@ def test_palette_includes_demo_run_vocabulary():
 
 
 def test_palette_hex_codes_are_well_formed():
-    """Every palette entry maps to a 6-hex-char string starting with '#'."""
+    """Every palette entry maps to a lowercase '#rrggbb' string with valid hex digits.
+
+    Without the int(..., 16) check the assertion would accept malformed values
+    like '#zzzzzz' as long as len == 7 — the test name implies a stronger
+    contract than that.
+    """
+    import re
     palette = load_palette()
-    bad = {k: palette[k] for k in palette
-           if not (isinstance(palette[k], str) and palette[k].startswith("#") and len(palette[k]) == 7)}
+    pattern = re.compile(r"^#[0-9a-f]{6}$")
+    bad = {k: palette[k] for k in palette if not pattern.fullmatch(palette[k])}
     assert not bad, f"palette entries with malformed hex: {bad}"
