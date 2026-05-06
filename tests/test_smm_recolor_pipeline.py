@@ -120,9 +120,8 @@ def test_recolor_writes_manifest_entry_with_correct_metadata(tmp_path):
     """Single fresh recolor → cache row with base, contrast, src_idx, prompt_version.
 
     Also exercises the `palette` hex-substitution path: when palette hex is
-    available, both color tokens in the prompt carry their `#rrggbb` anchor
-    so Gemini gets an unambiguous color reference (vs. interpreting the bare
-    color name).
+    available, both color tokens in the prompt are substituted as `#rrggbb`
+    only (no name) so Gemini gets a single unambiguous color anchor (FB5).
     """
     cache_dir = tmp_path / "cache"
     sources = _make_source_pool(tmp_path, 1)

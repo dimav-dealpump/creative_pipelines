@@ -106,6 +106,12 @@ def _format_color_display(name: str, palette_hex: str | None) -> str:
     dropped because they introduce training-distribution ambiguity (e.g. "red"
     in Gemini's prior may not match the SMM palette's #d01c1f).
     Without hex (e.g. tests pass a stub palette without the key): just the name.
+
+    Note: unlike v1 (which combined name and hex as "name (#rrggbb)"), v2
+    returns hex alone when available — names are intentionally dropped from
+    the prompt. Falsy palette_hex (None or empty string) falls through to the
+    name as a safety net for partial palettes; in production the SMM palette
+    dict always maps every key to a real `#rrggbb` value.
     """
     if palette_hex:
         return palette_hex
