@@ -693,3 +693,88 @@ def test_compose_sfx_enabled_empty_library_raises_compositor_error(
             out=tmp_path / "o.mp4",
         )
     assert fake_subproc.calls == [], "ffmpeg invoked despite SFX failure"
+
+
+# ---------------------------------------------------------------------------
+# T5: TransitionGraph dataclass + 4 factory functions
+# ---------------------------------------------------------------------------
+
+def test_transition_graph_dataclass_shape():
+    from smm.compositor.ffmpeg_graph import TransitionGraph
+    tg = TransitionGraph(
+        prep="[3:v]format=rgba,setpts=PTS+0.000/TB[lc0]",
+        prep_tag="[lc0]",
+        overlay_x_expr="0",
+        overlay_y_expr="0",
+        enable="between(t,0.000,2.378)",
+    )
+    assert tg.prep_tag == "[lc0]"
+    # frozen
+    import dataclasses
+    assert dataclasses.is_dataclass(tg)
+
+
+def test_filter_alpha_fade_returns_transition_graph():
+    from smm.compositor.ffmpeg_graph import _filter_alpha_fade
+    tg = _filter_alpha_fade(
+        in_idx=3, state_idx=1,
+        start_vis=1.978, end_vis=4.556, dur=2.578, transition_s=0.4,
+        suppress_in_fade=False,
+    )
+    # prep contains fade-in, fade-out, setpts, and the lc1-style tag form
+    assert "fade=t=in:st=0:d=0.4:alpha=1" in tg.prep
+    assert "fade=t=out" in tg.prep
+    assert "setpts=PTS+1.978/TB" in tg.prep
+    assert tg.overlay_x_expr == "0"
+    assert tg.overlay_y_expr == "0"
+    assert tg.enable == "between(t,1.978,4.556)"
+
+
+def test_filter_alpha_fade_suppresses_in_fade_for_first_state():
+    from smm.compositor.ffmpeg_graph import _filter_alpha_fade
+    tg = _filter_alpha_fade(
+        in_idx=2, state_idx=0,
+        start_vis=0.0, end_vis=2.378, dur=2.378, transition_s=0.4,
+        suppress_in_fade=True,
+    )
+    assert "fade=t=in" not in tg.prep
+    assert "fade=t=out" in tg.prep
+
+
+def test_filter_slide_left_uses_x_expr_and_skips_alpha_fade():
+    from smm.compositor.ffmpeg_graph import _filter_slide_left
+    tg = _filter_slide_left(
+        in_idx=4, state_idx=2,
+        start_vis=4.156, end_vis=6.734, dur=2.578, transition_s=0.4,
+        canvas_w=1080, suppress_in_fade=False,
+    )
+    # No alpha fade in prep — motion replaces fade for energy
+    assert "fade=t=in" not in tg.prep
+    assert "fade=t=out" not in tg.prep
+    assert "format=rgba" in tg.prep
+    assert "setpts=PTS+4.156/TB" in tg.prep
+    # Direction: enters from -W, exits to -W
+    assert "-1080" in tg.overlay_x_expr or "-W" in tg.overlay_x_expr or "-w" in tg.overlay_x_expr.lower()
+    assert tg.overlay_y_expr == "0"
+
+
+def test_filter_slide_right_mirrors_slide_left():
+    from smm.compositor.ffmpeg_graph import _filter_slide_right
+    tg = _filter_slide_right(
+        in_idx=5, state_idx=2,
+        start_vis=4.156, end_vis=6.734, dur=2.578, transition_s=0.4,
+        canvas_w=1080, suppress_in_fade=False,
+    )
+    assert "1080" in tg.overlay_x_expr  # enters from +W or exits to +W
+    assert tg.overlay_y_expr == "0"
+
+
+def test_filter_slide_down_uses_y_expr():
+    from smm.compositor.ffmpeg_graph import _filter_slide_down
+    tg = _filter_slide_down(
+        in_idx=6, state_idx=2,
+        start_vis=4.156, end_vis=6.734, dur=2.578, transition_s=0.4,
+        canvas_h=1920, suppress_in_fade=False,
+    )
+    assert tg.overlay_x_expr == "0"
+    assert "1920" in tg.overlay_y_expr  # exits downward off the bottom

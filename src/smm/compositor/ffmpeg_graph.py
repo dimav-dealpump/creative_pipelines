@@ -118,6 +118,155 @@ def _filter_alpha_fade_prep(
     )
 
 
+@dataclass(frozen=True)
+class TransitionGraph:
+    """Per-element-per-state filter pieces produced by a transition factory.
+
+    `prep` is appended to the prep section of build_filter_complex.
+    `overlay_x_expr` and `overlay_y_expr` populate the overlay step's
+    `x=<expr>` and `y=<expr>` for this layer's enable window. `enable`
+    is the `between(t,…)` expression for the overlay's enable= clause.
+    """
+    prep: str
+    prep_tag: str
+    overlay_x_expr: str
+    overlay_y_expr: str
+    enable: str
+
+
+def _filter_alpha_fade(
+    in_idx: int, state_idx: int, *,
+    start_vis: float, end_vis: float, dur: float, transition_s: float,
+    suppress_in_fade: bool = False,
+    tag_prefix: str = "lay",
+) -> TransitionGraph:
+    """Alpha cross-fade factory. Preserves today's exact behavior."""
+    out_tag = f"{tag_prefix}{state_idx}"
+    prep = _filter_alpha_fade_prep(
+        in_idx=in_idx, out_tag=out_tag,
+        start_vis=start_vis, dur=dur, transition_s=transition_s,
+        suppress_in_fade=suppress_in_fade,
+    )
+    return TransitionGraph(
+        prep=prep,
+        prep_tag=f"[{out_tag}]",
+        overlay_x_expr="0",
+        overlay_y_expr="0",
+        enable=f"between(t,{start_vis:.3f},{end_vis:.3f})",
+    )
+
+
+def _filter_slide_left(
+    in_idx: int, state_idx: int, *,
+    start_vis: float, end_vis: float, dur: float, transition_s: float,
+    canvas_w: int,
+    suppress_in_fade: bool = False,  # kept for signature symmetry; unused (slides have no fade)
+    tag_prefix: str = "lay",
+) -> TransitionGraph:
+    """Slide-left factory.
+
+    Layer enters from x=-W to x=0 over [start_vis, start_vis+transition_s];
+    holds at x=0 mid-state; exits from x=0 to x=-W over
+    [end_vis-transition_s, end_vis].
+    """
+    out_tag = f"{tag_prefix}{state_idx}"
+    prep = (
+        f"[{in_idx}:v]format=rgba,setpts=PTS+{start_vis:.3f}/TB[{out_tag}]"
+    )
+    in_end = start_vis + transition_s
+    out_start = end_vis - transition_s
+    # x ramp: enter from -W at start_vis, hit 0 at in_end, hold, ramp to -W by end_vis.
+    x_expr = (
+        f"if(lt(t,{in_end:.3f}),"
+        f"-{canvas_w}+{canvas_w}*(t-{start_vis:.3f})/{transition_s},"
+        f"if(gt(t,{out_start:.3f}),"
+        f"-{canvas_w}*(t-{out_start:.3f})/{transition_s},"
+        f"0))"
+    )
+    return TransitionGraph(
+        prep=prep,
+        prep_tag=f"[{out_tag}]",
+        overlay_x_expr=x_expr,
+        overlay_y_expr="0",
+        enable=f"between(t,{start_vis:.3f},{end_vis:.3f})",
+    )
+
+
+def _filter_slide_right(
+    in_idx: int, state_idx: int, *,
+    start_vis: float, end_vis: float, dur: float, transition_s: float,
+    canvas_w: int,
+    suppress_in_fade: bool = False,
+    tag_prefix: str = "lay",
+) -> TransitionGraph:
+    """Slide-right factory: mirror of slide_left across the canvas y-axis.
+
+    Enters from +W, holds at 0, exits to +W.
+    """
+    out_tag = f"{tag_prefix}{state_idx}"
+    prep = (
+        f"[{in_idx}:v]format=rgba,setpts=PTS+{start_vis:.3f}/TB[{out_tag}]"
+    )
+    in_end = start_vis + transition_s
+    out_start = end_vis - transition_s
+    x_expr = (
+        f"if(lt(t,{in_end:.3f}),"
+        f"{canvas_w}-{canvas_w}*(t-{start_vis:.3f})/{transition_s},"
+        f"if(gt(t,{out_start:.3f}),"
+        f"{canvas_w}*(t-{out_start:.3f})/{transition_s},"
+        f"0))"
+    )
+    return TransitionGraph(
+        prep=prep,
+        prep_tag=f"[{out_tag}]",
+        overlay_x_expr=x_expr,
+        overlay_y_expr="0",
+        enable=f"between(t,{start_vis:.3f},{end_vis:.3f})",
+    )
+
+
+def _filter_slide_down(
+    in_idx: int, state_idx: int, *,
+    start_vis: float, end_vis: float, dur: float, transition_s: float,
+    canvas_h: int,
+    suppress_in_fade: bool = False,
+    tag_prefix: str = "lay",
+) -> TransitionGraph:
+    """Slide-down factory.
+
+    Enters from y=-H (above canvas), holds at y=0 mid-state, exits to y=+H
+    (off bottom). Matches FB6's "model row slides down off the bottom" intent.
+    """
+    out_tag = f"{tag_prefix}{state_idx}"
+    prep = (
+        f"[{in_idx}:v]format=rgba,setpts=PTS+{start_vis:.3f}/TB[{out_tag}]"
+    )
+    in_end = start_vis + transition_s
+    out_start = end_vis - transition_s
+    y_expr = (
+        f"if(lt(t,{in_end:.3f}),"
+        f"-{canvas_h}+{canvas_h}*(t-{start_vis:.3f})/{transition_s},"
+        f"if(gt(t,{out_start:.3f}),"
+        f"{canvas_h}*(t-{out_start:.3f})/{transition_s},"
+        f"0))"
+    )
+    return TransitionGraph(
+        prep=prep,
+        prep_tag=f"[{out_tag}]",
+        overlay_x_expr="0",
+        overlay_y_expr=y_expr,
+        enable=f"between(t,{start_vis:.3f},{end_vis:.3f})",
+    )
+
+
+_TRANSITION_FACTORIES: dict[str, object] = {
+    "alpha_fade": _filter_alpha_fade,
+    "slide_left": _filter_slide_left,
+    "slide_right": _filter_slide_right,
+    "slide_down": _filter_slide_down,
+}
+
+
 def build_filter_complex(
     state_specs: list[StateSpec],
     inputs: FilterInputs,
