@@ -100,7 +100,7 @@ def test_render_pipeline_caption_y_formula():
 def test_render_brief_calls_recolor_fn_for_each_non_outro_state(
     monkeypatch, tmp_path,
 ):
-    """Default path: recolor_fn is called for each non-outro state with (base, contrast, 4)."""
+    """Default path: recolor_fn is called for each non-outro state with (base, contrast, model_pool_size)."""
     import smm.render_pipeline as rp
 
     captured_calls = []
@@ -138,11 +138,13 @@ def test_render_brief_calls_recolor_fn_for_each_non_outro_state(
         recolor_fn=stub_recolor,
     )
     # Sample brief: 2 segments × 2 halves = 4 non-outro states
+    from smm.brief import CompositorConfig
+    expected_pool_size = CompositorConfig().model_pool_size
     assert len(captured_calls) == 4
-    assert captured_calls[0] == ("red", "black", 4)
-    assert captured_calls[1] == ("red", "cream", 4)
-    assert captured_calls[2] == ("pink", "white", 4)
-    assert captured_calls[3] == ("pink", "navy", 4)
+    assert captured_calls[0] == ("red", "black", expected_pool_size)
+    assert captured_calls[1] == ("red", "cream", expected_pool_size)
+    assert captured_calls[2] == ("pink", "white", expected_pool_size)
+    assert captured_calls[3] == ("pink", "navy", expected_pool_size)
     # render_front_state received the recolored paths, not the random pool
     for cuts in captured_cutouts:
         assert all("recolored_" in p.name for p in cuts)

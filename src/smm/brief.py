@@ -96,6 +96,7 @@ class CompositorConfig:
     transitions: TransitionsConfig = field(default_factory=TransitionsConfig)
     sfx: SfxConfig = field(default_factory=SfxConfig)
     transition_s: float = 0.4
+    model_pool_size: int = 12  # FB3: per-segment cutout pool size; 4 are sampled.
 
 
 @dataclass
@@ -141,6 +142,7 @@ def _brief_from_dict(d: dict) -> Brief:
         transitions=TransitionsConfig(**comp_d.get("transitions", {})),
         sfx=SfxConfig(**comp_d.get("sfx", {})),
         transition_s=float(comp_d.get("transition_s", 0.4)),
+        model_pool_size=int(comp_d.get("model_pool_size", 12)),
     )
     trim = TrimConfig(**d["trim"]) if d.get("trim") else None
     outro_d = d.get("outro")

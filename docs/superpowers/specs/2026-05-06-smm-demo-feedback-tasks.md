@@ -27,6 +27,8 @@ Companion to `2026-05-06-smm-end-to-end-demo-findings.md` which captured the *bu
 
 **Open question.** Do all expanded colors need a real Pantone-style card, or can we use plain swatches? Pantone-licensed colors have legal nuance.
 
+**Cost note (post-FB1 + FB5 landing — bundle merged 2026-05-06).** With the palette at 29 entries and `_PROMPT_VERSION` bumped 1→2, the recolor cache is fully invalidated and the worst-case cold-fill is 29·28÷2 = 406 (base, contrast) pairs × ~$0.48/pair (Gemini × 12 cutouts under FB3's pool warming) ≈ **$195** if every pair is touched. Realistic per-brief cost stays ~$2 (a single brief touches ≤ 4 pairs). The $32 figure that appears in FB3's "Cost note" below refers to the *original 12-color palette* and is no longer the right ceiling.
+
 ---
 
 ## FB2 — Avatar speaks too slowly; need a speed-up step

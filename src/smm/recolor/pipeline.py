@@ -38,17 +38,22 @@ from smm.source_prep.matte import matte_image
 _log = logging.getLogger("smm.recolor")
 
 
-_PROMPT_VERSION: int = 1
+_PROMPT_VERSION: int = 2
 """Bump when the prompt template below changes.
 
 Older cache entries remain on disk (they are not auto-pruned), but
 RecolorCache.lookup filters them out. To roll back, re-set the constant.
+
+History:
+- v1: name + hex anchor format ("blue (#0053a0)").
+- v2 (FB5, 2026-05-06): hex-only format ("the color #0053a0") to drop name
+  ambiguity. See docs/superpowers/specs/2026-05-06-smm-demo-feedback-tasks.md.
 """
 
 
 _PROMPT_TEMPLATE = (
-    "Recolor this person's outfit to {base_display} top with "
-    "{contrast_display} accents. Preserve the pose, face, hair, body, and "
+    "Recolor this person's outfit to a top in the color {base_display} with "
+    "accents in {contrast_display}. Preserve the pose, face, hair, body, and "
     "background transparency. Photorealistic, fashion editorial style."
 )
 
@@ -97,11 +102,19 @@ def _list_default_source_cutouts() -> list[Path]:
 def _format_color_display(name: str, palette_hex: str | None) -> str:
     """Build the substitution string for {base_display} / {contrast_display}.
 
-    With hex available: 'red (#d01c1f)' — gives Gemini an unambiguous anchor.
-    Without (e.g. tests pass a stub palette): just the name.
+    With hex available: '#d01c1f' — Gemini's only color anchor. Names are
+    dropped because they introduce training-distribution ambiguity (e.g. "red"
+    in Gemini's prior may not match the SMM palette's #d01c1f).
+    Without hex (e.g. tests pass a stub palette without the key): just the name.
+
+    Note: unlike v1 (which combined name and hex as "name (#rrggbb)"), v2
+    returns hex alone when available — names are intentionally dropped from
+    the prompt. Falsy palette_hex (None or empty string) falls through to the
+    name as a safety net for partial palettes; in production the SMM palette
+    dict always maps every key to a real `#rrggbb` value.
     """
     if palette_hex:
-        return f"{name} ({palette_hex})"
+        return palette_hex
     return name
 
 

@@ -120,9 +120,8 @@ def test_recolor_writes_manifest_entry_with_correct_metadata(tmp_path):
     """Single fresh recolor → cache row with base, contrast, src_idx, prompt_version.
 
     Also exercises the `palette` hex-substitution path: when palette hex is
-    available, both color tokens in the prompt carry their `#rrggbb` anchor
-    so Gemini gets an unambiguous color reference (vs. interpreting the bare
-    color name).
+    available, both color tokens in the prompt are substituted as `#rrggbb`
+    only (no name) so Gemini gets a single unambiguous color anchor (FB5).
     """
     cache_dir = tmp_path / "cache"
     sources = _make_source_pool(tmp_path, 1)
@@ -146,12 +145,12 @@ def test_recolor_writes_manifest_entry_with_correct_metadata(tmp_path):
     assert row.prompt_version == _PROMPT_VERSION
     assert row.rematted is True
     assert row.gemini_model  # non-empty string
-    # Prompt was substituted with both color names AND their hex anchors.
+    # FB5: prompt was substituted with hex codes only (no color names).
     prompt = gemini.calls[0]["prompt"]
-    assert "blue" in prompt.lower()
-    assert "white" in prompt.lower()
     assert "#0053a0" in prompt
     assert "#ffffff" in prompt
+    assert "blue" not in prompt.lower()
+    assert "white" not in prompt.lower()
 
 
 def test_recolor_rematte_called_before_cache_write(tmp_path):
@@ -254,3 +253,30 @@ def test_recolor_rematte_failure_raises_recolor_error(tmp_path):
             rematte_fn=boom_rematte,
         )
     assert RecolorCache(cache_dir).load() == []
+
+
+def test_recolor_prompt_uses_hex_codes_only_no_color_names(tmp_path):
+    """FB5: Gemini prompt must reference colors by hex code only.
+
+    Names are ambiguous (Gemini's training distribution may drift); hex codes are
+    canonical. Names appear nowhere in the substituted prompt — only the hex.
+    """
+    cache_dir = tmp_path / "cache"
+    sources = _make_source_pool(tmp_path, 1)
+    gemini = FakeGeminiClient()
+
+    recolor_for_segment(
+        "blue", "white", 1,
+        source_cutouts=sources,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        rematte_fn=_fake_rematte,
+        palette={"blue": "#0053a0", "white": "#ffffff"},
+    )
+    prompt = gemini.calls[0]["prompt"]
+    # Hex codes present
+    assert "#0053a0" in prompt
+    assert "#ffffff" in prompt
+    # Color names NOT present (case-insensitive)
+    assert "blue" not in prompt.lower()
+    assert "white" not in prompt.lower()

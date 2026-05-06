@@ -4,10 +4,10 @@ from smm.pantone import Palette, UnknownColorError, load_palette
 
 def test_load_palette_from_disk():
     p = load_palette()
-    # 12 colors carried over from the POC
+    # 29 colors: 12 original POC + 17 FB1 demo-run vocabulary
     assert "red" in p
     assert "burgundy" in p
-    assert len(p) == 12
+    assert len(p) == 29
 
 
 def test_palette_get_returns_hex():
@@ -32,10 +32,14 @@ def test_palette_contains():
 
 def test_palette_iter():
     p = load_palette()
-    assert sorted(p) == sorted([
-        "red", "pink", "blue", "yellow", "gray", "purple",
-        "black", "white", "cream", "navy", "brown", "burgundy",
-    ])
+    # Original 12 POC colors
+    original = {"red", "pink", "blue", "yellow", "gray", "purple",
+                "black", "white", "cream", "navy", "brown", "burgundy"}
+    # FB1 demo-run vocabulary (17 new entries)
+    fb1 = {"caramel", "beige", "olive", "mustard", "chocolate", "blush", "tan",
+           "sage", "coral", "teal", "mint", "charcoal", "peach", "lavender",
+           "mauve", "rust", "terracotta"}
+    assert set(p) == original | fb1
 
 
 def test_palette_explicit_path(tmp_path):

@@ -317,3 +317,61 @@ def test_model_row_config_defaults_match_spec():
     assert cfg.slot_h == 700
     assert cfg.overlap == 0.35
     assert cfg.y_offset == 60
+
+
+def test_palette_includes_demo_run_vocabulary():
+    """FB1: Palette must cover the avatar's actual vocabulary.
+
+    Without these entries, the LLM extractor silently substitutes (caramel→brown,
+    beige→cream, olive→???) so brief.yaml lies about what the audio says. The
+    full demo-run vocabulary is the floor; additional curated colors are fine.
+    """
+    palette = load_palette()
+    required = {
+        "caramel", "beige", "olive", "mustard", "chocolate", "blush", "tan",
+        "sage", "coral", "teal", "mint", "charcoal", "peach", "lavender",
+        "mauve", "rust", "terracotta",
+    }
+    missing = required - set(palette)
+    assert not missing, f"palette missing FB1 entries: {sorted(missing)}"
+
+
+def test_palette_hex_codes_are_well_formed():
+    """Every palette entry maps to a lowercase '#rrggbb' string with valid hex digits.
+
+    Without the int(..., 16) check the assertion would accept malformed values
+    like '#zzzzzz' as long as len == 7 — the test name implies a stronger
+    contract than that.
+    """
+    import re
+    palette = load_palette()
+    pattern = re.compile(r"^#[0-9a-f]{6}$")
+    bad = {k: palette[k] for k in palette if not pattern.fullmatch(palette[k])}
+    assert not bad, f"palette entries with malformed hex: {bad}"
+
+
+def test_brief_parses_model_pool_size_with_default():
+    """FB3: CompositorConfig.model_pool_size parses (and defaults to 12 if absent)."""
+    from smm.brief import CompositorConfig, _brief_from_dict
+    cfg = CompositorConfig()
+    assert cfg.model_pool_size == 12
+
+    # YAML round-trip: explicit value preserved
+    import yaml
+    minimal_yaml = """
+schema_version: 1
+source:
+  script: hi
+  heygen: {avatar_id: a, voice_id: v}
+  artifacts: {video_path: x.mp4, srt_path: x.srt, duration_s: 10.0}
+segments:
+  - cue_range: [1, 1]
+    base: red
+    halves:
+      - {contrast: black, adj: bold}
+      - {contrast: cream, adj: elegant}
+compositor:
+  model_pool_size: 8
+"""
+    brief = _brief_from_dict(yaml.safe_load(minimal_yaml))
+    assert brief.compositor.model_pool_size == 8
