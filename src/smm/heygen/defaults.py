@@ -13,8 +13,8 @@ API_BASE = "https://api.heygen.com"
 POLL_INTERVAL_S: float = 5.0
 POLL_TIMEOUT_S: float = 300.0  # 5 minutes per spec
 
-DEFAULT_AVATAR_ID: str | None = None
-DEFAULT_VOICE_ID: str | None = None
+DEFAULT_AVATAR_ID: str | None = "65ac669f59b74039b4f8b4d3be449eb4"
+DEFAULT_VOICE_ID: str | None = "cVt9hRERGtNvX8ClaADs"
 DEFAULT_ASPECT_RATIO: str = "9:16"
 DEFAULT_RESOLUTION: str = "1080p"
 
