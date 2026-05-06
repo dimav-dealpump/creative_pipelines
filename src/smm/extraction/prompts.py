@@ -21,8 +21,11 @@ for a social-media reel.
 A reel narrator describes color combinations (e.g. "Red with black feels bold, \
 but with cream, it feels elegant"). Each SRT cue (a chunk of subtitle text \
 roughly 2-5 seconds long) corresponds to one color segment. A segment names a \
-"base" color and two "halves" — each half pairs the base with a "contrast" \
-color and gives an adjective (e.g. "bold").
+"base" color and 1 or 2 "halves" — each half pairs the base with a "contrast" \
+color and gives an adjective (e.g. "bold"). Use 2 halves when the cue \
+mentions two distinct contrasts ("base + contrastA feels X, but with \
+contrastB it feels Y"); use 1 half for a single-contrast phrase ("base + \
+contrast looks adj").
 
 # Canonical color list (the ONLY valid color names)
 {color_list}
@@ -37,7 +40,6 @@ exactly. Do not paraphrase, lowercase variants only, no near-matches.
       "cue_range": [<int>, <int>],
       "base": "<color from list>",
       "halves": [
-        {{"contrast": "<color from list>", "adj": "<short adjective>"}},
         {{"contrast": "<color from list>", "adj": "<short adjective>"}}
       ]
     }}
@@ -54,7 +56,7 @@ exactly. Do not paraphrase, lowercase variants only, no near-matches.
 Split source text so each segment maps to one SRT cue.
 - Segments MUST be contiguous and non-overlapping. The first segment starts at cue 1. \
 Each subsequent segment starts at the previous segment's cue index + 1.
-- `halves` MUST contain exactly 2 entries.
+- `halves` MUST contain 1 or 2 entries (see Pipeline context above).
 - `adj` is a short evocative word from the script ("bold", "elegant", "soft"). \
 Free-form — not validated against any list.
 - If the script ends with a CTA / call-to-action that mentions no color (e.g. \

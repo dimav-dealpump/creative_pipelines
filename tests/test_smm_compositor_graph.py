@@ -71,6 +71,25 @@ def test_brief_to_state_specs_two_segments():
     assert s1.end_s == cues[0].end_s
 
 
+def test_brief_to_state_specs_single_half_segment_emits_one_state(tmp_path):
+    """A segment with halves length 1 emits ONE state (kind=halfA) spanning
+    the full cue range — no midpoint split."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    # collapse first segment to one half
+    brief.segments[0].halves = [brief.segments[0].halves[0]]
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    # seg0=1 state + seg1=2 states = 3 (no outro in fixture)
+    assert len(specs) == 3
+    assert specs[0].kind == "halfA"
+    # Span equals the full cue range (no midpoint split)
+    assert specs[0].start_s == cues[0].start_s
+    assert specs[0].end_s == cues[0].end_s
+    # second segment still split into halfA/halfB
+    assert specs[1].kind == "halfA"
+    assert specs[2].kind == "halfB"
+
+
 def test_brief_to_state_specs_with_outro_appends_outro_state(tmp_path):
     src = (FIX / "sample_brief.yaml").read_text()
     src += "\noutro:\n  cue_range: [3, 3]\n  text: hi\n  cta_subtitle: bye\n"
@@ -851,7 +870,7 @@ def test_build_filter_complex_caption_can_be_slide_left():
         transition_s=0.4, blur_sigma=24, fps=25,
     )
     # Caption layers (cap0..capN) should now have x= expressions like the cards
-    assert "x='if(lt(t" in out
+    assert "x='if(gt(t" in out
 
 
 def test_build_filter_complex_with_outro_state_alpha_fade(tmp_path):
@@ -911,7 +930,7 @@ def test_build_filter_complex_segment_boundary_slide_left(tmp_path):
     cta_overlay_segments = [seg for seg in out.split(";") if "[cta" in seg and "overlay=" in seg]
     assert cta_overlay_segments, "expected at least one cta overlay clause"
     for seg in cta_overlay_segments:
-        assert "x='if(lt(t" in seg, f"cta overlay should have slide_left x expr; got: {seg}"
+        assert "x='if(gt(t" in seg, f"cta overlay should have slide_left x expr; got: {seg}"
     # cta prep substring must NOT contain alpha-fade
     cta_prep_segments = [seg for seg in out.split(";") if seg.startswith("[") and "[cta" in seg and "format=rgba" in seg]
     assert cta_prep_segments

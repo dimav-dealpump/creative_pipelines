@@ -190,15 +190,13 @@ def _validate_segments(
     """Per-segment + cross-segment validation (palette, single-cue, ordering, no-overlap)."""
     prev_end = 0
     for i, seg in enumerate(segments):
-        # color membership (base) + halves length first so a 1-half segment
-        # with a bad contrast surfaces the structural error, not the palette one
         if seg.base not in palette:
             raise ExtractionError(
                 f"segment {i}: base color {seg.base!r} not in canonical palette"
             )
-        if len(seg.halves) != 2:
+        if not 1 <= len(seg.halves) <= 2:
             raise ExtractionError(
-                f"segment {i}: halves must be length 2; got {len(seg.halves)}"
+                f"segment {i}: halves must be length 1 or 2; got {len(seg.halves)}"
             )
         for j, h in enumerate(seg.halves):
             if h.contrast not in palette:

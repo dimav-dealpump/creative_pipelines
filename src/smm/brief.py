@@ -77,10 +77,13 @@ class Outro:
 
 @dataclass
 class ModelRowConfig:
-    slot_w: int = 460
-    slot_h: int = 700
-    overlap: float = 0.35
-    y_offset: int = 60
+    # Defaults bumped 2026-05-06 to the "big-centered" profile chosen via
+    # scripts/render_size_variants.py: ~+50% size, ~17.7% step between centers,
+    # row pushed below the caption with ~210 px clipping below canvas (intentional).
+    slot_w: int = 690
+    slot_h: int = 1050
+    overlap: float = 0.7235
+    y_offset: int = -210
 
 
 @dataclass
@@ -214,9 +217,9 @@ def validate_brief(
             raise BriefValidationError(
                 f"segment {i}: base color {seg.base!r} not in palette"
             )
-        if len(seg.halves) != 2:
+        if not 1 <= len(seg.halves) <= 2:
             raise BriefValidationError(
-                f"segment {i}: halves must be length 2 in v1; got {len(seg.halves)}"
+                f"segment {i}: halves must be length 1 or 2; got {len(seg.halves)}"
             )
         for j, h in enumerate(seg.halves):
             if h.contrast not in palette:

@@ -272,13 +272,43 @@ def test_extract_segments_running_to_end_no_outro_ok():
     assert result.outro is None
 
 
-def test_extract_halves_must_be_length_two():
+def test_extract_accepts_single_half_segment():
+    """Single-half segments (one contrast per cue) are valid post-FB6 follow-up."""
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    payload = _canned_with(
+        [
+            {"cue_range": [1, 1], "base": "red",
+             "halves": [{"contrast": "black", "adj": "bold"}]},
+        ],
+        outro={"cue_range": [2, 8], "text": "X", "cta_subtitle": "Y"},
+    )
+    llm = FakeLLMClient([payload])
+    result = extract("scr", cues, load_palette(), llm=llm)
+    assert len(result.segments[0].halves) == 1
+    assert result.segments[0].halves[0].contrast == "black"
+
+
+def test_extract_rejects_empty_halves():
     from smm.extraction import ExtractionError, extract
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
-    bad = _canned_with([
-        {"cue_range": [1, 1], "base": "red",
-         "halves": [{"contrast": "black", "adj": "bold"}]},  # only one half
-    ])
+    bad = _canned_with(
+        [{"cue_range": [1, 1], "base": "red", "halves": []}],
+        outro={"cue_range": [2, 8], "text": "X", "cta_subtitle": "Y"},
+    )
+    llm = FakeLLMClient([bad])
+    with pytest.raises(ExtractionError, match="halves"):
+        extract("scr", cues, load_palette(), llm=llm)
+
+
+def test_extract_rejects_three_halves():
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with(
+        [{"cue_range": [1, 1], "base": "red",
+          "halves": [{"contrast": "black", "adj": "x"}] * 3}],
+        outro={"cue_range": [2, 8], "text": "X", "cta_subtitle": "Y"},
+    )
     llm = FakeLLMClient([bad])
     with pytest.raises(ExtractionError, match="halves"):
         extract("scr", cues, load_palette(), llm=llm)

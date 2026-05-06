@@ -73,21 +73,33 @@ class FilterInputs:
 
 
 def brief_to_state_specs(brief: Brief, srt_cues: list[SrtCue]) -> list[StateSpec]:
-    """Brief.segments + SRT cues → flat list of StateSpec (halfA, halfB, ..., outro)."""
+    """Brief.segments + SRT cues → flat list of StateSpec (halfA, halfB, ..., outro).
+
+    A segment with a single half emits ONE state (kind=``halfA``) spanning the
+    full cue range. A segment with two halves emits TWO states split at the
+    midpoint (kinds=``halfA``, ``halfB``).
+    """
     specs: list[StateSpec] = []
     for seg in brief.segments:
         s, e = cue_range_to_seconds(seg.cue_range, srt_cues)
-        mid = (s + e) / 2
-        specs.append(StateSpec(
-            kind="halfA", start_s=s, end_s=mid,
-            base=seg.base, contrast=seg.halves[0].contrast,
-            adj=seg.halves[0].adj,
-        ))
-        specs.append(StateSpec(
-            kind="halfB", start_s=mid, end_s=e,
-            base=seg.base, contrast=seg.halves[1].contrast,
-            adj=seg.halves[1].adj,
-        ))
+        if len(seg.halves) == 1:
+            specs.append(StateSpec(
+                kind="halfA", start_s=s, end_s=e,
+                base=seg.base, contrast=seg.halves[0].contrast,
+                adj=seg.halves[0].adj,
+            ))
+        else:
+            mid = (s + e) / 2
+            specs.append(StateSpec(
+                kind="halfA", start_s=s, end_s=mid,
+                base=seg.base, contrast=seg.halves[0].contrast,
+                adj=seg.halves[0].adj,
+            ))
+            specs.append(StateSpec(
+                kind="halfB", start_s=mid, end_s=e,
+                base=seg.base, contrast=seg.halves[1].contrast,
+                adj=seg.halves[1].adj,
+            ))
     if brief.outro is not None:
         s, e = cue_range_to_seconds(brief.outro.cue_range, srt_cues)
         specs.append(StateSpec(
@@ -163,25 +175,21 @@ def _filter_slide_left(
     suppress_in_fade: bool = False,  # kept for signature symmetry; unused (slides have no fade)
     tag_prefix: str = "lay",
 ) -> TransitionGraph:
-    """Slide-left factory.
+    """Slide-left factory (exit-only).
 
-    Layer enters from x=-W to x=0 over [start_vis, start_vis+transition_s];
-    holds at x=0 mid-state; exits from x=0 to x=-W over
-    [end_vis-transition_s, end_vis].
+    Layer is in place at x=0 throughout [start_vis, end_vis-transition_s],
+    then exits from x=0 to x=-W over [end_vis-transition_s, end_vis]. No
+    entry animation — layer appears in place at start_vis.
     """
     out_tag = f"{tag_prefix}{state_idx}"
     prep = (
         f"[{in_idx}:v]format=rgba,setpts=PTS+{start_vis:.3f}/TB[{out_tag}]"
     )
-    in_end = start_vis + transition_s
     out_start = end_vis - transition_s
-    # x ramp: enter from -W at start_vis, hit 0 at in_end, hold, ramp to -W by end_vis.
     x_expr = (
-        f"if(lt(t,{in_end:.3f}),"
-        f"-{canvas_w}+{canvas_w}*(t-{start_vis:.3f})/{transition_s},"
         f"if(gt(t,{out_start:.3f}),"
         f"-{canvas_w}*(t-{out_start:.3f})/{transition_s},"
-        f"0))"
+        f"0)"
     )
     return TransitionGraph(
         prep=prep,
@@ -199,22 +207,20 @@ def _filter_slide_right(
     suppress_in_fade: bool = False,
     tag_prefix: str = "lay",
 ) -> TransitionGraph:
-    """Slide-right factory: mirror of slide_left across the canvas y-axis.
+    """Slide-right factory (exit-only).
 
-    Enters from +W, holds at 0, exits to +W.
+    Mirror of slide_left across the canvas y-axis. Holds at x=0, then exits
+    to x=+W over [end_vis-transition_s, end_vis].
     """
     out_tag = f"{tag_prefix}{state_idx}"
     prep = (
         f"[{in_idx}:v]format=rgba,setpts=PTS+{start_vis:.3f}/TB[{out_tag}]"
     )
-    in_end = start_vis + transition_s
     out_start = end_vis - transition_s
     x_expr = (
-        f"if(lt(t,{in_end:.3f}),"
-        f"{canvas_w}-{canvas_w}*(t-{start_vis:.3f})/{transition_s},"
         f"if(gt(t,{out_start:.3f}),"
         f"{canvas_w}*(t-{out_start:.3f})/{transition_s},"
-        f"0))"
+        f"0)"
     )
     return TransitionGraph(
         prep=prep,
@@ -232,23 +238,22 @@ def _filter_slide_down(
     suppress_in_fade: bool = False,
     tag_prefix: str = "lay",
 ) -> TransitionGraph:
-    """Slide-down factory.
+    """Slide-down factory (exit-only).
 
-    Enters from y=-H (above canvas), holds at y=0 mid-state, exits to y=+H
-    (off bottom). Matches FB6's "model row slides down off the bottom" intent.
+    Layer holds at y=0 throughout [start_vis, end_vis-transition_s], then
+    exits to y=+H (off bottom) over [end_vis-transition_s, end_vis]. No
+    entry animation — matches FB6's "appear in place, slide off bottom"
+    intent.
     """
     out_tag = f"{tag_prefix}{state_idx}"
     prep = (
         f"[{in_idx}:v]format=rgba,setpts=PTS+{start_vis:.3f}/TB[{out_tag}]"
     )
-    in_end = start_vis + transition_s
     out_start = end_vis - transition_s
     y_expr = (
-        f"if(lt(t,{in_end:.3f}),"
-        f"-{canvas_h}+{canvas_h}*(t-{start_vis:.3f})/{transition_s},"
         f"if(gt(t,{out_start:.3f}),"
         f"{canvas_h}*(t-{out_start:.3f})/{transition_s},"
-        f"0))"
+        f"0)"
     )
     return TransitionGraph(
         prep=prep,

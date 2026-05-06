@@ -125,9 +125,27 @@ def test_validate_brief_overlapping_segments_raises():
     assert "overlap" in str(exc.value).lower()
 
 
-def test_validate_brief_halves_length_must_be_two_in_v1():
+def test_validate_brief_accepts_single_half_segment():
     b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
-    b.segments[0].halves = [b.segments[0].halves[0]]  # only one half
+    b.segments[0].halves = [b.segments[0].halves[0]]  # collapse to length 1
+    # Should not raise — single-half segments are valid (one contrast per cue).
+    validate_brief(b, palette=load_palette(),
+                   srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
+
+
+def test_validate_brief_rejects_empty_halves():
+    b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
+    b.segments[0].halves = []
+    with pytest.raises(BriefValidationError) as exc:
+        validate_brief(b, palette=load_palette(),
+                       srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
+    assert "halves" in str(exc.value).lower()
+
+
+def test_validate_brief_rejects_three_halves():
+    b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
+    h = b.segments[0].halves[0]
+    b.segments[0].halves = [h, h, h]
     with pytest.raises(BriefValidationError) as exc:
         validate_brief(b, palette=load_palette(),
                        srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
@@ -311,12 +329,13 @@ def test_validate_brief_rejects_whitespace_only_adj():
 
 
 def test_model_row_config_defaults_match_spec():
-    """v1 of sub-spec 06: bigger model row (slot_w=460, slot_h=700, overlap=0.35, y_offset=60)."""
+    """Big-centered profile (2026-05-06): slot 690×1050, overlap 0.7235, y_offset -210.
+    Picked via scripts/render_size_variants.py."""
     cfg = ModelRowConfig()
-    assert cfg.slot_w == 460
-    assert cfg.slot_h == 700
-    assert cfg.overlap == 0.35
-    assert cfg.y_offset == 60
+    assert cfg.slot_w == 690
+    assert cfg.slot_h == 1050
+    assert cfg.overlap == 0.7235
+    assert cfg.y_offset == -210
 
 
 def test_palette_includes_demo_run_vocabulary():
