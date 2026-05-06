@@ -112,6 +112,79 @@ def test_gemini_client_wraps_sdk_exception_as_runtime_error():
             client.complete(system="s", user="u")
 
 
+def test_gemini_client_retries_503_then_succeeds():
+    """503 UNAVAILABLE retries up to MAX_RETRIES with 1s/2s exp backoff."""
+    from google.genai import errors as genai_errors
+
+    from smm.extraction.gemini_client import GeminiClient
+
+    err = genai_errors.APIError(503, {"error": {"message": "high demand"}})
+    ok_response = MagicMock()
+    ok_response.text = '{"ok": true}'
+    ok_response.candidates = [MagicMock()]
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = [err, err, ok_response]
+
+    sleeps: list[float] = []
+
+    with patch("smm.extraction.gemini_client.genai.Client",
+               return_value=mock_client):
+        client = GeminiClient(api_key="fake", sleep_fn=sleeps.append)
+        out = client.complete(system="s", user="u")
+
+    assert out == '{"ok": true}'
+    assert sleeps == [1.0, 2.0]
+    assert mock_client.models.generate_content.call_count == 3
+
+
+def test_gemini_client_does_not_retry_4xx_other_than_429():
+    """400/401/403 raise immediately without consuming retries."""
+    from google.genai import errors as genai_errors
+
+    from smm.extraction.gemini_client import GeminiClient
+
+    err = genai_errors.APIError(401, {"error": {"message": "unauthorized"}})
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = err
+
+    sleeps: list[float] = []
+
+    with patch("smm.extraction.gemini_client.genai.Client",
+               return_value=mock_client):
+        client = GeminiClient(api_key="fake", sleep_fn=sleeps.append)
+        with pytest.raises(RuntimeError, match="unauthorized"):
+            client.complete(system="s", user="u")
+
+    assert sleeps == []
+    assert mock_client.models.generate_content.call_count == 1
+
+
+def test_gemini_client_retries_exhausted_raises():
+    """All MAX_RETRIES attempts fail → wrap last exception as RuntimeError."""
+    from google.genai import errors as genai_errors
+
+    from smm.extraction.gemini_client import (
+        MAX_RETRIES, GeminiClient,
+    )
+
+    err = genai_errors.APIError(504, {"error": {"message": "deadline"}})
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = err
+
+    sleeps: list[float] = []
+
+    with patch("smm.extraction.gemini_client.genai.Client",
+               return_value=mock_client):
+        client = GeminiClient(api_key="fake", sleep_fn=sleeps.append)
+        with pytest.raises(RuntimeError, match="deadline"):
+            client.complete(system="s", user="u")
+
+    # Slept between attempts: MAX_RETRIES - 1 sleeps (none after final failure)
+    assert len(sleeps) == MAX_RETRIES - 1
+    assert mock_client.models.generate_content.call_count == MAX_RETRIES
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_EXTERNAL") != "1",
     reason="RUN_EXTERNAL=1 required for live Gemini call",

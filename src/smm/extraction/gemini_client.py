@@ -6,11 +6,39 @@ Uses `gemini-2.5-flash` with native JSON output mode (`response_mime_type:
 The system prompt is small (~1.5K tokens), so explicit context caching is
 unnecessary at the current call volume. Real API used only when explicitly
 invoked. Unit tests mock `genai.Client`.
+
+Transport-error retry mirrors `smm.recolor.gemini`: 3 attempts with 1s/2s
+exponential backoff on 429 + 5xx APIError + httpx.HTTPError. 4xx-other-than-429
+raises immediately so auth / bad-prompt failures don't burn three attempts.
 """
 from __future__ import annotations
 
+import time
+from typing import Callable
+
+import httpx
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai.types import HttpOptions
+
+
+MAX_RETRIES = 3
+RETRY_BASE_DELAY_S = 1.0
+assert MAX_RETRIES >= 1, "MAX_RETRIES must be >= 1; complete() relies on the loop running at least once"
+
+
+def _is_retryable_transport_error(exc: BaseException) -> bool:
+    """True for 429/5xx APIErrors and httpx network errors. False for 4xx auth/bad-request,
+    content-filter responses, and any error our own code raises after the SDK returns.
+
+    Assumes the SDK's own retry policy is off (the default with `HttpOptions(timeout=...)`
+    and no `retry_options`). If `retry_options` is ever enabled with `reraise=False`,
+    failures arrive as `tenacity.RetryError` — not handled here; revisit the predicate.
+    """
+    if isinstance(exc, genai_errors.APIError):
+        code = getattr(exc, "code", 0) or 0
+        return code == 429 or 500 <= code < 600
+    return isinstance(exc, httpx.HTTPError)
 
 
 def _default_api_key() -> str:
@@ -30,9 +58,11 @@ class GeminiClient:
         *,
         api_key: str | None = None,
         model: str | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
     ) -> None:
         self._api_key = api_key if api_key is not None else _default_api_key()
         self.model = model or self.DEFAULT_MODEL
+        self._sleep_fn = sleep_fn if sleep_fn is not None else time.sleep
         self._client: genai.Client | None = None
 
     def _get_client(self) -> genai.Client:
@@ -48,23 +78,41 @@ class GeminiClient:
         return self._client
 
     def complete(self, *, system: str, user: str) -> str:
-        """Call Gemini with system_instruction + user message. Return raw JSON text."""
+        """Call Gemini with system_instruction + user message. Return raw JSON text.
+
+        Retries 429/5xx transport errors up to MAX_RETRIES with exponential
+        backoff (1s, 2s). Wraps any final / non-retryable SDK error as
+        RuntimeError per LLMClient contract.
+        """
         client = self._get_client()
-        try:
-            response = client.models.generate_content(
-                model=self.model,
-                contents=user,
-                config={
-                    "system_instruction": system,
-                    "response_mime_type": "application/json",
-                    "temperature": 0.0,
-                },
+        last_exc: BaseException | None = None
+        for attempt in range(MAX_RETRIES):
+            try:
+                response = client.models.generate_content(
+                    model=self.model,
+                    contents=user,
+                    config={
+                        "system_instruction": system,
+                        "response_mime_type": "application/json",
+                        "temperature": 0.0,
+                    },
+                )
+                break
+            except Exception as e:
+                last_exc = e
+                if not _is_retryable_transport_error(e) or attempt + 1 == MAX_RETRIES:
+                    # Wrap any SDK / transport error as RuntimeError per LLMClient
+                    # contract. Catches google.genai.errors.APIError (Exception
+                    # subclass, NOT RuntimeError), httpx.HTTPError, timeouts, and
+                    # any other unexpected raise.
+                    raise RuntimeError(
+                        f"Gemini transport error: {type(e).__name__}: {e}"
+                    ) from e
+                self._sleep_fn(RETRY_BASE_DELAY_S * (2 ** attempt))
+        else:  # pragma: no cover — loop always breaks or raises above
+            raise RuntimeError(
+                f"Gemini transport error after {MAX_RETRIES} attempts: {last_exc}"
             )
-        except Exception as e:
-            # Wrap any SDK / transport error as RuntimeError per LLMClient contract.
-            # Catches google.genai.errors.APIError (Exception subclass, NOT RuntimeError),
-            # httpx.HTTPError, timeouts, and any other unexpected raise.
-            raise RuntimeError(f"Gemini transport error: {type(e).__name__}: {e}") from e
         if not response.candidates:
             raise RuntimeError(
                 "Gemini returned no candidates (possibly content filtered)"

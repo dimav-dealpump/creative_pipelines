@@ -43,6 +43,10 @@ class Settings(BaseSettings):
 
     openai_api_key: str = ""
     gemini_api_key: str = ""
+    # HeyGen API key — sourced via os.environ in smm.heygen._http; declared
+    # here only so Settings(.env) accepts the var without raising
+    # ValidationError(extra_forbidden).
+    heygen_api_key: str = ""
     llm_provider: str = "gemini"  # "gemini" or "openai"
     llm_model: str = ""  # empty = use provider default
     database_url: str = "postgresql://localhost:5432/creative_pipeline"
