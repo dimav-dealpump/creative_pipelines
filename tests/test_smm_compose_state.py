@@ -6,7 +6,7 @@ from PIL import Image
 
 from smm.overlays.compose_state import (
     StateSpec, render_caption, render_cta, render_models_row,
-    render_back_state, render_front_state, compute_model_row_step,
+    compute_model_row_step,
 )
 from smm.pantone import load_palette
 
@@ -49,34 +49,6 @@ def test_render_models_row_with_cutouts(tmp_path):
                             slot_w=360, slot_h=540, overlap=0.28, y_offset=20)
     assert img.size == (1080, 1920)
     # Has visible content
-    assert img.split()[-1].getextrema()[1] > 0
-
-
-def test_render_back_state_segment(tmp_path):
-    spec = StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
-                     base="red", contrast="black", adj="bold")
-    img = render_back_state(spec, palette=load_palette(),
-                            canvas_size=(1080, 1920))
-    assert img.mode == "RGBA"
-    assert img.size == (1080, 1920)
-
-
-def test_render_back_state_outro_is_transparent():
-    spec = StateSpec(kind="outro", start_s=27.0, end_s=33.0,
-                     base=None, contrast=None, adj=None)
-    img = render_back_state(spec, palette=load_palette(),
-                            canvas_size=(1080, 1920))
-    # All transparent
-    assert img.split()[-1].getextrema() == (0, 0)
-
-
-def test_render_front_state_outro_has_cta():
-    spec = StateSpec(kind="outro", start_s=27.0, end_s=33.0,
-                     base=None, contrast=None, adj=None)
-    img = render_front_state(spec, cutouts=[], palette=load_palette(),
-                             canvas_size=(1080, 1920),
-                             slot_w=360, slot_h=540, overlap=0.28, y_offset=20)
-    # CTA exists → non-transparent pixels exist
     assert img.split()[-1].getextrema()[1] > 0
 
 
@@ -179,12 +151,137 @@ def test_render_cta_custom_subtitle_changes_pixels():
     assert not np.array_equal(a, b), "subtitle parameter is being ignored"
 
 
-def test_render_front_state_rejects_empty_adj():
-    """Non-outro state with empty adj must raise ValueError, not AssertionError."""
-    spec = StateSpec(kind="halfA", start_s=0.0, end_s=1.0,
+def test_render_left_card_overlay_returns_rgba_canvas():
+    from smm.overlays.pantone_card import render_left_card_overlay
+    from smm.pantone import load_palette
+    pal = load_palette()
+    img = render_left_card_overlay(base="red", palette=pal, canvas_size=(1080, 1920))
+    assert img.size == (1080, 1920)
+    assert img.mode == "RGBA"
+    # Left card lives in the left half: at least one opaque pixel with x < W/2
+    bbox = img.getbbox()
+    assert bbox is not None, "left card should have non-transparent pixels"
+    cx_pixels = (bbox[0] + bbox[2]) / 2
+    assert cx_pixels < 1080 / 2, f"left card centroid {cx_pixels} should be in left half"
+
+
+def test_render_right_card_overlay_returns_rgba_canvas():
+    from smm.overlays.pantone_card import render_right_card_overlay
+    from smm.pantone import load_palette
+    pal = load_palette()
+    img = render_right_card_overlay(contrast="black", palette=pal, canvas_size=(1080, 1920))
+    assert img.size == (1080, 1920)
+    assert img.mode == "RGBA"
+    bbox = img.getbbox()
+    assert bbox is not None, "right card should have non-transparent pixels"
+    cx_pixels = (bbox[0] + bbox[2]) / 2
+    assert cx_pixels > 1080 / 2, f"right card centroid {cx_pixels} should be in right half"
+
+
+def test_render_left_card_state_outro_is_transparent():
+    from smm.overlays.compose_state import StateSpec, render_left_card_state
+    from smm.pantone import load_palette
+    pal = load_palette()
+    spec = StateSpec(kind="outro", start_s=0, end_s=1, base=None, contrast=None, adj=None)
+    img = render_left_card_state(spec, palette=pal, canvas_size=(1080, 1920))
+    assert img.size == (1080, 1920)
+    assert img.getbbox() is None  # fully transparent
+
+
+def test_render_right_card_state_outro_is_transparent():
+    from smm.overlays.compose_state import StateSpec, render_right_card_state
+    from smm.pantone import load_palette
+    pal = load_palette()
+    spec = StateSpec(kind="outro", start_s=0, end_s=1, base=None, contrast=None, adj=None)
+    img = render_right_card_state(spec, palette=pal, canvas_size=(1080, 1920))
+    assert img.getbbox() is None
+
+
+def test_render_caption_state_outro_is_transparent():
+    from smm.overlays.compose_state import StateSpec, render_caption_state
+    from smm.pantone import load_palette
+    pal = load_palette()
+    spec = StateSpec(kind="outro", start_s=0, end_s=1, base=None, contrast=None, adj=None)
+    img = render_caption_state(spec, palette=pal, canvas_size=(1080, 1920), caption_y=920)
+    assert img.getbbox() is None
+
+
+def test_render_caption_state_segment_pastes_caption_at_y():
+    from smm.overlays.compose_state import StateSpec, render_caption_state
+    from smm.pantone import load_palette
+    pal = load_palette()
+    spec = StateSpec(kind="halfA", start_s=0, end_s=2,
+                     base="red", contrast="black", adj="bold")
+    img = render_caption_state(spec, palette=pal, canvas_size=(1080, 1920), caption_y=900)
+    bbox = img.getbbox()
+    assert bbox is not None
+    # caption sits at caption_y..caption_y+~280
+    assert bbox[1] >= 900 - 5
+    assert bbox[3] <= 900 + 280 + 5
+
+
+def test_render_caption_state_rejects_empty_adj():
+    """Mirror of the deleted test_render_front_state_rejects_empty_adj.
+
+    Non-outro state with empty `adj` raises ValueError so the brief
+    extractor's empty-adj defense is preserved at the per-element layer.
+    """
+    from smm.overlays.compose_state import StateSpec, render_caption_state
+    from smm.pantone import load_palette
+    pal = load_palette()
+    spec = StateSpec(kind="halfA", start_s=0, end_s=2,
                      base="red", contrast="black", adj="")
-    palette = load_palette()
     with pytest.raises(ValueError, match="non-empty"):
-        render_front_state(spec, cutouts=[], palette=palette,
-                           canvas_size=(1080, 1920),
-                           slot_w=360, slot_h=540, overlap=0.28, y_offset=20)
+        render_caption_state(
+            spec, palette=pal, canvas_size=(1080, 1920), caption_y=920,
+        )
+
+
+def test_render_models_row_state_outro_is_transparent(tmp_path):
+    from smm.overlays.compose_state import StateSpec, render_models_row_state
+    spec = StateSpec(kind="outro", start_s=0, end_s=1, base=None, contrast=None, adj=None)
+    img = render_models_row_state(
+        spec, cutouts=[], canvas_size=(1080, 1920),
+        slot_w=460, slot_h=700, overlap=0.35, y_offset=60,
+    )
+    assert img.getbbox() is None
+
+
+def test_render_models_row_state_segment_with_cutouts(tmp_path):
+    from PIL import Image
+    from smm.overlays.compose_state import StateSpec, render_models_row_state
+    cutouts = []
+    for i in range(4):
+        p = tmp_path / f"c{i}.png"
+        Image.new("RGBA", (200, 400), (255, i * 60, 0, 255)).save(p)
+        cutouts.append(p)
+    spec = StateSpec(kind="halfA", start_s=0, end_s=2,
+                     base="red", contrast="black", adj="bold")
+    img = render_models_row_state(
+        spec, cutouts=cutouts, canvas_size=(1080, 1920),
+        slot_w=460, slot_h=700, overlap=0.35, y_offset=60,
+    )
+    bbox = img.getbbox()
+    assert bbox is not None
+    # Row is bottom-anchored: y_top = 1920 - 700 - 60 = 1160
+    assert bbox[1] >= 1160 - 5
+
+
+def test_render_cta_state_segment_is_transparent():
+    from smm.overlays.compose_state import StateSpec, render_cta_state
+    spec = StateSpec(kind="halfA", start_s=0, end_s=2,
+                     base="red", contrast="black", adj="bold")
+    img = render_cta_state(spec, canvas_size=(1080, 1920), cta_y=1380)
+    assert img.getbbox() is None
+
+
+def test_render_cta_state_outro_pastes_cta_at_y():
+    from smm.overlays.compose_state import StateSpec, render_cta_state
+    spec = StateSpec(kind="outro", start_s=0, end_s=1, base=None, contrast=None, adj=None)
+    img = render_cta_state(
+        spec, canvas_size=(1080, 1920), cta_y=1380,
+        cta_title="HELLO", cta_subtitle="WORLD",
+    )
+    bbox = img.getbbox()
+    assert bbox is not None
+    assert bbox[1] >= 1380 - 5

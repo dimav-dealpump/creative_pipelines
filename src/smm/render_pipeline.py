@@ -15,7 +15,7 @@ from typing import Callable
 from smm.brief import BriefValidationError, ModelRowConfig, load_brief, validate_brief
 from smm.compositor.ffmpeg_graph import brief_to_state_specs, compose
 from smm.heygen.srt import parse_srt
-from smm.overlays.compose_state import StateSpec, render_back_state, render_front_state
+from smm.overlays.compose_state import StateSpec
 from smm.pantone import load_palette
 from smm.paths import CUTOUTS_DIR, MATTED_MOV, OVERLAYS_DIR
 from smm.recolor import recolor_for_segment
