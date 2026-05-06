@@ -4,7 +4,7 @@
 **Module:** `src/smm/compositor/ffmpeg_graph.py` + `src/smm/compositor/sfx.py`
 **Replaces:** `scripts/build_color_combos_ffmpeg.py`
 **Roadmap reference:** R3 (bigger model row), R5 (transitions + SFX).
-**Status:** v1 implemented 2026-05-05 — see `docs/superpowers/specs/2026-05-05-smm-sub-spec-06-v1-scope.md`. Visual transition variety + light_leak deferred.
+**Status:** v1 implemented 2026-05-05 — see `docs/superpowers/specs/2026-05-05-smm-sub-spec-06-v1-scope.md`. R5 visual transition variety implemented 2026-05-06 (sub-spec 06b: 4 directional factories — slide_left, slide_right, slide_down, alpha_fade) — see `docs/superpowers/specs/2026-05-06-smm-sub-spec-06b-transitions.md`. light_leak still deferred.
 
 ## Goal
 
@@ -76,7 +76,7 @@ def compose(
 
 1. **Replace hardcoded SEGMENTS.** Read `brief.segments` and `brief.source.artifacts.srt_path`; resolve cue ranges to seconds via `heygen.srt.cue_range_to_seconds(cue_range, srt_cues)`.
 2. **Replace hardcoded model row sizing.** Read `brief.compositor.model_row` (`slot_w`, `slot_h`, `overlap`, `y_offset`).
-3. **Replace hardcoded transition.** Read `brief.compositor.transitions` to choose per-boundary filter chain. *(v1: schema fields parsed but informational only — visual transition variety deferred. See "v1 implementation" section below.)*
+3. **Replace hardcoded transition.** Read `brief.compositor.transitions` to choose per-element filter chain. **Per-element transitions** (FB6, sub-spec 06b). `Brief.compositor.transitions` is a per-element map: `left_card`, `right_card`, `model_row`, `caption`, `segment_boundary`. Each value must be one of `{"slide_left", "slide_right", "slide_down", "alpha_fade"}`. Defaults are all `"alpha_fade"` (today's behavior).
 4. **Add SFX mixing.** Read `brief.compositor.sfx`; mix whoosh samples at segment boundaries.
 
 ## R3 — bigger model row
@@ -93,11 +93,14 @@ Caption position must move up to avoid collision with the bigger model row. Rule
 
 ## R5 — transition variety + SFX
 
-**Visual transitions.** Two boundary types exist:
-- **Mid-segment (half→half within one segment):** uses `transitions.default` (`"alpha_fade"` by default — subtle, matches the POC).
-- **Segment→segment (or segment→outro):** uses `transitions.segment_boundary` (`"light_leak"` by default — more dramatic, signals a content shift).
+**Visual transitions.** `Brief.compositor.transitions` is a per-element map (FB6, sub-spec 06b). Each key controls one composited layer:
+- `left_card` — back-card on the left half.
+- `right_card` — back-card on the right half.
+- `model_row` — model cutout row overlay.
+- `caption` — caption text overlay.
+- `segment_boundary` — segment-to-segment (or segment-to-outro) boundary.
 
-Per-boundary override is not in v1; both kinds are global per reel. Implemented as named filter-chain factories:
+All default to `"alpha_fade"`. The obsolete `transitions.default` global field has been removed from the dataclass. Implemented as named filter-chain factories:
 
 ```python
 TRANSITIONS = {
@@ -154,7 +157,7 @@ tests/integration/test_compositor_render.py
 
 ## v1 implementation (2026-05-05)
 
-The v1 scope covers R3 (model row sizing) + SFX (audio mix only) + recolor wiring. Visual transition variety stays deferred. See `docs/superpowers/specs/2026-05-05-smm-sub-spec-06-v1-scope.md` for the brainstorm decisions.
+The v1 scope covers R3 (model row sizing) + SFX (audio mix only) + recolor wiring. Visual transition variety was deferred from v1 and implemented in sub-spec 06b (2026-05-06). See `docs/superpowers/specs/2026-05-05-smm-sub-spec-06-v1-scope.md` for the v1 brainstorm decisions.
 
 **Landed:**
 
@@ -171,9 +174,8 @@ The v1 scope covers R3 (model row sizing) + SFX (audio mix only) + recolor wirin
 
 **Deferred (future sub-spec):**
 
-- Visual transition variety (`slide_left`, `zoom_in`, `light_leak` factories).
-- Light_leak PNG asset sequence at `assets/smm/sfx/light_leak/*.png`.
-- Per-boundary transition override (currently global per reel).
+- `light_leak` transition factory (requires pre-rendered PNG sequence at `assets/smm/sfx/light_leak/*.png`).
+- `zoom_in` transition factory.
 - Variable `slot_count` in the model row.
 - Structural cache-key rework (`red__black/01.png` → `red__black__M-<model>__v<prompt_version>/01.png`).
 - Audio normalization on the SFX library (assume samples are pre-leveled).
