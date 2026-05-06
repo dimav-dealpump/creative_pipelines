@@ -91,6 +91,7 @@ source:
     avatar_id: "abc123"
     voice_id: "xyz789"
     aspect_ratio: "9:16"
+    speed: 1.0                  # FB2: HeyGen speech-rate multiplier; 1.0 = no change
   artifacts:                    # populated by HeyGen stage
     video_path: "assets/smm/runs/2026-04-30-color-combos/source.mp4"
     srt_path:   "assets/smm/runs/2026-04-30-color-combos/source.srt"
@@ -101,6 +102,7 @@ trim:                            # populated by silence-trim stage
   silence_threshold_db: -30
   silence_min_s: 0.4
   removed_total_s: 2.1
+  audio_speedup: 1.0            # FB2: post-trim atempo multiplier; range [1.0, 2.0]; 1.0 = no change
   trimmed_video_path: "assets/smm/runs/.../trimmed.mp4"
   retimed_srt_path:   "assets/smm/runs/.../trimmed.srt"
 
