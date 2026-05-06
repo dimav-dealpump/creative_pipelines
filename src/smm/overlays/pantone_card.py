@@ -1,8 +1,8 @@
-"""Pantone-style color card renderer + segment back overlay.
+"""Pantone-style color card renderer + per-element card overlays.
 
 `render_card` is ported from scripts/generate_pantone_card.py (visual design
-preserved). `render_segment_back_overlay` produces the two-card-on-canvas
-back layer used by the compositor.
+preserved). `render_left_card_overlay` and `render_right_card_overlay` produce
+single-card transparent canvases used as per-element layers by the compositor.
 """
 from __future__ import annotations
 
@@ -97,25 +97,20 @@ def _alpha_paste(base: Image.Image, top: Image.Image, xy: tuple[int, int]) -> No
     base.paste(top, xy, top if top.mode == "RGBA" else None)
 
 
-def render_segment_back_overlay(
+def render_left_card_overlay(
     *,
     base: str,
-    contrast: str,
     palette: Palette,
     canvas_size: tuple[int, int] = (1080, 1920),
     cards_dir: Path = CARDS_DIR,
     card_size: tuple[int, int] = (380, 530),
 ) -> Image.Image:
-    """Two cards (base left + slight CCW rotation, contrast right + slight CW)
-    on a transparent canvas. Validates colors against the palette.
+    """Left Pantone card on a transparent canvas. -3° rotation; same x/y placement
+    as the previous combined `render_segment_back_overlay`.
 
-    Reads pre-rendered `card_<name>.png` from cards_dir; if missing, falls
-    back to render_card() inline (slower but always works).
+    Validates `base` against the palette (raises UnknownColorError on miss).
     """
-    # Validate against palette (raises UnknownColorError on miss)
     base_hex = palette[base]
-    contrast_hex = palette[contrast]
-
     W, H = canvas_size
     canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     card_w, card_h = card_size
@@ -125,15 +120,40 @@ def render_segment_back_overlay(
         p = cards_dir / f"card_{name}.png"
         if p.exists():
             return Image.open(p).convert("RGBA").resize((card_w, card_h), Image.LANCZOS)
-        # fallback: render inline
-        rendered = render_card(hex_color, name.title(), size=(card_w, card_h))
-        return rendered.convert("RGBA")
+        return render_card(hex_color, name.title(), size=(card_w, card_h)).convert("RGBA")
 
     base_img = _load_or_render(base, base_hex)
     base_rot = base_img.rotate(-3, resample=Image.BICUBIC, expand=True)
     _alpha_paste(canvas, base_rot,
                  ((W // 2) - card_w - 60 - (base_rot.size[0] - card_w) // 2,
                   pad_top - (base_rot.size[1] - card_h) // 2))
+    return canvas
+
+
+def render_right_card_overlay(
+    *,
+    contrast: str,
+    palette: Palette,
+    canvas_size: tuple[int, int] = (1080, 1920),
+    cards_dir: Path = CARDS_DIR,
+    card_size: tuple[int, int] = (380, 530),
+) -> Image.Image:
+    """Right Pantone card on a transparent canvas. +4° rotation; same x/y
+    placement as the previous combined `render_segment_back_overlay`.
+
+    Validates `contrast` against the palette (raises UnknownColorError on miss).
+    """
+    contrast_hex = palette[contrast]
+    W, H = canvas_size
+    canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    card_w, card_h = card_size
+    pad_top = 80
+
+    def _load_or_render(name: str, hex_color: str) -> Image.Image:
+        p = cards_dir / f"card_{name}.png"
+        if p.exists():
+            return Image.open(p).convert("RGBA").resize((card_w, card_h), Image.LANCZOS)
+        return render_card(hex_color, name.title(), size=(card_w, card_h)).convert("RGBA")
 
     c_img = _load_or_render(contrast, contrast_hex)
     c_rot = c_img.rotate(4, resample=Image.BICUBIC, expand=True)

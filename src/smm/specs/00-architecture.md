@@ -125,7 +125,12 @@ outro:                           # optional
 
 compositor:
   model_row: { slot_w: 460, slot_h: 700, overlap: 0.35, y_offset: 60 }
-  transitions: { default: "alpha_fade", segment_boundary: "light_leak" }
+  transitions:
+    left_card: alpha_fade        # or slide_left
+    right_card: alpha_fade       # or slide_right
+    model_row: alpha_fade        # or slide_down
+    caption: alpha_fade
+    segment_boundary: alpha_fade
   sfx: { enabled: true, volume_db: -10 }
   transition_s: 0.4              # cross-fade duration in seconds (default 0.4)
 ```
@@ -135,7 +140,7 @@ compositor:
 - Each segment must span exactly one SRT cue (`cue_range[start] == cue_range[end]`). Multi-cue segments are reserved for schema_version >= 2.
 - Outro is exempt from this rule and may span multiple cues.
 - `outro.text` and `outro.cta_subtitle` are both required when `outro` is present. Max lengths: `text` ≤ 40, `cta_subtitle` ≤ 60.
-- `transitions.default`, `transitions.segment_boundary`, and `sfx` fields are informational in v1 (LLM-emitted metadata); only `model_row` and `transition_s` affect rendering.
+- `transitions` is a per-element map (`left_card`, `right_card`, `model_row`, `caption`, `segment_boundary`); each value must be one of `{"slide_left", "slide_right", "slide_down", "alpha_fade"}`. All default to `"alpha_fade"` (FB6, sub-spec 06b). The obsolete `transitions.default` global field has been removed.
 
 **Three load-bearing decisions**
 1. **`cue_range` instead of seconds.** Timing is computed from `(srt_path, cue_range)` at compositor time. Brief survives a re-render of the source — different HeyGen take, same script → same cue structure → same brief still works.
@@ -203,7 +208,7 @@ External-API tests (HeyGen, Gemini) live behind `RUN_EXTERNAL=1` — not in defa
 | 3 | Silence trim + SRT re-time | `03-silence-trim.md` | implemented 2026-05-04 (`00eb4cc`) |
 | 4 | Pantone card generator (port) | `04-pantone-cards.md` | implemented via bootstrap (`9325d3a`) — spec doc only |
 | 5 | Color-matched models (Gemini+cache) | `05-color-matched-models.md` | implemented 2026-05-05 (`d5d6792`); deep-review backlog cleared (`f9364f9`) |
-| 6 | Compositor (port + extend with R3/R5) | `06-compositor.md` | port implemented via bootstrap (`9325d3a`); v1 (R3 + SFX + recolor wiring) implemented 2026-05-05 (`9eed2c0`) |
+| 6 | Compositor (port + extend with R3/R5) | `06-compositor.md` | port implemented via bootstrap (`9325d3a`); v1 (R3 + SFX + recolor wiring) implemented 2026-05-05 (`9eed2c0`); 06b (per-element directional transitions) implemented 2026-05-06 (`eec2941`) |
 | 7 | End-to-end orchestrator | `07-orchestrator.md` | implemented 2026-05-04 (`4f4e9b4`) |
 
 ## Sequencing

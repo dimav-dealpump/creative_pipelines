@@ -20,6 +20,26 @@ def test_render_brief_validates_brief(tmp_path):
         render_brief(bad, tmp_path / "out.mp4")
 
 
+def _stub_render_layer(spec, **kwargs):
+    """Minimal RGBA stub for all per-element render functions."""
+    from PIL import Image
+    return Image.new("RGBA", (10, 10))
+
+
+def _patch_render_layers(monkeypatch, rp, tmp_path):
+    """Monkeypatch all 5 per-element render functions + OVERLAYS_DIR for lightweight tests."""
+    monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
+    monkeypatch.setattr(rp, "render_left_card_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_right_card_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_caption_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_models_row_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_cta_state", _stub_render_layer)
+
+
+_STUB_RECOLOR_FN = lambda b, c, n: [Path(f"r_{i}.png") for i in range(n)]
+"""Lightweight recolor stub: returns n fake paths without hitting Gemini."""
+
+
 def test_render_brief_passes_transition_s_to_compose(monkeypatch, tmp_path):
     """compose() must receive the brief's transition_s."""
     import smm.render_pipeline as rp
@@ -32,20 +52,21 @@ def test_render_brief_passes_transition_s_to_compose(monkeypatch, tmp_path):
 
     monkeypatch.setattr(rp, "compose", fake_compose)
     monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
-    monkeypatch.setattr("pathlib.Path.exists", lambda self: True)
+    _patch_render_layers(monkeypatch, rp, tmp_path)
     monkeypatch.setattr(
         "pathlib.Path.glob",
         lambda self, p: [Path(f"c{i}.png") for i in range(10)],
     )
 
     src = FIX.read_text().replace(
-        "  transitions: { default: alpha_fade, segment_boundary: alpha_fade }",
-        "  transitions: { default: alpha_fade, segment_boundary: alpha_fade }\n  transition_s: 0.7",
+        "  transitions: { segment_boundary: alpha_fade }",
+        "  transitions: { segment_boundary: alpha_fade }\n  transition_s: 0.7",
     )
     brief_path = tmp_path / "b.yaml"
     brief_path.write_text(src)
 
-    rp.render_brief(brief_path, tmp_path / "test.mp4")
+    rp.render_brief(brief_path, tmp_path / "test.mp4",
+                    rebuild_overlays=True, recolor_fn=_STUB_RECOLOR_FN)
     assert captured.get("transition_s") == 0.7
 
 
@@ -55,14 +76,14 @@ def test_render_brief_returns_out_path(monkeypatch, tmp_path):
 
     monkeypatch.setattr(rp, "compose", lambda **kw: kw["out"])
     monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
-    monkeypatch.setattr("pathlib.Path.exists", lambda self: True)
+    _patch_render_layers(monkeypatch, rp, tmp_path)
     monkeypatch.setattr(
         "pathlib.Path.glob",
         lambda self, p: [Path(f"c{i}.png") for i in range(10)],
     )
 
     out = tmp_path / "reel.mp4"
-    result = rp.render_brief(FIX, out)
+    result = rp.render_brief(FIX, out, rebuild_overlays=True, recolor_fn=_STUB_RECOLOR_FN)
     assert result == out
 
 
@@ -110,11 +131,11 @@ def test_render_brief_calls_recolor_fn_for_each_non_outro_state(
         captured_calls.append((base, contrast, n))
         return [Path(f"recolored_{base}_{contrast}_{i}.png") for i in range(n)]
 
-    def stub_render_back(spec, **kwargs):
+    def stub_render_layer(spec, **kwargs):
         from PIL import Image
         return Image.new("RGBA", (10, 10))
 
-    def stub_render_front(spec, *, cutouts, **kwargs):
+    def stub_render_models_row(spec, *, cutouts, **kwargs):
         captured_cutouts.append(list(cutouts))
         from PIL import Image
         return Image.new("RGBA", (10, 10))
@@ -124,9 +145,12 @@ def test_render_brief_calls_recolor_fn_for_each_non_outro_state(
     monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
     monkeypatch.setattr(rp, "compose", lambda **kw: kw["out"])
     monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
-    monkeypatch.setattr(rp, "render_back_state", stub_render_back)
-    monkeypatch.setattr(rp, "render_front_state", stub_render_front)
-    # Force rebuild_overlays so render_front_state actually runs
+    monkeypatch.setattr(rp, "render_left_card_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_right_card_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_models_row_state", stub_render_models_row)
+    monkeypatch.setattr(rp, "render_cta_state", stub_render_layer)
+    # Force rebuild_overlays so render_models_row_state actually runs
     monkeypatch.setattr(
         "pathlib.Path.glob",
         lambda self, p: [Path(f"c{i}.png") for i in range(10)],
@@ -145,7 +169,7 @@ def test_render_brief_calls_recolor_fn_for_each_non_outro_state(
     assert captured_calls[1] == ("red", "cream", expected_pool_size)
     assert captured_calls[2] == ("pink", "white", expected_pool_size)
     assert captured_calls[3] == ("pink", "navy", expected_pool_size)
-    # render_front_state received the recolored paths, not the random pool
+    # render_models_row_state received the recolored paths, not the random pool
     for cuts in captured_cutouts:
         assert all("recolored_" in p.name for p in cuts)
         assert len(cuts) == 4
@@ -163,19 +187,18 @@ def test_render_brief_legacy_rng_path_does_not_call_recolor_fn(
         recolor_calls.append((base, contrast, n))
         return []
 
-    def stub_render_back(spec, **kwargs):
-        from PIL import Image
-        return Image.new("RGBA", (10, 10))
-
-    def stub_render_front(spec, *, cutouts, **kwargs):
+    def stub_render_layer(spec, **kwargs):
         from PIL import Image
         return Image.new("RGBA", (10, 10))
 
     monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
     monkeypatch.setattr(rp, "compose", lambda **kw: kw["out"])
     monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
-    monkeypatch.setattr(rp, "render_back_state", stub_render_back)
-    monkeypatch.setattr(rp, "render_front_state", stub_render_front)
+    monkeypatch.setattr(rp, "render_left_card_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_right_card_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_models_row_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_cta_state", stub_render_layer)
     monkeypatch.setattr(
         "pathlib.Path.glob",
         lambda self, p: [Path(f"c{i}.png") for i in range(10)],
@@ -285,23 +308,20 @@ def test_spec_cache_key_handles_outro_with_none_fields():
     assert len(key) == 8
 
 
-def test_render_brief_overlay_filenames_include_spec_key(monkeypatch, tmp_path):
-    """render_brief writes overlay PNGs to filenames containing the 8-hex spec hash.
+def test_render_brief_overlay_filenames_include_per_element_layers(monkeypatch, tmp_path):
+    """render_brief writes per-element PNGs under the existing 8-hex spec hash.
 
-    Asserts the filename pattern state_NN_<8hex>_back|front.png and that
-    distinct (base, contrast, adj) tuples produce distinct hashes (so 4 states
-    of the sample brief yield 4 distinct keys).
+    Sub-spec 06b layout: each non-outro state emits 4 PNGs (left_card,
+    right_card, caption, models_row); each outro state emits 1 PNG (cta).
+    All under filenames containing the 8-hex spec hash so re-renders pick
+    up brief edits as before.
     """
     import re
     import smm.render_pipeline as rp
 
     written_paths: list[Path] = []
 
-    def stub_render_back(spec, **kwargs):
-        from PIL import Image
-        return Image.new("RGBA", (10, 10))
-
-    def stub_render_front(spec, *, cutouts, **kwargs):
+    def stub_render_layer(spec, **kwargs):
         from PIL import Image
         return Image.new("RGBA", (10, 10))
 
@@ -315,8 +335,11 @@ def test_render_brief_overlay_filenames_include_spec_key(monkeypatch, tmp_path):
     monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
     monkeypatch.setattr(rp, "compose", lambda **kw: kw["out"])
     monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
-    monkeypatch.setattr(rp, "render_back_state", stub_render_back)
-    monkeypatch.setattr(rp, "render_front_state", stub_render_front)
+    monkeypatch.setattr(rp, "render_left_card_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_right_card_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_models_row_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_cta_state", stub_render_layer)
     monkeypatch.setattr(_PILImage.Image, "save", capture_save)
     monkeypatch.setattr(
         "pathlib.Path.glob",
@@ -328,14 +351,23 @@ def test_render_brief_overlay_filenames_include_spec_key(monkeypatch, tmp_path):
         rebuild_overlays=True,
         recolor_fn=lambda b, c, n: [Path(f"r_{i}.png") for i in range(n)],
     )
-    # 4 states × 2 (back + front) = 8 PNGs written
-    assert len(written_paths) == 8
-    pattern = re.compile(r"state_\d{2}_[0-9a-f]{8}_(back|front)\.png$")
-    for p in written_paths:
+
+    # Filter to per-element PNGs matching the state_NN_HASH_<element>.png naming scheme.
+    pattern = re.compile(
+        r"state_\d{2}_[0-9a-f]{8}_(left_card|right_card|caption|models_row|cta)\.png$"
+    )
+    per_element_paths = [p for p in written_paths if pattern.search(p.name)]
+
+    # Sample brief: 4 non-outro states × 4 layer PNGs = 16 PNGs (no outro in fixture)
+    assert len(per_element_paths) == 16, (
+        f"expected 16 per-element PNGs; got {len(per_element_paths)}: {per_element_paths}"
+    )
+    for p in per_element_paths:
         assert pattern.search(p.name), f"unexpected filename: {p.name}"
-    # Sample brief has 4 distinct (base, contrast, adj) tuples → 4 distinct keys
-    back_keys = [p.name.split("_")[2] for p in written_paths if "_back" in p.name]
-    assert len(set(back_keys)) == 4, f"expected 4 unique keys; got {back_keys}"
+
+    # 4 distinct (base, contrast, adj) tuples → 4 distinct keys
+    keys = {p.name.split("_")[2] for p in per_element_paths}
+    assert len(keys) == 4, f"expected 4 unique keys; got {keys}"
 
 
 def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
@@ -343,26 +375,35 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
     import smm.render_pipeline as rp
 
     captured_calls = []
-    captured_cutouts_per_kind = []
+    models_row_kinds = []
+    cta_kinds = []
 
     def stub_recolor(base, contrast, n):
         captured_calls.append((base, contrast, n))
         return [Path(f"r_{base}_{contrast}_{i}.png") for i in range(n)]
 
-    def stub_render_back(spec, **kwargs):
+    def stub_render_layer(spec, **kwargs):
         from PIL import Image
         return Image.new("RGBA", (10, 10))
 
-    def stub_render_front(spec, *, cutouts, **kwargs):
-        captured_cutouts_per_kind.append((spec.kind, list(cutouts)))
+    def stub_render_models_row(spec, *, cutouts, **kwargs):
+        models_row_kinds.append(spec.kind)
+        from PIL import Image
+        return Image.new("RGBA", (10, 10))
+
+    def stub_render_cta(spec, **kwargs):
+        cta_kinds.append(spec.kind)
         from PIL import Image
         return Image.new("RGBA", (10, 10))
 
     monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
     monkeypatch.setattr(rp, "compose", lambda **kw: kw["out"])
     monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
-    monkeypatch.setattr(rp, "render_back_state", stub_render_back)
-    monkeypatch.setattr(rp, "render_front_state", stub_render_front)
+    monkeypatch.setattr(rp, "render_left_card_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_right_card_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_models_row_state", stub_render_models_row)
+    monkeypatch.setattr(rp, "render_cta_state", stub_render_cta)
     monkeypatch.setattr(
         "pathlib.Path.glob",
         lambda self, p: [Path(f"c{i}.png") for i in range(10)],
@@ -379,11 +420,9 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
         brief_path, tmp_path / "out.mp4",
         rebuild_overlays=True, recolor_fn=stub_recolor,
     )
-    # 4 non-outro states + 1 outro = 5 calls to render_front_state
-    kinds = [k for k, _ in captured_cutouts_per_kind]
-    assert kinds == ["halfA", "halfB", "halfA", "halfB", "outro"]
-    # Outro got empty cutouts
-    outro_cutouts = next(c for k, c in captured_cutouts_per_kind if k == "outro")
-    assert outro_cutouts == []
+    # 4 non-outro states → render_models_row_state called 4×
+    assert models_row_kinds == ["halfA", "halfB", "halfA", "halfB"]
+    # 1 outro state → render_cta_state called 1×
+    assert cta_kinds == ["outro"]
     # Recolor only called 4× (not for outro)
     assert len(captured_calls) == 4

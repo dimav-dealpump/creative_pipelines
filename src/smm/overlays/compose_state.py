@@ -1,8 +1,9 @@
-"""Per-state back/front overlay PNG generators.
+"""Per-state per-element overlay PNG generators.
 
-A `StateSpec` describes one timeline slot (a half of a segment, or the
-outro). `render_back_state` and `render_front_state` produce the two RGBA
-overlays the compositor needs for that slot.
+A `StateSpec` describes one timeline slot (a half of a segment, or the outro).
+Five per-element renderers produce independent RGBA layers for that slot:
+`render_left_card_state`, `render_right_card_state`, `render_caption_state`,
+`render_models_row_state`, and `render_cta_state`.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from smm.overlays.pantone_card import (
     FONT_BOLD_CANDIDATES, _pick_font, _parse_hex, _alpha_paste,
-    render_segment_back_overlay,
+    render_left_card_overlay, render_right_card_overlay,
 )
 from smm.pantone import Palette
 
@@ -120,66 +121,96 @@ def render_models_row(
     return canvas
 
 
-def render_back_state(
+def render_left_card_state(
     spec: StateSpec, *,
     palette: Palette,
     canvas_size: tuple[int, int],
     cards_dir: Path | None = None,
 ) -> Image.Image:
-    """Back-layer overlay (Pantone cards) for one state. Outro → fully transparent."""
+    """Left Pantone card layer for one state. Outro → fully transparent."""
     if spec.kind == "outro":
         return Image.new("RGBA", canvas_size, (0, 0, 0, 0))
-    assert spec.base is not None and spec.contrast is not None
-    kwargs: dict = dict(
-        base=spec.base, contrast=spec.contrast,
-        palette=palette, canvas_size=canvas_size,
-    )
+    assert spec.base is not None
+    kwargs: dict = dict(base=spec.base, palette=palette, canvas_size=canvas_size)
     if cards_dir is not None:
         kwargs["cards_dir"] = cards_dir
-    return render_segment_back_overlay(**kwargs)
+    return render_left_card_overlay(**kwargs)
 
 
-def render_front_state(
+def render_right_card_state(
     spec: StateSpec, *,
-    cutouts: list[Path],
     palette: Palette,
     canvas_size: tuple[int, int],
-    slot_w: int, slot_h: int, overlap: float, y_offset: int,
+    cards_dir: Path | None = None,
+) -> Image.Image:
+    """Right Pantone card layer for one state. Outro → fully transparent."""
+    if spec.kind == "outro":
+        return Image.new("RGBA", canvas_size, (0, 0, 0, 0))
+    assert spec.contrast is not None
+    kwargs: dict = dict(contrast=spec.contrast, palette=palette, canvas_size=canvas_size)
+    if cards_dir is not None:
+        kwargs["cards_dir"] = cards_dir
+    return render_right_card_overlay(**kwargs)
+
+
+def render_caption_state(
+    spec: StateSpec, *,
+    palette: Palette,
+    canvas_size: tuple[int, int],
     caption_y: int = 920,
+) -> Image.Image:
+    """Caption layer for one state. Outro → fully transparent."""
+    W, H = canvas_size
+    if spec.kind == "outro":
+        return Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    if not (spec.base and spec.contrast and spec.adj):
+        raise ValueError(
+            f"render_caption_state requires non-empty base/contrast/adj for "
+            f"non-outro state; got base={spec.base!r}, contrast={spec.contrast!r}, "
+            f"adj={spec.adj!r}"
+        )
+    canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    cap = render_caption(
+        base=spec.base, contrast=spec.contrast, adj=spec.adj,
+        canvas_w=W, palette=palette,
+    )
+    _alpha_paste(canvas, cap, ((W - cap.size[0]) // 2, caption_y))
+    return canvas
+
+
+def render_models_row_state(
+    spec: StateSpec, *,
+    cutouts: list[Path],
+    canvas_size: tuple[int, int],
+    slot_w: int, slot_h: int, overlap: float, y_offset: int,
+) -> Image.Image:
+    """Model row layer for one state. Outro → fully transparent."""
+    W, H = canvas_size
+    if spec.kind == "outro":
+        return Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    return render_models_row(
+        cutouts, canvas_size=(W, H),
+        slot_w=slot_w, slot_h=slot_h, overlap=overlap, y_offset=y_offset,
+    )
+
+
+def render_cta_state(
+    spec: StateSpec, *,
+    canvas_size: tuple[int, int],
     cta_y: int = 1380,
     cta_title: str | None = None,
     cta_subtitle: str | None = None,
 ) -> Image.Image:
-    """Front-layer overlay (caption + model row OR CTA for outro).
-
-    `caption_y` defaults to 920 for direct callers / backward compatibility.
-    The render pipeline derives it from `canvas_h - slot_h - y_offset - 220`
-    so the caption always sits 220 px above the model row top — see
-    `smm.render_pipeline._caption_y_for_row`.
-    """
+    """CTA layer for one state. Non-outro → fully transparent."""
     W, H = canvas_size
-    front = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    if spec.kind == "outro":
-        cta_kwargs: dict[str, Any] = {"canvas_w": W}
-        if cta_title is not None:
-            cta_kwargs["title"] = cta_title
-        if cta_subtitle is not None:
-            cta_kwargs["subtitle"] = cta_subtitle
-        cta = render_cta(**cta_kwargs)
-        _alpha_paste(front, cta, ((W - cta.size[0]) // 2, cta_y))
-    else:
-        if not (spec.base and spec.contrast and spec.adj):
-            raise ValueError(
-                f"render_front_state requires non-empty base/contrast/adj for "
-                f"non-outro state; got base={spec.base!r}, contrast={spec.contrast!r}, "
-                f"adj={spec.adj!r}"
-            )
-        cap = render_caption(base=spec.base, contrast=spec.contrast, adj=spec.adj,
-                             canvas_w=W, palette=palette)
-        _alpha_paste(front, cap, ((W - cap.size[0]) // 2, caption_y))
-        mrow = render_models_row(
-            cutouts, canvas_size=(W, H),
-            slot_w=slot_w, slot_h=slot_h, overlap=overlap, y_offset=y_offset,
-        )
-        _alpha_paste(front, mrow, (0, 0))
-    return front
+    if spec.kind != "outro":
+        return Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    cta_kwargs: dict[str, Any] = {"canvas_w": W}
+    if cta_title is not None:
+        cta_kwargs["title"] = cta_title
+    if cta_subtitle is not None:
+        cta_kwargs["subtitle"] = cta_subtitle
+    cta = render_cta(**cta_kwargs)
+    _alpha_paste(canvas, cta, ((W - cta.size[0]) // 2, cta_y))
+    return canvas

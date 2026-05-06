@@ -187,10 +187,15 @@ def test_compose_sfx_enabled_runs_through_ffmpeg(tmp_path):
     brief = _make_brief(video_path=bg, srt_path=srt, sfx_enabled=True)
     out = tmp_path / "reel.mp4"
 
+    n = len(backs)
     compose(
         brief=brief, srt_cues=parse_srt(srt),
         matted_speaker=matted,
-        back_overlays=backs, front_overlays=fronts,
+        left_card_overlays=backs,
+        right_card_overlays=backs,
+        caption_overlays=fronts,
+        models_row_overlays=fronts,
+        cta_overlays=[fronts[0]] * n,
         out=out, transition_s=0.4, blur_sigma=24, fps=25,
         sfx_dir=sfx_dir,
     )
@@ -235,12 +240,19 @@ def test_compose_sfx_does_not_attenuate_vo(tmp_path):
 
     cues = parse_srt(srt)
 
+    n = len(backs)
+
     # Run 1: SFX off — baseline VO level
     brief_off = _make_brief(video_path=bg, srt_path=srt, sfx_enabled=False)
     out_off = tmp_path / "reel_off.mp4"
     compose(
         brief=brief_off, srt_cues=cues,
-        matted_speaker=matted, back_overlays=backs, front_overlays=fronts,
+        matted_speaker=matted,
+        left_card_overlays=backs,
+        right_card_overlays=backs,
+        caption_overlays=fronts,
+        models_row_overlays=fronts,
+        cta_overlays=[fronts[0]] * n,
         out=out_off, transition_s=0.4, blur_sigma=24, fps=25, sfx_dir=sfx_dir,
     )
     rms_off = _audio_rms_dbfs(out_off)
@@ -250,7 +262,12 @@ def test_compose_sfx_does_not_attenuate_vo(tmp_path):
     out_on = tmp_path / "reel_on.mp4"
     compose(
         brief=brief_on, srt_cues=cues,
-        matted_speaker=matted, back_overlays=backs, front_overlays=fronts,
+        matted_speaker=matted,
+        left_card_overlays=backs,
+        right_card_overlays=backs,
+        caption_overlays=fronts,
+        models_row_overlays=fronts,
+        cta_overlays=[fronts[0]] * n,
         out=out_on, transition_s=0.4, blur_sigma=24, fps=25, sfx_dir=sfx_dir,
     )
     rms_on = _audio_rms_dbfs(out_on)
