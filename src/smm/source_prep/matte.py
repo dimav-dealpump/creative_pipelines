@@ -103,7 +103,13 @@ def matte_image(rgb: _PILImage.Image) -> _PILImage.Image:
 
     try:
         with torch.no_grad():
-            fgr, pha, *_ = model(src_t, None, None, None, None, downsample=0.25)
+            # downsample passed POSITIONALLY (6th arg). The upstream
+            # MattingNetwork.forward signature accepts it as a positional
+            # parameter; passing as kwarg raises "unexpected keyword argument
+            # 'downsample'" (parameter is unnamed in the model's __call__).
+            # Matches the calling convention in matte_speaker (line 222) and
+            # scripts/build_color_combos_ffmpeg.py.
+            fgr, pha, *_ = model(src_t, None, None, None, None, 0.25)
     except Exception as e:
         raise MatteError(f"RVM inference failed: {e}") from e
 
