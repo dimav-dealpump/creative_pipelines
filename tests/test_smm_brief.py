@@ -272,9 +272,9 @@ def test_validate_brief_warns_on_uncovered_cues():
 
 
 def test_compositor_transition_s_default():
-    """CompositorConfig.transition_s defaults to 0.4 when not specified."""
+    """CompositorConfig.transition_s defaults to 0.6 when not specified."""
     b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
-    assert b.compositor.transition_s == 0.4
+    assert b.compositor.transition_s == 0.6
 
 
 def test_compositor_transition_s_override(tmp_path):

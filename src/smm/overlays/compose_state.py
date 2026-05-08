@@ -67,7 +67,7 @@ def render_caption(
 def render_cta(
     *,
     title: str = "FIND YOUR STYLE",
-    subtitle: str = 'COMMENT  "QUIZ"  →  BIO',
+    subtitle: str = 'COMMENT "QUIZ" TO BIO',
     canvas_w: int = 1080,
 ) -> Image.Image:
     """Outro CTA overlay with configurable title and subtitle pill."""
@@ -103,19 +103,33 @@ def render_models_row(
     canvas_size: tuple[int, int],
     slot_w: int, slot_h: int, overlap: float, y_offset: int,
 ) -> Image.Image:
-    """Bottom-anchored row of model cutouts with horizontal overlap."""
+    """Bottom-anchored row of model cutouts at evenly-spaced canvas-width fractions.
+
+    Slot centers land at i*W/(n+1) for i in 1..n. With n=4 → 20/40/60/80% of W.
+    Each cutout is cropped to its alpha bounding box before placement so the
+    visible person — not the PNG canvas — centers on the slot. Without this
+    step, off-center alpha content from variable source framing produces a
+    visible "3 bunched + 1 apart" pattern even though slot centers are evenly
+    spaced.
+
+    The `overlap` parameter is retained for brief-schema compatibility but no
+    longer drives layout; spacing is fully determined by canvas width and n.
+    """
     W, H = canvas_size
     canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     n = len(cutouts)
     if n == 0:
         return canvas
-    step, total_w = compute_model_row_step(slot_w=slot_w, n=n, overlap=overlap)
-    x0 = (W - total_w) // 2
+    step = W // (n + 1)
     y_top = H - slot_h - y_offset
     for i, p in enumerate(cutouts):
         m = Image.open(p).convert("RGBA")
         m.thumbnail((slot_w, slot_h), Image.LANCZOS)
-        x = x0 + i * step + (slot_w - m.size[0]) // 2
+        alpha_bbox = m.split()[-1].getbbox()
+        if alpha_bbox is not None:
+            m = m.crop(alpha_bbox)
+        center_x = step * (i + 1)
+        x = center_x - m.size[0] // 2
         y = y_top + (slot_h - m.size[1])
         _alpha_paste(canvas, m, (x, y))
     return canvas

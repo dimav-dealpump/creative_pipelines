@@ -10,7 +10,7 @@ from smm.pantone import Palette
 # because this is a deliberate cross-module API surface within the extraction
 # package (still package-private; not re-exported via __init__.py).
 DEFAULT_OUTRO_TEXT = "FIND YOUR STYLE"
-DEFAULT_OUTRO_SUBTITLE = 'COMMENT  "QUIZ"  →  BIO'
+DEFAULT_OUTRO_SUBTITLE = 'COMMENT "QUIZ" TO BIO'
 
 
 _SYSTEM_PROMPT_TEMPLATE = """\

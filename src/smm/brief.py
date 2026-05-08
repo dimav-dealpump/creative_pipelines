@@ -72,7 +72,7 @@ class Segment:
 class Outro:
     cue_range: list[int]
     text: str           # large CTA title (e.g. "FIND YOUR STYLE")
-    cta_subtitle: str   # smaller pill subtitle (e.g. 'COMMENT  "QUIZ"  →  BIO')
+    cta_subtitle: str   # smaller pill subtitle (e.g. 'COMMENT "QUIZ" TO BIO')
 
 
 @dataclass
@@ -109,7 +109,7 @@ class CompositorConfig:
     model_row: ModelRowConfig = field(default_factory=ModelRowConfig)
     transitions: TransitionsConfig = field(default_factory=TransitionsConfig)
     sfx: SfxConfig = field(default_factory=SfxConfig)
-    transition_s: float = 0.4
+    transition_s: float = 0.6
     model_pool_size: int = 12  # FB3: per-segment cutout pool size; 4 are sampled.
 
 
@@ -158,7 +158,7 @@ def _brief_from_dict(d: dict) -> Brief:
         model_row=ModelRowConfig(**comp_d.get("model_row", {})),
         transitions=TransitionsConfig(**comp_d.get("transitions", {})),
         sfx=SfxConfig(**comp_d.get("sfx", {})),
-        transition_s=float(comp_d.get("transition_s", 0.4)),
+        transition_s=float(comp_d.get("transition_s", 0.6)),
         model_pool_size=int(comp_d.get("model_pool_size", 12)),
     )
     trim = TrimConfig(**d["trim"]) if d.get("trim") else None

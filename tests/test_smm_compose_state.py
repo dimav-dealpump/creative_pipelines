@@ -52,6 +52,56 @@ def test_render_models_row_with_cutouts(tmp_path):
     assert img.split()[-1].getextrema()[1] > 0
 
 
+def test_render_models_row_centers_evenly_spaced(tmp_path):
+    """4 cutouts → centers at 20/40/60/80% of canvas width (W=1080 → 216/432/648/864)."""
+    cuts = []
+    for i in range(4):
+        p = tmp_path / f"m{i}.png"
+        # Solid opaque cutout, 50px wide so centers are easy to detect.
+        Image.new("RGBA", (50, 100), (255, 0, 0, 255)).save(p)
+        cuts.append(p)
+    img = render_models_row(cuts, canvas_size=(1080, 1920),
+                            slot_w=50, slot_h=100, overlap=0.0, y_offset=0)
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    expected_centers = [216, 432, 648, 864]
+    for cx in expected_centers:
+        col_alpha = alpha[:, cx]
+        assert col_alpha.max() > 0, f"no model at expected center x={cx}"
+
+
+def test_render_models_row_aligns_alpha_centroid_not_png_bbox(tmp_path):
+    """Off-center alpha content must land its bbox on the slot center, not the PNG bbox.
+
+    Each input PNG is 200×200 with a 40-px-wide opaque blob shifted hard to the
+    right edge. PNG-bbox centering would place the right edge of the canvas
+    near the slot center; alpha-bbox centering places the blob's center on the
+    slot center.
+    """
+    cuts = []
+    for i in range(4):
+        p = tmp_path / f"m{i}.png"
+        canvas = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+        # 40-wide opaque blob in the rightmost columns 160..200.
+        blob = Image.new("RGBA", (40, 200), (255, 0, 0, 255))
+        canvas.paste(blob, (160, 0))
+        canvas.save(p)
+        cuts.append(p)
+    img = render_models_row(cuts, canvas_size=(1080, 1920),
+                            slot_w=200, slot_h=200, overlap=0.0, y_offset=0)
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    expected_centers = [216, 432, 648, 864]
+    # Each blob is 40 wide → visible alpha within ±20 of each slot center.
+    for cx in expected_centers:
+        ys, xs = np.where(alpha[:, cx - 25:cx + 25] > 0)
+        assert xs.size > 0, f"no alpha in band around slot center x={cx}"
+        local_center = (xs.min() + xs.max()) / 2 + (cx - 25)
+        assert abs(local_center - cx) <= 2, (
+            f"alpha centroid {local_center:.1f} not aligned with slot center {cx}"
+        )
+
+
 # ---------------------------------------------------------------------------
 # New tests (Task 1: parametrized render_cta)
 # ---------------------------------------------------------------------------

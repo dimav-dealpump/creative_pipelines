@@ -380,7 +380,7 @@ def test_extract_outro_subtitle_defaults_when_missing():
     result = extract("scr", cues, load_palette(), llm=llm)
     assert result.outro is not None
     assert result.outro.text == "GO!"
-    assert result.outro.cta_subtitle == 'COMMENT  "QUIZ"  →  BIO'
+    assert result.outro.cta_subtitle == 'COMMENT "QUIZ" TO BIO'
 
 
 def test_extract_outro_text_too_long_raises():
