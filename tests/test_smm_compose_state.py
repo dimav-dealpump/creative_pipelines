@@ -102,6 +102,45 @@ def test_render_models_row_aligns_alpha_centroid_not_png_bbox(tmp_path):
         )
 
 
+def test_render_models_row_heads_share_y_top(tmp_path):
+    """All cutouts have their topmost visible alpha at the same row (y_top).
+
+    Inputs vary in body proportion: tall+narrow, square, short+wide. New
+    layout (alpha-bbox crop → resize to height=slot_h) makes heads share
+    y_top regardless of input shape.
+    """
+    cuts = []
+    # Three cutouts with intentionally varying proportions, all opaque blobs
+    # that fully fill their canvases (no transparent margin → alpha bbox = canvas).
+    for i, (w, h) in enumerate([(80, 200), (150, 150), (200, 100)]):
+        p = tmp_path / f"m{i}.png"
+        Image.new("RGBA", (w, h), (255, 0, 0, 255)).save(p)
+        cuts.append(p)
+    cuts.append(cuts[0])  # 4 entries to match the production cast size
+
+    canvas_h = 1920
+    slot_h = 600
+    y_offset = 0
+    img = render_models_row(
+        cuts, canvas_size=(1080, canvas_h),
+        slot_w=300, slot_h=slot_h, overlap=0.0, y_offset=y_offset,
+    )
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    expected_y_top = canvas_h - slot_h - y_offset  # = 1320
+
+    # For each of 4 expected slot centers, find the topmost row with visible alpha
+    # in a ±50 px column band around the center, and assert it equals expected_y_top.
+    expected_centers = [216, 432, 648, 864]
+    for cx in expected_centers:
+        ys, _ = np.where(alpha[:, max(0, cx - 50):cx + 50] > 0)
+        assert ys.size > 0, f"no alpha in column band around x={cx}"
+        topmost_y = int(ys.min())
+        assert abs(topmost_y - expected_y_top) <= 1, (
+            f"head at x={cx}: topmost_y={topmost_y}, expected≈{expected_y_top}"
+        )
+
+
 # ---------------------------------------------------------------------------
 # New tests (Task 1: parametrized render_cta)
 # ---------------------------------------------------------------------------
