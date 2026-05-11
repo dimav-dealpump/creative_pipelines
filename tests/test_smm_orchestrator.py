@@ -833,3 +833,104 @@ def test_reel_combined_speed_and_audio_speedup_threads_both(monkeypatch, tmp_pat
     brief_data = yaml.safe_load((run_dir / "brief.yaml").read_text())
     assert brief_data["source"]["heygen"]["speed"] == pytest.approx(1.15)
     assert brief_data["trim"]["audio_speedup"] == pytest.approx(1.15)
+
+
+# -- FB8: brief.trim readback --------------------------------------------------
+
+def test_reel_reads_audio_speedup_from_existing_brief(monkeypatch, tmp_path):
+    """FB8: when run_dir/brief.yaml exists with a trim block, orchestrator reads
+    audio_speedup, silence_threshold_db and silence_min_s from it and passes them
+    to _trim_silence instead of using function defaults.
+    """
+    import yaml
+    import smm.orchestrator as orch
+
+    captured: dict = {}
+
+    def fake_render(script, avatar_id, voice_id, out_dir, *, aspect_ratio="9:16",
+                    resolution="1080p", speed=1.0):
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        v = out_dir / "source.mp4"
+        s = out_dir / "source.srt"
+        v.write_bytes(b"\x00" * 16)
+        s.write_text(
+            "1\n00:00:00,500 --> 00:00:01,500\nfoo\n\n"
+            "2\n00:00:02,000 --> 00:00:03,000\nbar\n",
+            encoding="utf-8",
+        )
+        return HeygenArtifacts(video_path=v, srt_path=s, duration_s=4.0)
+
+    def fake_trim(src_video, src_srt, out_video, out_srt, **kw):
+        captured["trim_kwargs"] = dict(kw)
+        out_video = Path(out_video)
+        out_srt = Path(out_srt)
+        out_video.write_bytes(b"\x00" * 16)
+        shutil.copyfile(src_srt, out_srt)
+        return TrimResult(
+            out_video=out_video, out_srt=out_srt,
+            removed_total_s=0.5,
+            speech_regions=[(0.0, 1.5), (2.0, 4.0)],
+            new_duration_s=3.5,
+            dropped_cue_indices=[],
+        )
+
+    def fake_extract(script, srt_cues, palette, *, llm):
+        return ExtractionResult(
+            segments=[
+                Segment(cue_range=[1, 1], base="red",
+                        halves=[Half(contrast="black", adj="bold"),
+                                Half(contrast="cream", adj="elegant")]),
+            ],
+            outro=Outro(cue_range=[2, 2], text="X", cta_subtitle="Y"),
+        )
+
+    def fake_render_brief(brief_path, out_path, **kw):
+        out_path = Path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"\x00" * 32)
+        return out_path
+
+    monkeypatch.setattr(orch, "_heygen_render", fake_render)
+    monkeypatch.setattr(orch, "_trim_silence", fake_trim)
+    monkeypatch.setattr(orch, "_extract", fake_extract)
+    monkeypatch.setattr(orch, "_render_brief", fake_render_brief)
+    monkeypatch.setattr(orch, "_build_default_llm_client", lambda: object())
+    monkeypatch.setattr(
+        "smm.source_prep.silence_trim._probe_duration_s", lambda p: 4.0,
+    )
+
+    run_dir = tmp_path / "2026-05-08_test"
+    run_dir.mkdir()
+    pre_existing = run_dir / "brief.yaml"
+    pre_existing.write_text(yaml.safe_dump({
+        "trim": {
+            "applied": True,
+            "silence_threshold_db": -25.0,
+            "silence_min_s": 0.15,
+            "audio_speedup": 1.25,
+        },
+    }))
+
+    script = tmp_path / "s.txt"
+    script.write_text("foo bar")
+
+    reel(
+        script, tmp_path / "out.mp4",
+        avatar_id="a", voice_id="b", run_dir=run_dir,
+        # NO explicit audio_speedup — falls through to brief value.
+    )
+
+    kw = captured["trim_kwargs"]
+    assert kw.get("audio_speedup") == 1.25, (
+        f"orchestrator did not read audio_speedup from existing brief.trim; "
+        f"got {kw.get('audio_speedup')!r}"
+    )
+    assert kw.get("min_silence_s") == 0.15, (
+        f"orchestrator did not read silence_min_s from existing brief.trim; "
+        f"got {kw.get('min_silence_s')!r}"
+    )
+    assert kw.get("threshold_db") == -25.0, (
+        f"orchestrator did not read silence_threshold_db from existing brief.trim; "
+        f"got {kw.get('threshold_db')!r}"
+    )
