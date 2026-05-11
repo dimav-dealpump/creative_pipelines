@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from smm.brief import BriefValidationError, ModelRowConfig, load_brief, validate_brief
+from smm.brief import BriefValidationError, EndcardConfig, ModelRowConfig, load_brief, validate_brief
 from smm.compositor.ffmpeg_graph import brief_to_state_specs, compose
 from smm.heygen.srt import parse_srt
 from smm.overlays.compose_state import (
@@ -54,8 +54,7 @@ def _spec_cache_key(
     *,
     model_row: ModelRowConfig,
     legacy_rng: bool,
-    outro_text: str | None = None,
-    outro_cta_subtitle: str | None = None,
+    endcard: EndcardConfig | None = None,
 ) -> str:
     """8-hex-char digest of every brief field that the overlay PNG bakes in.
 
@@ -69,8 +68,9 @@ def _spec_cache_key(
       - cutout selector mode: legacy_rng — legacy path uses Random(42).sample
         and the non-legacy path uses recolor_for_segment; same spec, different
         cutouts, must yield different cache keys
-      - outro copy: (outro.text, outro.cta_subtitle) — baked into the front PNG
-        for outro states; ignored for non-outro states (caller passes None)
+      - endcard fields (outro states only): mockup_path + mtime + mockup_box +
+        hero_box — baked into the endcard overlay PNGs; ignored for non-outro
+        states (caller passes None or endcard=None)
 
     8 hex chars = 32 bits → birthday-bound collision probability at ~2k briefs
     is ~10^-6, fine for a non-security cache key.
@@ -83,17 +83,26 @@ def _spec_cache_key(
     drift is intentional.
     """
     h = hashlib.md5(usedforsecurity=False)
-    payload = "|".join([
+    payload_parts = [
         spec.kind,
         spec.base or "",
         spec.contrast or "",
         spec.adj or "",
         f"row={model_row.slot_w}x{model_row.slot_h}o{model_row.overlap}y{model_row.y_offset}",
         f"legacy_rng={int(legacy_rng)}",
-        f"outro_text={outro_text or ''}",
-        f"outro_cta={outro_cta_subtitle or ''}",
         "row_v2=1",  # FB9: bump invalidates pre-uniform-body-height cached PNGs
-    ])
+    ]
+    if spec.kind == "outro" and endcard is not None and endcard.mockup_path is not None:
+        from os import path as _ospath
+        try:
+            mtime = _ospath.getmtime(endcard.mockup_path)
+        except OSError:
+            mtime = 0.0
+        payload_parts.append(
+            f"endcard=mockup={endcard.mockup_path}|mtime={mtime:.0f}"
+            f"|mb={endcard.mockup_box}|hb={endcard.hero_box}"
+        )
+    payload = "|".join(payload_parts)
     h.update(payload.encode("utf-8"))
     return h.hexdigest()[:8]
 
@@ -221,9 +230,6 @@ def render_brief(
     legacy_rng_state: random.Random | None = random.Random(42) if legacy_rng else None
     active_recolor_fn: RecolorFn = recolor_fn if recolor_fn is not None else recolor_for_segment
 
-    outro_text = brief.outro.text if brief.outro is not None else None
-    outro_cta = brief.outro.cta_subtitle if brief.outro is not None else None
-
     left_card_paths: list[Path] = []
     right_card_paths: list[Path] = []
     caption_paths: list[Path] = []
@@ -237,8 +243,7 @@ def render_brief(
             spec,
             model_row=brief.compositor.model_row,
             legacy_rng=legacy_rng,
-            outro_text=outro_text if is_outro else None,
-            outro_cta_subtitle=outro_cta if is_outro else None,
+            endcard=brief.compositor.endcard if is_outro else None,
         )
         prefix = OVERLAYS_DIR / f"state_{i:02d}_{key}"
 

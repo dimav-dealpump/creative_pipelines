@@ -218,8 +218,7 @@ def _key_for(spec, **overrides):
         spec,
         model_row=overrides.pop("model_row", ModelRowConfig()),
         legacy_rng=overrides.pop("legacy_rng", False),
-        outro_text=overrides.pop("outro_text", None),
-        outro_cta_subtitle=overrides.pop("outro_cta_subtitle", None),
+        endcard=overrides.pop("endcard", None),
     )
 
 
@@ -277,21 +276,44 @@ def test_spec_cache_key_changes_with_legacy_rng_flag():
     assert _key_for(spec, legacy_rng=False) != _key_for(spec, legacy_rng=True)
 
 
-def test_spec_cache_key_changes_with_outro_text():
-    """Editing outro CTA copy must invalidate the outro overlay PNG."""
+def test_spec_cache_key_changes_with_endcard_for_outro_state(tmp_path):
+    """FB7: editing endcard.mockup_path or boxes invalidates the outro overlay cache."""
+    from smm.brief import EndcardConfig
     from smm.overlays.compose_state import StateSpec
+    from PIL import Image
 
     outro = StateSpec(kind="outro", start_s=27.0, end_s=33.0,
                       base=None, contrast=None, adj=None)
-    a = _key_for(outro, outro_text="FIND YOUR STYLE",
-                 outro_cta_subtitle="COMMENT QUIZ → BIO")
-    b = _key_for(outro, outro_text="WHICH PALETTE?",
-                 outro_cta_subtitle="COMMENT QUIZ → BIO")
-    c = _key_for(outro, outro_text="FIND YOUR STYLE",
-                 outro_cta_subtitle="DM US")
-    assert a != b
-    assert a != c
-    assert b != c
+
+    mockup_a = tmp_path / "a.png"
+    mockup_b = tmp_path / "b.png"
+    Image.new("RGBA", (100, 100), (255, 0, 0, 255)).save(mockup_a)
+    Image.new("RGBA", (100, 100), (0, 255, 0, 255)).save(mockup_b)
+
+    e_a = EndcardConfig(mockup_path=str(mockup_a))
+    e_b = EndcardConfig(mockup_path=str(mockup_b))
+    e_box_changed = EndcardConfig(mockup_path=str(mockup_a),
+                                  mockup_box=(0, 0, 500, 500))
+    e_hero_changed = EndcardConfig(mockup_path=str(mockup_a),
+                                   hero_box=(0, 0, 500, 500))
+
+    assert _key_for(outro, endcard=e_a) != _key_for(outro, endcard=e_b)
+    assert _key_for(outro, endcard=e_a) != _key_for(outro, endcard=e_box_changed)
+    assert _key_for(outro, endcard=e_a) != _key_for(outro, endcard=e_hero_changed)
+
+
+def test_spec_cache_key_endcard_ignored_for_non_outro_state(tmp_path):
+    """FB7: endcard fields don't affect the cache key for non-outro specs."""
+    from smm.brief import EndcardConfig
+    from smm.overlays.compose_state import StateSpec
+    from PIL import Image
+
+    half = StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                     base="red", contrast="black", adj="bold")
+    mockup = tmp_path / "m.png"
+    Image.new("RGBA", (100, 100), (255, 0, 0, 255)).save(mockup)
+    e = EndcardConfig(mockup_path=str(mockup))
+    assert _key_for(half, endcard=None) == _key_for(half, endcard=e)
 
 
 def test_spec_cache_key_handles_outro_with_none_fields():
@@ -440,9 +462,10 @@ def test_spec_cache_key_includes_row_v2_marker():
     assert key == key_again, "digest unstable for identical input"
     # Pin the post-row_v2 digest. Update this when the cache-key payload
     # changes intentionally (e.g. FB7 endcard fields).
-    assert key == "bada6875", (
+    assert key == "1c85bf43", (
         f"_spec_cache_key digest changed unexpectedly. New value: {key!r}. "
-        "If row_v2 was just added, update this pin to the new digest."
+        "If the cache-key payload changed intentionally (e.g. FB7 endcard fields), "
+        "update this pin to the new digest."
     )
 
 
