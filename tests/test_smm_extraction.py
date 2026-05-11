@@ -430,19 +430,18 @@ def test_extract_outro_misplaced_raises():
 
 def test_extract_result_passes_brief_validation(tmp_path):
     """Wire ExtractionResult into a Brief and validate it. Smoke test for the orchestrator path."""
-    from PIL import Image
     from smm.brief import (
-        Brief, CompositorConfig, EndcardConfig, HeygenConfig, Source, SourceArtifacts,
-        validate_brief,
+        Brief, CompositorConfig, HeygenConfig, OutroTemplateConfig,
+        Source, SourceArtifacts, validate_brief,
     )
     from smm.extraction import extract
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
     llm = FakeLLMClient([_load_canned("canned_response_happy.json")])
     result = extract("scr", cues, load_palette(), llm=llm)
 
-    # FB7: outro requires a real endcard.mockup_path; supply a tmp PNG.
-    mockup = tmp_path / "m.png"
-    Image.new("RGBA", (10, 10), (255, 255, 255, 255)).save(mockup)
+    # 2026-05-11 outro template: outro requires clothes + quiz clip paths.
+    clothes = tmp_path / "clothes.mp4"; clothes.write_bytes(b"x")
+    quiz = tmp_path / "quiz.mp4"; quiz.write_bytes(b"x")
 
     brief = Brief(
         schema_version=1,
@@ -458,7 +457,10 @@ def test_extract_result_passes_brief_validation(tmp_path):
         segments=result.segments,
         outro=result.outro,
         compositor=CompositorConfig(
-            endcard=EndcardConfig(mockup_path=str(mockup)),
+            outro_template=OutroTemplateConfig(
+                clothes_clip_path=str(clothes),
+                quiz_clip_path=str(quiz),
+            ),
         ),
     )
     validate_brief(brief, palette=load_palette(), srt_cues=cues)

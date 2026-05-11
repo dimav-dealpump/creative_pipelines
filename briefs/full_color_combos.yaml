@@ -59,7 +59,6 @@ compositor:
   model_row: { slot_w: 360, slot_h: 540, overlap: 0.28, y_offset: 20 }
   transitions: { left_card: alpha_fade, right_card: alpha_fade, model_row: alpha_fade, caption: alpha_fade, segment_boundary: alpha_fade }
   sfx: { enabled: false, volume_db: -10 }
-  endcard:
-    mockup_path: "assets/smm/endcard_mockup.png"
-    mockup_box: [60, 380, 580, 1480]
-    hero_box: [560, 480, 1020, 1920]
+  outro_template:
+    clothes_clip_path: "assets/smm/endcard_clothes.mp4"
+    quiz_clip_path: "assets/smm/endcard_quiz.mp4"

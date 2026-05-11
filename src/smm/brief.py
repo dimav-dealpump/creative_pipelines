@@ -105,17 +105,24 @@ class SfxConfig:
 
 
 @dataclass
-class EndcardConfig:
-    """Outro end-card layer configuration (FB7).
+class OutroTemplateConfig:
+    """Outro 2-phase video-clip overlay (2026-05-11 redesign).
 
-    `mockup_path` is None when no end-card mockup should be composited
-    (legacy briefs that pre-date FB7). When non-None, must resolve to a
-    readable file at `validate_brief` time. `mockup_box` and `hero_box`
-    are 4-tuples of ints (x0, y0, x1, y1) on the 1080x1920 canvas.
+    Replaces FB7's EndcardConfig. Drives the outro composition with two pre-split
+    ШАБЛОН clips: a clothes-flatlay clip for Phase A (full-canvas, plays for its
+    own duration) and a green-bg quiz clip for Phase B (chroma-keyed, scaled to
+    `phase_b_quiz_pct` of canvas width, bottom-left).
+
+    Both clip paths are None for legacy briefs without an outro; when the brief
+    has an outro, both must resolve to readable files at `validate_brief` time.
     """
-    mockup_path: Optional[str] = None
-    mockup_box: tuple[int, int, int, int] = (60, 380, 580, 1480)
-    hero_box: tuple[int, int, int, int] = (560, 480, 1020, 1920)
+    clothes_clip_path: Optional[str] = None
+    quiz_clip_path: Optional[str] = None
+    phase_a_pip_pct: float = 0.25
+    phase_b_quiz_pct: float = 0.22
+    corner_margin_px: int = 32
+    chroma_similarity: float = 0.10
+    chroma_blend: float = 0.06
 
 
 @dataclass
@@ -125,7 +132,7 @@ class CompositorConfig:
     sfx: SfxConfig = field(default_factory=SfxConfig)
     transition_s: float = 0.6
     model_pool_size: int = 12  # FB3: per-segment cutout pool size; 4 are sampled.
-    endcard: EndcardConfig = field(default_factory=EndcardConfig)
+    outro_template: OutroTemplateConfig = field(default_factory=OutroTemplateConfig)
 
 
 @dataclass
@@ -169,21 +176,20 @@ def _brief_from_dict(d: dict) -> Brief:
         artifacts=SourceArtifacts(**src_d["artifacts"]),
     )
     comp_d = d.get("compositor", {})
-    end_d = comp_d.get("endcard", {}) or {}
-    end_kwargs: dict = {}
-    if "mockup_path" in end_d:
-        end_kwargs["mockup_path"] = end_d["mockup_path"]
-    if "mockup_box" in end_d:
-        end_kwargs["mockup_box"] = tuple(end_d["mockup_box"])
-    if "hero_box" in end_d:
-        end_kwargs["hero_box"] = tuple(end_d["hero_box"])
+    ot_d = comp_d.get("outro_template", {}) or {}
+    ot_kwargs: dict = {}
+    for k in ("clothes_clip_path", "quiz_clip_path",
+              "phase_a_pip_pct", "phase_b_quiz_pct",
+              "corner_margin_px", "chroma_similarity", "chroma_blend"):
+        if k in ot_d:
+            ot_kwargs[k] = ot_d[k]
     compositor = CompositorConfig(
         model_row=ModelRowConfig(**comp_d.get("model_row", {})),
         transitions=TransitionsConfig(**comp_d.get("transitions", {})),
         sfx=SfxConfig(**comp_d.get("sfx", {})),
         transition_s=float(comp_d.get("transition_s", 0.6)),
         model_pool_size=int(comp_d.get("model_pool_size", 12)),
-        endcard=EndcardConfig(**end_kwargs),
+        outro_template=OutroTemplateConfig(**ot_kwargs),
     )
     trim = TrimConfig(**d["trim"]) if d.get("trim") else None
     outro_d = d.get("outro")
@@ -363,27 +369,50 @@ def validate_brief(
                     f"outro.{label} too long ({len(value)} > {max_len})"
                 )
 
-        # FB7: outro requires a real endcard.mockup_path + valid boxes.
-        endcard = brief.compositor.endcard
-        if endcard.mockup_path is None:
+        # 2026-05-11 outro template: outro requires both clip paths set + readable.
+        ot = brief.compositor.outro_template
+        if ot.clothes_clip_path is None:
             raise BriefValidationError(
-                "outro present but compositor.endcard.mockup_path is null; "
-                "supply a path to a real mockup PNG"
+                "outro present but compositor.outro_template.clothes_clip_path is null; "
+                "supply a path to the Part 1 (clothes) clip"
             )
-        if not Path(endcard.mockup_path).is_file():
+        if ot.quiz_clip_path is None:
             raise BriefValidationError(
-                f"compositor.endcard.mockup_path does not resolve to a file: "
-                f"{endcard.mockup_path}"
+                "outro present but compositor.outro_template.quiz_clip_path is null; "
+                "supply a path to the Part 2 (quiz) clip"
             )
-        for label, box in (("mockup_box", endcard.mockup_box),
-                           ("hero_box", endcard.hero_box)):
-            if not (isinstance(box, tuple) and len(box) == 4 and
-                    all(isinstance(v, int) and not isinstance(v, bool) for v in box)):
+        for label, path_str in (("clothes_clip_path", ot.clothes_clip_path),
+                                ("quiz_clip_path", ot.quiz_clip_path)):
+            if not Path(path_str).is_file():
                 raise BriefValidationError(
-                    f"endcard.{label} must be a 4-tuple of ints; got {box!r}"
+                    f"compositor.outro_template.{label} does not resolve to a file: "
+                    f"{path_str}"
                 )
-            x0, y0, x1, y1 = box
-            if not (0 <= x0 < x1 <= 1080 and 0 <= y0 < y1 <= 1920):
+        for label, val in (("phase_a_pip_pct", ot.phase_a_pip_pct),
+                           ("phase_b_quiz_pct", ot.phase_b_quiz_pct)):
+            if isinstance(val, bool) or not (
+                isinstance(val, (int, float)) and 0.0 < float(val) <= 1.0
+            ):
                 raise BriefValidationError(
-                    f"endcard.{label} out of canvas bounds: {box!r}"
+                    f"compositor.outro_template.{label} must be in (0, 1]; got {val!r}"
+                )
+        if not (isinstance(ot.corner_margin_px, int)
+                and not isinstance(ot.corner_margin_px, bool)
+                and ot.corner_margin_px >= 0):
+            raise BriefValidationError(
+                f"compositor.outro_template.corner_margin_px must be a non-negative int; "
+                f"got {ot.corner_margin_px!r}"
+            )
+        # ffmpeg chromakey filter accepts similarity in [0.01, 1.0] and blend in [0.0, 1.0].
+        # Out-of-range values either crash compose or silently degrade keying.
+        for label, val, lo, hi in (
+            ("chroma_similarity", ot.chroma_similarity, 0.01, 1.0),
+            ("chroma_blend", ot.chroma_blend, 0.0, 1.0),
+        ):
+            if isinstance(val, bool) or not (
+                isinstance(val, (int, float)) and lo <= float(val) <= hi
+            ):
+                raise BriefValidationError(
+                    f"compositor.outro_template.{label} must be in [{lo}, {hi}]; "
+                    f"got {val!r}"
                 )

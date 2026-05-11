@@ -498,6 +498,138 @@ def test_build_filter_complex_sfx_idxs_count_mismatch_raises():
         build_filter_complex(specs, bad_inputs)
 
 
+def test_build_compose_argv_emits_itsoffset_for_outro_clothes_video(tmp_path):
+    """For an outro state at start_s=10.0, the clothes overlay input is emitted as
+    `-itsoffset 10.000 -i {clip}` (NOT `-loop 1 -t {dur} -i {clip}`)."""
+    from smm.brief import (
+        Brief, Source, HeygenConfig, SourceArtifacts,
+        Segment, Half, CompositorConfig, Outro,
+    )
+    clothes = tmp_path / "clothes.mp4"; clothes.write_bytes(b"x")
+    quiz = tmp_path / "quiz.mp4"; quiz.write_bytes(b"x")
+    seg_overlay = tmp_path / "seg.png"; seg_overlay.write_bytes(b"x")
+    speaker = tmp_path / "speaker.mp4"; speaker.write_bytes(b"x")
+    bg = tmp_path / "bg.mp4"; bg.write_bytes(b"x")
+    srt = tmp_path / "v.srt"; srt.write_bytes(b"")
+    src = Source(
+        script="hi",
+        heygen=HeygenConfig(avatar_id="a", voice_id="v"),
+        artifacts=SourceArtifacts(
+            video_path=str(bg),
+            srt_path=str(srt),
+            duration_s=15.0,
+        ),
+    )
+    brief = Brief(
+        schema_version=1,
+        source=src,
+        segments=[Segment(
+            cue_range=[1, 1], base="black",
+            halves=[Half(contrast="white", adj="bold")],
+        )],
+        compositor=CompositorConfig(),
+        outro=Outro(cue_range=[2, 2], text="bye", cta_subtitle="follow"),
+    )
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+        StateSpec(kind="outro", start_s=10.0, end_s=14.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    # Path lists: length 2; non-outro state slot gets a placeholder path (unused)
+    argv, _fi = build_compose_argv(
+        brief=brief,
+        matted_speaker=speaker,
+        state_specs=state_specs,
+        left_card_overlays=[seg_overlay, seg_overlay],
+        right_card_overlays=[seg_overlay, seg_overlay],
+        caption_overlays=[seg_overlay, seg_overlay],
+        models_row_overlays=[seg_overlay, seg_overlay],
+        outro_clothes_overlays=[seg_overlay, clothes],  # slot 0 is non-outro placeholder
+        outro_quiz_overlays=[seg_overlay, quiz],
+        out=tmp_path / "out.mp4",
+    )
+    # The clothes clip must appear AFTER -itsoffset 10.000 (not -loop 1 -t {dur})
+    clothes_pos = argv.index(str(clothes))
+    nearby = argv[max(0, clothes_pos - 6):clothes_pos]
+    assert "-itsoffset" in nearby, f"expected -itsoffset before clothes; nearby={nearby}"
+    # The numeric value must be outro start_s = 10.0 (formatted to 3 decimals)
+    itsoffset_idx = nearby.index("-itsoffset")
+    assert nearby[itsoffset_idx + 1] == "10.000", (
+        f"expected outro_start=10.000; got {nearby[itsoffset_idx + 1]!r}"
+    )
+    # The clothes input must NOT be preceded by -loop 1 (PNG-style)
+    assert "-loop" not in nearby, f"clothes clip should not use -loop; nearby={nearby}"
+    # The clothes input MUST be bounded by -t 1.500 (Phase A duration)
+    assert "-t" in nearby, f"clothes clip should have -t bound; nearby={nearby}"
+    t_idx = nearby.index("-t")
+    assert nearby[t_idx + 1] == "1.500", (
+        f"expected clothes -t 1.500; got {nearby[t_idx + 1]!r}"
+    )
+    # Quiz clip must use -itsoffset 11.500 (outro_start + 1.5 for Phase B) + -t 3.701
+    quiz_pos = argv.index(str(quiz))
+    quiz_nearby = argv[max(0, quiz_pos - 6):quiz_pos]
+    assert "-itsoffset" in quiz_nearby, f"expected -itsoffset before quiz; nearby={quiz_nearby}"
+    its_q = quiz_nearby.index("-itsoffset")
+    assert quiz_nearby[its_q + 1] == "11.500", (
+        f"expected quiz_start=11.500; got {quiz_nearby[its_q + 1]!r}"
+    )
+    assert "-t" in quiz_nearby, f"quiz clip should have -t bound; nearby={quiz_nearby}"
+    t_q = quiz_nearby.index("-t")
+    assert quiz_nearby[t_q + 1] == "3.701", (
+        f"expected quiz -t 3.701; got {quiz_nearby[t_q + 1]!r}"
+    )
+
+
+def test_build_compose_argv_no_outro_clothes_input_for_non_outro_state(tmp_path):
+    """A 2-state brief with no outro state means outro_clothes_overlays=None,
+    and no -itsoffset entries for clothes/quiz appear in argv."""
+    from smm.brief import (
+        Brief, Source, HeygenConfig, SourceArtifacts,
+        Segment, Half, CompositorConfig,
+    )
+    seg_overlay = tmp_path / "seg.png"; seg_overlay.write_bytes(b"x")
+    speaker = tmp_path / "speaker.mp4"; speaker.write_bytes(b"x")
+    bg = tmp_path / "bg.mp4"; bg.write_bytes(b"x")
+    srt = tmp_path / "v.srt"; srt.write_bytes(b"")
+    src = Source(
+        script="hi",
+        heygen=HeygenConfig(avatar_id="a", voice_id="v"),
+        artifacts=SourceArtifacts(
+            video_path=str(bg),
+            srt_path=str(srt),
+            duration_s=10.0,
+        ),
+    )
+    brief = Brief(
+        schema_version=1,
+        source=src,
+        segments=[Segment(
+            cue_range=[1, 1], base="black",
+            halves=[Half(contrast="white", adj="bold")],
+        )],
+        compositor=CompositorConfig(),
+        outro=None,
+    )
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+    ]
+    argv, _fi = build_compose_argv(
+        brief=brief,
+        matted_speaker=speaker,
+        state_specs=state_specs,
+        left_card_overlays=[seg_overlay],
+        right_card_overlays=[seg_overlay],
+        caption_overlays=[seg_overlay],
+        models_row_overlays=[seg_overlay],
+        outro_clothes_overlays=None,
+        outro_quiz_overlays=None,
+        out=tmp_path / "out.mp4",
+    )
+    assert "-itsoffset" not in argv, f"should be no -itsoffset for no-outro brief"
+
+
 def test_build_filter_complex_sfx_snapshot():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
@@ -861,7 +993,7 @@ def test_build_filter_complex_with_outro_state_alpha_fade(tmp_path):
 
     Coverage for mixed sentinel-validation logic. Asserts:
     lc/rc/cap/mr prep nodes present (4 each for non-outro), no outro-only
-    layers (endcard not in _default_inputs), and [vout] terminates the chain.
+    layers in _default_inputs, and [vout] terminates the chain.
     """
     src = (FIX / "sample_brief.yaml").read_text()
     src += "\noutro:\n  cue_range: [3, 3]\n  text: HELLO\n  cta_subtitle: WORLD\n"
@@ -879,7 +1011,7 @@ def test_build_filter_complex_with_outro_state_alpha_fade(tmp_path):
     )
     n_non_outro = sum(1 for s in specs if s.kind != "outro")
 
-    # 4 layers/non-outro only (no endcard in _default_inputs)
+    # 4 layers/non-outro only (no outro-only layers in _default_inputs)
     assert out.count(",setpts=PTS+") == 4 * n_non_outro
     # no cta layer in output
     assert "[cta" not in out
@@ -887,211 +1019,212 @@ def test_build_filter_complex_with_outro_state_alpha_fade(tmp_path):
     assert out.endswith("[vout]") or "[vout]" in out.split(";")[-1]
 
 
-def test_build_filter_complex_segment_boundary_slide_left_endcard(tmp_path):
-    """Directional segment_boundary on endcard_hero dispatches through _filter_slide_left.
+# ---------------------------------------------------------------------------
+# Task 4: outro_clothes_idxs + outro_quiz_idxs fields on FilterInputs
+# ---------------------------------------------------------------------------
 
-    Coverage for the endcard_hero + canvas_w kwarg path (previously tested via cta).
-    """
-    src = (FIX / "sample_brief.yaml").read_text()
-    src += "\noutro:\n  cue_range: [3, 3]\n  text: HELLO\n  cta_subtitle: WORLD\n"
-    p = tmp_path / "with_outro_slide.yaml"
-    p.write_text(src)
-    brief = load_brief(p)
-    brief.compositor.transitions.segment_boundary = "slide_left"
-    cues = parse_srt(FIX / "full_sample.srt")
-    specs = brief_to_state_specs(brief, cues)
-
-    # Build inputs with endcard layers active on the outro state
-    n = len(specs)
-    next_idx = 2
-    lc = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
-    next_idx += sum(1 for s in specs if s.kind != "outro")
-    rc = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
-    next_idx += sum(1 for s in specs if s.kind != "outro")
-    cap = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
-    next_idx += sum(1 for s in specs if s.kind != "outro")
-    mr = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
-    next_idx += sum(1 for s in specs if s.kind != "outro")
-    em = tuple(-1 if specs[i].kind != "outro" else next_idx + j
-               for j, i in enumerate(range(n)) if True)
-    # rebuild em correctly
-    em_list = []
-    em_idx = next_idx
-    for s in specs:
-        if s.kind == "outro":
-            em_list.append(em_idx); em_idx += 1
-        else:
-            em_list.append(-1)
-    em = tuple(em_list); next_idx = em_idx
-    eh_list = []
-    for s in specs:
-        if s.kind == "outro":
-            eh_list.append(next_idx); next_idx += 1
-        else:
-            eh_list.append(-1)
-    eh = tuple(eh_list)
-    inputs = FilterInputs(
+def test_filter_inputs_accepts_outro_video_idxs():
+    """FilterInputs gains outro_clothes_idxs and outro_quiz_idxs (replacing
+    endcard_mockup_idxs and endcard_hero_idxs); default `()` means absent."""
+    from smm.compositor.ffmpeg_graph import FilterInputs
+    fi = FilterInputs(
         bg_idx=0, speaker_idx=1,
-        left_card_idxs=lc, right_card_idxs=rc,
-        caption_idxs=cap, models_row_idxs=mr,
-        endcard_mockup_idxs=em,
-        endcard_hero_idxs=eh,
+        left_card_idxs=(2,), right_card_idxs=(3,),
+        caption_idxs=(4,), models_row_idxs=(5,),
+        outro_clothes_idxs=(-1,),
+        outro_quiz_idxs=(-1,),
     )
+    assert fi.outro_clothes_idxs == (-1,)
+    assert fi.outro_quiz_idxs == (-1,)
 
-    out = build_filter_complex(
-        specs, inputs,
-        transitions=brief.compositor.transitions,
+
+def test_filter_inputs_rejects_legacy_endcard_kwargs():
+    """Old endcard_mockup_idxs / endcard_hero_idxs are gone — passing them
+    must TypeError (catches stale call sites)."""
+    from smm.compositor.ffmpeg_graph import FilterInputs
+    import pytest
+    with pytest.raises(TypeError):
+        FilterInputs(
+            bg_idx=0, speaker_idx=1,
+            left_card_idxs=(2,), right_card_idxs=(3,),
+            caption_idxs=(4,), models_row_idxs=(5,),
+            endcard_mockup_idxs=(6,),  # legacy FB7 — must error
+        )
+
+
+# ---------------------------------------------------------------------------
+# Task 6: Phase A clothes overlay between rc and speaker
+# ---------------------------------------------------------------------------
+
+def test_build_filter_complex_phase_a_clothes_overlay():
+    """For an outro state at start_s=10.0, the filter graph contains an overlay
+    line for clothes with enable='between(t,10.0,11.5)' and full-canvas position
+    (x=0, y=0). The clothes input flows directly into overlay (no setpts prep)."""
+    from smm.compositor.ffmpeg_graph import build_filter_complex, FilterInputs, StateSpec
+    from smm.brief import TransitionsConfig
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, -1),   # 2-state: halfA + outro
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        outro_clothes_idxs=(-1, 6),  # only outro state has a real idx
+        # outro_quiz_idxs omitted (Task 7 concern); default () means absent
+    )
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+        StateSpec(kind="outro", start_s=10.0, end_s=14.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    graph = build_filter_complex(
+        state_specs=state_specs, inputs=fi,
+        transitions=TransitionsConfig(),
         transition_s=0.4, blur_sigma=24, fps=25,
     )
-    # endcard_hero overlay clause must carry an x= expression (slide_left motion)
-    hero_overlay_segs = [seg for seg in out.split(";") if "endcard_hero" in seg and "overlay=" in seg]
-    assert hero_overlay_segs, "expected at least one endcard_hero overlay clause"
-    for seg in hero_overlay_segs:
-        assert "x='if(gt(t" in seg, f"endcard_hero overlay should have slide_left x expr; got: {seg}"
-    # endcard_hero prep substring must NOT contain alpha-fade
-    hero_prep_segs = [seg for seg in out.split(";") if "endcard_hero" in seg and "format=rgba" in seg]
-    assert hero_prep_segs
-    for seg in hero_prep_segs:
-        assert "fade=t=in" not in seg
-        assert "fade=t=out" not in seg
+    # Phase A enable window: between(t, 10.0, 11.5) — accept either ".0" or ".000" formatting
+    assert ("between(t,10.0,11.5)" in graph
+            or "between(t,10.000,11.500)" in graph), (
+        f"Phase A enable window not found in filter graph:\n{graph}"
+    )
+    # Phase A overlay positions clothes at x=0:y=0 (full canvas)
+    assert "x=0:y=0" in graph, f"x=0:y=0 not in graph:\n{graph}"
+    # No setpts prep on clothes input (we rely on -itsoffset at argv level)
+    # — the clothes overlay should reference [6:v] directly
+    assert "[6:v]" in graph, f"clothes input [6:v] not used in graph:\n{graph}"
+    # Specifically: NO `setpts=PTS-STARTPTS` is applied to [6:v]
+    # (check by ensuring there's no `setpts` between [6:v] and the next filter output tag)
+    import re
+    # Look for any "[6:v]...setpts" pattern — if present, fail
+    assert not re.search(r"\[6:v\][^;]*setpts", graph), (
+        f"Unexpected setpts on clothes input [6:v]; graph:\n{graph}"
+    )
+
+
+def test_build_filter_complex_phase_b_quiz_overlay_with_chromakey():
+    """Outro state filter graph contains, for the quiz layer:
+    - scale=iw*0.22:-2 (or W*0.22:-2)
+    - chromakey=green:0.1:0.06 (or 0.10:0.06)
+    - overlay at x=32, y=H-h-32 (bottom-left, 32 px margin)
+    - enable='between(t, 11.5, 11.5 + min(3.701, state_dur-1.5))'
+    """
+    from smm.compositor.ffmpeg_graph import build_filter_complex, FilterInputs
+    from smm.brief import TransitionsConfig
+    from smm.overlays.compose_state import StateSpec
+    # Outro state: start=10.0, end=14.0 → state_dur=4.0, Phase B starts 11.5, lasts min(3.701, 2.5)=2.5 → ends 14.0
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+        StateSpec(kind="outro", start_s=10.0, end_s=14.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, -1),
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        outro_clothes_idxs=(-1, 6),
+        outro_quiz_idxs=(-1, 7),
+    )
+    graph = build_filter_complex(
+        state_specs, fi,
+        transitions=TransitionsConfig(),
+        transition_s=0.6, blur_sigma=24, fps=25,
+        phase_b_quiz_pct=0.22, corner_margin_px=32,
+        chroma_similarity=0.10, chroma_blend=0.06,
+    )
+    # scale 22% width
+    assert ("scale=iw*0.22:-2" in graph or "scale=W*0.22:-2" in graph), (
+        f"22% scale not in graph:\n{graph}"
+    )
+    # chromakey
+    assert ("chromakey=green:0.10:0.06" in graph
+            or "chromakey=green:0.1:0.06" in graph), (
+        f"chromakey not in graph:\n{graph}"
+    )
+    # Bottom-left position: x=32, y=H-h-32
+    assert "overlay=x=32:y=H-h-32" in graph, f"x/y position not found in graph:\n{graph}"
+    # Phase B enable window starts at 11.5
+    assert "between(t,11.5," in graph, f"Phase B start window not in graph:\n{graph}"
+    # Phase B end: min(3.701, 4.0-1.5) = 2.5 → 11.5 + 2.5 = 14.0
+    assert "14.0" in graph, f"Phase B end (14.0) not found in graph:\n{graph}"
+    # No setpts on quiz input [7:v]
+    import re
+    assert not re.search(r"\[7:v\][^;]*setpts", graph), (
+        f"Unexpected setpts on quiz input [7:v]:\n{graph}"
+    )
 
 
 # ---------------------------------------------------------------------------
-# FB7 Task 6: endcard_mockup_idxs + endcard_hero_idxs fields on FilterInputs
+# Task 8: Per-phase speaker overlay (split + PiP for Phase A, full for rest)
 # ---------------------------------------------------------------------------
 
-def test_filter_inputs_accepts_endcard_idxs_with_empty_default(tmp_path):
-    """FB7: endcard_mockup_idxs + endcard_hero_idxs default to empty tuples
-    so existing call sites continue to work without modification."""
-    from smm.compositor.ffmpeg_graph import FilterInputs
-
+def test_build_filter_complex_speaker_split_and_per_phase_enable():
+    """For an outro state at start_s=10.0:
+    - Speaker stream is split via `split=2[speaker_main][speaker_to_pip]`
+    - speaker_to_pip is scaled with `scale=W*0.25:-2`
+    - speaker_main has enable= excluding Phase A: `(1-between(t,10.0,11.5))`
+    - speaker_pip has enable= covering Phase A: `between(t,10.0,11.5)`
+    - speaker_pip is positioned bottom-right: `x=W-w-32:y=H-h-32`
+    """
+    from smm.compositor.ffmpeg_graph import build_filter_complex, FilterInputs
+    from smm.brief import TransitionsConfig
+    from smm.overlays.compose_state import StateSpec
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+        StateSpec(kind="outro", start_s=10.0, end_s=14.0,
+                  base=None, contrast=None, adj=None),
+    ]
     fi = FilterInputs(
         bg_idx=0, speaker_idx=1,
-        left_card_idxs=(2, 3),
-        right_card_idxs=(4, 5),
-        caption_idxs=(6, 7),
-        models_row_idxs=(8, 9),
+        left_card_idxs=(2, -1),
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        outro_clothes_idxs=(-1, 6),
+        outro_quiz_idxs=(-1, 7),
     )
-    assert fi.endcard_mockup_idxs == ()
-    assert fi.endcard_hero_idxs == ()
+    graph = build_filter_complex(
+        state_specs, fi,
+        transitions=TransitionsConfig(),
+        transition_s=0.6, blur_sigma=24, fps=25,
+        phase_a_pip_pct=0.25, phase_b_quiz_pct=0.22, corner_margin_px=32,
+        chroma_similarity=0.10, chroma_blend=0.06,
+    )
+    # Split
+    assert "split=2" in graph, f"split=2 not found:\n{graph}"
+    # PiP scale
+    assert "scale=W*0.25:-2" in graph, f"PiP scale not found:\n{graph}"
+    # speaker_main enable excludes Phase A
+    assert "1-between(t,10.0,11.5)" in graph, f"speaker_main exclude window not found:\n{graph}"
+    # speaker_pip enable covers Phase A
+    assert "between(t,10.0,11.5)" in graph, f"speaker_pip include window not found:\n{graph}"
+    # PiP overlay at bottom-right
+    assert "overlay=x=W-w-32:y=H-h-32" in graph, f"bottom-right position not found:\n{graph}"
 
 
-def test_filter_inputs_endcard_idxs_validate_like_other_layers(tmp_path):
-    """FB7: endcard idxs follow the same rules — sentinel -1 allowed, deeper
-    negatives rejected, no duplicates with other non-sentinel positives."""
-    from smm.compositor.ffmpeg_graph import FilterInputs
-
-    # -1 sentinel is fine
+def test_build_filter_complex_no_outro_does_not_split_speaker():
+    """For a no-outro brief, the speaker is overlaid once at full size, no split."""
+    from smm.compositor.ffmpeg_graph import build_filter_complex, FilterInputs
+    from smm.brief import TransitionsConfig
+    from smm.overlays.compose_state import StateSpec
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+    ]
     fi = FilterInputs(
         bg_idx=0, speaker_idx=1,
-        left_card_idxs=(-1, -1), right_card_idxs=(-1, -1),
-        caption_idxs=(-1, -1), models_row_idxs=(-1, -1),
-        endcard_mockup_idxs=(2, -1),
-        endcard_hero_idxs=(-1, 3),
+        left_card_idxs=(2,),
+        right_card_idxs=(3,),
+        caption_idxs=(4,),
+        models_row_idxs=(5,),
     )
-    assert fi.endcard_mockup_idxs == (2, -1)
-    assert fi.endcard_hero_idxs == (-1, 3)
-
-    # < -1 rejected
-    with pytest.raises(ValueError, match="-1.*sentinel"):
-        FilterInputs(
-            bg_idx=0, speaker_idx=1,
-            left_card_idxs=(-1,), right_card_idxs=(-1,),
-            caption_idxs=(-1,), models_row_idxs=(-1,),
-            endcard_mockup_idxs=(-2,),
-        )
-
-    # Duplicate with another non-sentinel rejected
-    with pytest.raises(ValueError, match="duplicate"):
-        FilterInputs(
-            bg_idx=0, speaker_idx=1,
-            left_card_idxs=(2,), right_card_idxs=(-1,),
-            caption_idxs=(-1,), models_row_idxs=(-1,),
-            endcard_mockup_idxs=(2,),  # collides with left_card_idxs
-        )
-
-
-def test_build_filter_complex_outro_chain_includes_endcard_layers():
-    """FB7: when FilterInputs has non-empty endcard_*_idxs, the filter_complex
-    chain references both endcard overlays in the z-order between models_row
-    and cta."""
-    from smm.compositor.ffmpeg_graph import (
-        FilterInputs, build_filter_complex,
+    graph = build_filter_complex(
+        state_specs, fi,
+        transitions=TransitionsConfig(),
+        transition_s=0.6, blur_sigma=24, fps=25,
     )
-    from smm.overlays.compose_state import StateSpec
-
-    # Two states: one halfA, one outro. Endcard layers active only on outro.
-    states = [
-        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
-                  base="black", contrast="purple", adj="bold"),
-        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
-                  base=None, contrast=None, adj=None),
-    ]
-    inputs = FilterInputs(
-        bg_idx=0, speaker_idx=1,
-        left_card_idxs=(2, -1),
-        right_card_idxs=(3, -1),
-        caption_idxs=(4, -1),
-        models_row_idxs=(5, -1),
-        endcard_mockup_idxs=(-1, 6),
-        endcard_hero_idxs=(-1, 7),
-    )
-    fc = build_filter_complex(states, inputs=inputs, transition_s=0.4)
-    # Both endcard layers must appear in the chain — accept either tag style
-    # (vendcard_mockup1 / vendcard_hero1 from the per-state suffix).
-    assert "endcard_mockup" in fc, "endcard_mockup overlay missing from chain"
-    assert "endcard_hero" in fc, "endcard_hero overlay missing from chain"
-
-
-def test_build_filter_complex_omits_endcard_when_empty_tuples():
-    """FB7: empty endcard tuples = legacy mode; chain has no endcard refs."""
-    from smm.compositor.ffmpeg_graph import (
-        FilterInputs, build_filter_complex,
-    )
-    from smm.overlays.compose_state import StateSpec
-
-    states = [
-        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
-                  base="black", contrast="purple", adj="bold"),
-        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
-                  base=None, contrast=None, adj=None),
-    ]
-    inputs = FilterInputs(
-        bg_idx=0, speaker_idx=1,
-        left_card_idxs=(2, -1),
-        right_card_idxs=(3, -1),
-        caption_idxs=(4, -1),
-        models_row_idxs=(5, -1),
-        # endcard_mockup_idxs / endcard_hero_idxs default to ()
-    )
-    fc = build_filter_complex(states, inputs=inputs, transition_s=0.4)
-    assert "endcard_mockup" not in fc
-    assert "endcard_hero" not in fc
-
-
-def test_build_filter_complex_endcard_sentinel_validation():
-    """FB7: endcard idxs follow the cta sentinel rule — non-outro must be -1."""
-    import pytest
-    from smm.compositor.ffmpeg_graph import (
-        FilterInputs, build_filter_complex,
-    )
-    from smm.overlays.compose_state import StateSpec
-
-    states = [
-        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
-                  base="black", contrast="purple", adj="bold"),
-        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
-                  base=None, contrast=None, adj=None),
-    ]
-    # Non-outro state has positive endcard_mockup idx → must raise.
-    inputs = FilterInputs(
-        bg_idx=0, speaker_idx=1,
-        left_card_idxs=(2, -1),
-        right_card_idxs=(3, -1),
-        caption_idxs=(4, -1),
-        models_row_idxs=(5, -1),
-        endcard_mockup_idxs=(6, 7),  # 6 on non-outro state — invalid
-        endcard_hero_idxs=(-1, 8),
-    )
-    with pytest.raises(ValueError, match="endcard_mockup"):
-        build_filter_complex(states, inputs=inputs, transition_s=0.4)
+    assert "split=2" not in graph, f"unexpected split for no-outro brief:\n{graph}"
+    assert "[1:v]overlay=format=auto[withSpk]" in graph, f"expected unconditional speaker overlay:\n{graph}"

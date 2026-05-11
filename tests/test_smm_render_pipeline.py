@@ -218,7 +218,7 @@ def _key_for(spec, **overrides):
         spec,
         model_row=overrides.pop("model_row", ModelRowConfig()),
         legacy_rng=overrides.pop("legacy_rng", False),
-        endcard=overrides.pop("endcard", None),
+        outro_template=overrides.pop("outro_template", None),
     )
 
 
@@ -276,44 +276,97 @@ def test_spec_cache_key_changes_with_legacy_rng_flag():
     assert _key_for(spec, legacy_rng=False) != _key_for(spec, legacy_rng=True)
 
 
-def test_spec_cache_key_changes_with_endcard_for_outro_state(tmp_path):
-    """FB7: editing endcard.mockup_path or boxes invalidates the outro overlay cache."""
-    from smm.brief import EndcardConfig
+def test_spec_cache_key_changes_with_outro_template_for_outro_state(tmp_path):
+    """Editing any outro_template field (clip paths, mtimes, tunables) must invalidate
+    the outro state's cache key."""
+    from smm.brief import OutroTemplateConfig
     from smm.overlays.compose_state import StateSpec
-    from PIL import Image
 
-    outro = StateSpec(kind="outro", start_s=27.0, end_s=33.0,
+    clothes = tmp_path / "clothes.mp4"; clothes.write_bytes(b"a")
+    quiz = tmp_path / "quiz.mp4"; quiz.write_bytes(b"b")
+    outro = StateSpec(kind="outro", start_s=10.0, end_s=14.0,
                       base=None, contrast=None, adj=None)
+    ot_a = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+    )
+    ot_pct = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+        phase_a_pip_pct=0.30,
+    )
+    ot_margin = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+        corner_margin_px=48,
+    )
+    # different clip paths → different key
+    clothes2 = tmp_path / "clothes2.mp4"; clothes2.write_bytes(b"c")
+    ot_path = OutroTemplateConfig(
+        clothes_clip_path=str(clothes2), quiz_clip_path=str(quiz),
+    )
+    quiz2 = tmp_path / "quiz2.mp4"; quiz2.write_bytes(b"d")
+    ot_quiz_path = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz2),
+    )
+    ot_phase_b_pct = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+        phase_b_quiz_pct=0.25,
+    )
+    ot_chroma_sim = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+        chroma_similarity=0.15,
+    )
+    ot_chroma_blend = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+        chroma_blend=0.08,
+    )
+    assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_pct)
+    assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_margin)
+    assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_path)
+    assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_quiz_path)
+    assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_phase_b_pct)
+    assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_chroma_sim)
+    assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_chroma_blend)
 
-    mockup_a = tmp_path / "a.png"
-    mockup_b = tmp_path / "b.png"
-    Image.new("RGBA", (100, 100), (255, 0, 0, 255)).save(mockup_a)
-    Image.new("RGBA", (100, 100), (0, 255, 0, 255)).save(mockup_b)
 
-    e_a = EndcardConfig(mockup_path=str(mockup_a))
-    e_b = EndcardConfig(mockup_path=str(mockup_b))
-    e_box_changed = EndcardConfig(mockup_path=str(mockup_a),
-                                  mockup_box=(0, 0, 500, 500))
-    e_hero_changed = EndcardConfig(mockup_path=str(mockup_a),
-                                   hero_box=(0, 0, 500, 500))
-
-    assert _key_for(outro, endcard=e_a) != _key_for(outro, endcard=e_b)
-    assert _key_for(outro, endcard=e_a) != _key_for(outro, endcard=e_box_changed)
-    assert _key_for(outro, endcard=e_a) != _key_for(outro, endcard=e_hero_changed)
-
-
-def test_spec_cache_key_endcard_ignored_for_non_outro_state(tmp_path):
-    """FB7: endcard fields don't affect the cache key for non-outro specs."""
-    from smm.brief import EndcardConfig
+def test_spec_cache_key_changes_when_clip_mtime_changes(tmp_path):
+    """Touching either clip file (changing its mtime) invalidates the cache key."""
+    import os
+    from smm.brief import OutroTemplateConfig
     from smm.overlays.compose_state import StateSpec
-    from PIL import Image
 
-    half = StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+    clothes = tmp_path / "clothes.mp4"; clothes.write_bytes(b"a")
+    quiz = tmp_path / "quiz.mp4"; quiz.write_bytes(b"b")
+    outro = StateSpec(kind="outro", start_s=10.0, end_s=14.0,
+                      base=None, contrast=None, adj=None)
+    ot = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+    )
+    baseline = _key_for(outro, outro_template=ot)
+    # bump clothes mtime by 1 day
+    new_mtime = os.path.getmtime(clothes) + 86400
+    os.utime(clothes, (new_mtime, new_mtime))
+    after_clothes_touch = _key_for(outro, outro_template=ot)
+    assert baseline != after_clothes_touch
+    # bump quiz mtime too (combined-change scenario)
+    new_quiz_mtime = os.path.getmtime(quiz) + 86400
+    os.utime(quiz, (new_quiz_mtime, new_quiz_mtime))
+    after_both_touch = _key_for(outro, outro_template=ot)
+    assert after_clothes_touch != after_both_touch
+    assert baseline != after_both_touch
+
+
+def test_spec_cache_key_outro_template_ignored_for_non_outro_state(tmp_path):
+    """outro_template fields don't affect cache key for non-outro specs."""
+    from smm.brief import OutroTemplateConfig
+    from smm.overlays.compose_state import StateSpec
+
+    clothes = tmp_path / "clothes.mp4"; clothes.write_bytes(b"a")
+    quiz = tmp_path / "quiz.mp4"; quiz.write_bytes(b"b")
+    half = StateSpec(kind="halfA", start_s=0, end_s=10,
                      base="red", contrast="black", adj="bold")
-    mockup = tmp_path / "m.png"
-    Image.new("RGBA", (100, 100), (255, 0, 0, 255)).save(mockup)
-    e = EndcardConfig(mockup_path=str(mockup))
-    assert _key_for(half, endcard=None) == _key_for(half, endcard=e)
+    ot = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+    )
+    assert _key_for(half, outro_template=None) == _key_for(half, outro_template=ot)
 
 
 def test_spec_cache_key_handles_outro_with_none_fields():
@@ -389,7 +442,7 @@ def test_render_brief_overlay_filenames_include_per_element_layers(monkeypatch, 
 
 
 def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
-    """Outro state passes empty cutouts list, recolor_fn not called for outro."""
+    """Outro state: recolor_fn is NOT called for the outro state itself."""
     import smm.render_pipeline as rp
 
     captured_calls = []
@@ -415,25 +468,23 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
     monkeypatch.setattr(rp, "render_right_card_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_models_row_state", stub_render_models_row)
-    monkeypatch.setattr(rp, "render_endcard_mockup_state", stub_render_layer)
-    monkeypatch.setattr(rp, "render_endcard_hero_state", stub_render_layer)
     monkeypatch.setattr(
         "pathlib.Path.glob",
         lambda self, p: [Path(f"c{i}.png") for i in range(10)],
     )
 
-    # Build brief with outro + endcard (FB7: required when outro is present)
-    from PIL import Image
+    # Build brief with outro + outro_template (required when outro is present)
     from smm.brief import load_brief, save_brief
-    mockup = tmp_path / "m.png"
-    Image.new("RGBA", (10, 10), (255, 255, 255, 255)).save(mockup)
+    clothes = tmp_path / "clothes.mp4"; clothes.write_bytes(b"x")
+    quiz = tmp_path / "quiz.mp4"; quiz.write_bytes(b"x")
     src = FIX.read_text() + (
         "\noutro:\n  cue_range: [3, 3]\n  text: hi\n  cta_subtitle: bye\n"
     )
     scratch = tmp_path / "scratch.yaml"
     scratch.write_text(src)
     b = load_brief(scratch)
-    b.compositor.endcard.mockup_path = str(mockup)
+    b.compositor.outro_template.clothes_clip_path = str(clothes)
+    b.compositor.outro_template.quiz_clip_path = str(quiz)
     brief_path = tmp_path / "with_outro.yaml"
     save_brief(b, brief_path)
 
@@ -443,8 +494,8 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
     )
     # 4 non-outro states → render_models_row_state called 4×
     assert models_row_kinds == ["halfA", "halfB", "halfA", "halfB"]
-    # Recolor called 4× for non-outro states + 1× for the outro hero pool (FB7)
-    assert len(captured_calls) == 5
+    # Recolor called exactly 4× (non-outro states only); outro no longer calls recolor
+    assert len(captured_calls) == 4
 
 
 def test_spec_cache_key_includes_row_v2_marker():
@@ -469,78 +520,12 @@ def test_spec_cache_key_includes_row_v2_marker():
     )
 
 
-def test_sample_hero_for_outro_is_deterministic():
-    """Same outro spec + same pool → same hero pick on repeat call."""
-    from smm.brief import ModelRowConfig
-    from smm.overlays.compose_state import StateSpec
-    from smm.render_pipeline import _sample_hero_for_outro
-
-    pool = [Path(f"/tmp/c{i}.png") for i in range(9)]
-    mr = ModelRowConfig()
-    spec = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
-                     base=None, contrast=None, adj=None)
-    h1 = _sample_hero_for_outro(spec, pool=pool, model_row=mr)
-    h2 = _sample_hero_for_outro(spec, pool=pool, model_row=mr)
-    assert h1 == h2
-    assert h1 in pool
-
-
-def test_sample_hero_for_outro_distinct_specs_diversity():
-    """Different specs (differing in cache-key fields) distribute across the pool.
-
-    The cache key hashes (kind, base, contrast, adj, model_row geometry) — not
-    timing — so we vary adj to produce distinct seeds and verify that distinct
-    seeds spread across the pool.
-    """
-    from smm.brief import ModelRowConfig
-    from smm.overlays.compose_state import StateSpec
-    from smm.render_pipeline import _sample_hero_for_outro
-
-    pool = [Path(f"/tmp/c{i}.png") for i in range(9)]
-    mr = ModelRowConfig()
-    # Vary adj (a cache-key field) to get distinct seeds
-    s1 = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
-                   base=None, contrast=None, adj="bold")
-    s2 = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
-                   base=None, contrast=None, adj="elegant")
-    s3 = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
-                   base=None, contrast=None, adj="minimal")
-    picks = {_sample_hero_for_outro(s, pool=pool, model_row=mr)
-             for s in (s1, s2, s3)}
-    # Three distinct specs against a 9-pool: at least 2 distinct picks expected
-    # (probability of all-equal with 3 independent draws from 9 is ~1/81 ≈ 1.2%).
-    assert len(picks) >= 2
-
-
-def test_sample_hero_for_outro_empty_pool_raises():
-    """Empty pool must raise — caller's contract is non-empty pool."""
-    from smm.brief import ModelRowConfig
-    from smm.overlays.compose_state import StateSpec
-    from smm.render_pipeline import _sample_hero_for_outro
-
-    spec = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
-                     base=None, contrast=None, adj=None)
-    with pytest.raises(RuntimeError, match="empty"):
-        _sample_hero_for_outro(spec, pool=[], model_row=ModelRowConfig())
-
-
-def test_sample_hero_for_outro_singleton_pool_returns_only_member():
-    """Pool of one → that's the pick."""
-    from smm.brief import ModelRowConfig
-    from smm.overlays.compose_state import StateSpec
-    from smm.render_pipeline import _sample_hero_for_outro
-
-    spec = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
-                     base=None, contrast=None, adj=None)
-    only = Path("/tmp/single.png")
-    pick = _sample_hero_for_outro(spec, pool=[only], model_row=ModelRowConfig())
-    assert pick == only
-
-
-def test_render_brief_outro_brief_passes_endcard_overlays_to_compose(monkeypatch, tmp_path):
-    """FB7: when brief has an outro, compose() receives non-None endcard overlay lists."""
+def test_render_brief_outro_passes_clothes_and_quiz_clip_paths_to_compose(
+    monkeypatch, tmp_path,
+):
+    """When brief has an outro, compose() receives non-None outro_clothes_overlays
+    and outro_quiz_overlays whose outro-state entries match the brief's clip paths."""
     import smm.render_pipeline as rp
-    from PIL import Image
     from smm.brief import load_brief, save_brief
 
     captured: dict = {}
@@ -556,23 +541,21 @@ def test_render_brief_outro_brief_passes_endcard_overlays_to_compose(monkeypatch
     monkeypatch.setattr(rp, "render_right_card_state", _stub_render_layer)
     monkeypatch.setattr(rp, "render_caption_state", _stub_render_layer)
     monkeypatch.setattr(rp, "render_models_row_state", _stub_render_layer)
-    monkeypatch.setattr(rp, "render_endcard_mockup_state", _stub_render_layer)
-    monkeypatch.setattr(rp, "render_endcard_hero_state", _stub_render_layer)
     monkeypatch.setattr(
         "pathlib.Path.glob",
         lambda self, p: [Path(f"c{i}.png") for i in range(10)],
     )
 
-    # Build brief with outro + endcard (mirroring test_render_brief_outro_state_skips_recolor_fn)
-    mockup = tmp_path / "m.png"
-    Image.new("RGBA", (10, 10), (255, 255, 255, 255)).save(mockup)
+    clothes = tmp_path / "clothes.mp4"; clothes.write_bytes(b"x")
+    quiz = tmp_path / "quiz.mp4"; quiz.write_bytes(b"x")
     src = FIX.read_text() + (
         "\noutro:\n  cue_range: [3, 3]\n  text: hi\n  cta_subtitle: bye\n"
     )
     scratch = tmp_path / "scratch.yaml"
     scratch.write_text(src)
     b = load_brief(scratch)
-    b.compositor.endcard.mockup_path = str(mockup)
+    b.compositor.outro_template.clothes_clip_path = str(clothes)
+    b.compositor.outro_template.quiz_clip_path = str(quiz)
     brief_path = tmp_path / "with_outro.yaml"
     save_brief(b, brief_path)
 
@@ -582,26 +565,26 @@ def test_render_brief_outro_brief_passes_endcard_overlays_to_compose(monkeypatch
         recolor_fn=_STUB_RECOLOR_FN,
     )
 
-    assert captured["endcard_mockup_overlays"] is not None, (
-        "endcard_mockup_overlays must be non-None when brief has an outro"
+    assert captured["outro_clothes_overlays"] is not None, (
+        "outro_clothes_overlays must be non-None when brief has an outro"
     )
-    assert captured["endcard_hero_overlays"] is not None, (
-        "endcard_hero_overlays must be non-None when brief has an outro"
+    assert captured["outro_quiz_overlays"] is not None, (
+        "outro_quiz_overlays must be non-None when brief has an outro"
     )
     # Length matches total state count (4 non-outro halves + 1 outro = 5 states)
-    n_states = len(captured["endcard_mockup_overlays"])
-    assert len(captured["endcard_hero_overlays"]) == n_states
-    # Last state is outro → its endcard PNGs were written for real (file exists).
-    assert captured["endcard_mockup_overlays"][-1].exists(), (
-        "endcard_mockup PNG for outro state must exist on disk"
-    )
-    assert captured["endcard_hero_overlays"][-1].exists(), (
-        "endcard_hero PNG for outro state must exist on disk"
-    )
+    n_states = len(captured["outro_clothes_overlays"])
+    assert n_states == 5
+    assert len(captured["outro_quiz_overlays"]) == n_states
+    # Last state is outro → its clip paths match the brief
+    assert captured["outro_clothes_overlays"][-1] == clothes
+    assert captured["outro_quiz_overlays"][-1] == quiz
 
 
-def test_render_brief_no_outro_brief_passes_none_endcard_overlays(monkeypatch, tmp_path):
-    """FB7: when brief has no outro, compose() receives endcard_*_overlays=None."""
+def test_render_brief_no_outro_brief_passes_none_outro_clip_overlays(
+    monkeypatch, tmp_path,
+):
+    """When brief has no outro, compose() receives outro_clothes_overlays=None
+    and outro_quiz_overlays=None."""
     import smm.render_pipeline as rp
 
     captured: dict = {}
@@ -625,9 +608,59 @@ def test_render_brief_no_outro_brief_passes_none_endcard_overlays(monkeypatch, t
         recolor_fn=_STUB_RECOLOR_FN,
     )
 
-    assert captured["endcard_mockup_overlays"] is None, (
-        "endcard_mockup_overlays must be None when brief has no outro"
+    assert captured["outro_clothes_overlays"] is None, (
+        "outro_clothes_overlays must be None when brief has no outro"
     )
-    assert captured["endcard_hero_overlays"] is None, (
-        "endcard_hero_overlays must be None when brief has no outro"
+    assert captured["outro_quiz_overlays"] is None, (
+        "outro_quiz_overlays must be None when brief has no outro"
     )
+
+
+def test_render_brief_rejects_outro_shorter_than_phase_a(monkeypatch, tmp_path):
+    """If the outro state's duration is < 1.5s, render_brief raises RuntimeError."""
+    import smm.render_pipeline as rp
+    from smm.overlays.compose_state import StateSpec
+
+    # monkeypatch compose to raise if called (it shouldn't be reached)
+    def should_not_compose(**kw):
+        raise AssertionError("compose() must not be called when outro is too short")
+
+    # Inject a state_specs list with a 0.8s outro to trigger the guard
+    def fake_brief_to_state_specs(brief, cues):
+        return [
+            StateSpec(kind="halfA", start_s=0.0, end_s=5.0,
+                      base="red", contrast="black", adj="bold"),
+            StateSpec(kind="outro", start_s=5.0, end_s=5.8,  # 0.8s < 1.5s
+                      base=None, contrast=None, adj=None),
+        ]
+
+    monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
+    monkeypatch.setattr(rp, "compose", should_not_compose)
+    monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
+    monkeypatch.setattr(rp, "brief_to_state_specs", fake_brief_to_state_specs)
+    _patch_render_layers(monkeypatch, rp, tmp_path)
+    monkeypatch.setattr(
+        "pathlib.Path.glob",
+        lambda self, p: [Path(f"c{i}.png") for i in range(10)],
+    )
+
+    clothes = tmp_path / "clothes.mp4"; clothes.write_bytes(b"x")
+    quiz = tmp_path / "quiz.mp4"; quiz.write_bytes(b"x")
+    src = FIX.read_text() + (
+        "\noutro:\n  cue_range: [3, 3]\n  text: hi\n  cta_subtitle: bye\n"
+    )
+    from smm.brief import load_brief, save_brief
+    scratch = tmp_path / "scratch.yaml"
+    scratch.write_text(src)
+    b = load_brief(scratch)
+    b.compositor.outro_template.clothes_clip_path = str(clothes)
+    b.compositor.outro_template.quiz_clip_path = str(quiz)
+    brief_path = tmp_path / "short_outro.yaml"
+    save_brief(b, brief_path)
+
+    with pytest.raises(RuntimeError, match="at least 1.5s"):
+        rp.render_brief(
+            brief_path, tmp_path / "out.mp4",
+            rebuild_overlays=True,
+            recolor_fn=_STUB_RECOLOR_FN,
+        )

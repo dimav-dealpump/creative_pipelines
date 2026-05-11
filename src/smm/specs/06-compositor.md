@@ -149,14 +149,29 @@ tests/integration/test_compositor_render.py
 
 `cli_render.py` consumes `compose()` as the final step of the `smm render` subcommand. Before calling `compose()`, the CLI renders per-state overlay PNGs via `render_back_state` / `render_front_state` and ensures the speaker matte exists via `matte_speaker`. Orchestration details are in sub-spec 07.
 
-## FB7 — Endcard layer swap (2026-05-11)
+## Outro template — 2-phase ШАБЛОН video composition (2026-05-11)
 
-The OUTRO state's z-order was redesigned in FB7. Previously `cta_idxs` inserted text overlays on the outro; that field has been **removed** — the avatar's HeyGen audio carries the CTA copy, so the outro now has zero text overlays. In its place, two new layer kinds were added:
+The OUTRO state composition was redesigned. The previous FB7 static-PNG endcard layers (`endcard_mockup` + `endcard_hero`) are removed entirely; in their place are two **video-clip overlays** driven by pre-split ШАБЛОН clips, plus a per-phase speaker re-positioning:
 
-- **`endcard_mockup`** — an operator-supplied PNG (`Brief.compositor.endcard.mockup_path`) composited fit-inside the `mockup_box` region. Rendered by `render_endcard_mockup_state`.
-- **`endcard_hero`** — a recolored model cutout drawn from the LAST segment's recolor pool (`brief.segments[-1].base / halves[0].contrast`), scaled to `hero_box` height with the shared `MAX_UPSCALE=2.0` clamp from FB9, bottom-anchored. Rendered by `render_endcard_hero_state`.
+- **`outro_clothes`** — a clothes-flatlay video clip (`Brief.compositor.outro_template.clothes_clip_path`, default `assets/smm/endcard_clothes.mp4`, 1.5 s) overlaid full-canvas. The clip's input is shifted to the output timeline with `-itsoffset {outro_start} -t 1.500 -i {clip}` at the argv level. No `setpts` is applied; the overlay's `enable='between(t, outro_start, outro_start + 1.5)'` gates Phase A visibility.
+- **`outro_quiz`** — a chroma-keyed quiz-card video clip (`Brief.compositor.outro_template.quiz_clip_path`, default `assets/smm/endcard_quiz.mp4`, 3.7 s) scaled to `phase_b_quiz_pct` of canvas width (default 0.22 = 22%) and positioned at the bottom-left corner with `corner_margin_px` inset (default 32 px). The green background is keyed out via `chromakey=green:{chroma_similarity}:{chroma_blend}` (defaults 0.10 / 0.06). Enable window: `between(t, outro_start + 1.5, outro_start + 1.5 + min(3.701, state_duration - 1.5))`. Argv: `-itsoffset {outro_start + 1.5} -t 3.701 -i {clip}`.
 
-The resulting OUTRO z-order is `bg → speaker → endcard_mockup → endcard_hero` (all non-outro layers such as left_card, right_card, caption, and models_row are skipped via `FilterInputs` sentinel `-1`). Non-outro states continue to use their four-layer layout unchanged. `compose()` receives `endcard_mockup_overlays` and `endcard_hero_overlays` as non-None lists of length N (one path per state) when any outro state is present, or `None` when there is no outro. New `Brief.compositor.endcard` config fields: `mockup_path`, `mockup_box`, `hero_box`.
+The **speaker layer** is split for outro briefs:
+
+- `[speaker_idx:v]split=2[speaker_main][speaker_to_pip]`
+- `[speaker_to_pip]scale=W*phase_a_pip_pct:-2[speaker_pip]` (default 25 % canvas width)
+- `speaker_main` overlays full-natural with `enable='(1-between(t,a1,b1))*…'` excluding all Phase A windows
+- `speaker_pip` overlays at `x=W-w-corner_margin_px:y=H-h-corner_margin_px` (bottom-right) with `enable='between(t,a1,b1)+…'` covering Phase A windows
+
+For briefs without an outro, the split is skipped — `speaker_main_label = "{speaker_idx}:v"` and the existing unconditional overlay applies (byte-identical to pre-2026-05-11 behavior).
+
+**New chain order:** `bg → lc → rc → outro_clothes → outro_quiz → speaker_main → speaker_pip → cap → mr (last=True) → vout` (Phase A and Phase B never overlap because their `enable=` windows are disjoint, so the layered z-order is `bg → clothes → speaker_pip` during Phase A and `bg → quiz → speaker_main` during Phase B).
+
+**Schema:** `Brief.compositor.outro_template: OutroTemplateConfig` replaces FB7's `EndcardConfig`. Fields: `clothes_clip_path`, `quiz_clip_path`, `phase_a_pip_pct=0.25`, `phase_b_quiz_pct=0.22`, `corner_margin_px=32`, `chroma_similarity=0.10`, `chroma_blend=0.06`. `validate_brief` requires both clip paths exist + percentages in (0,1] + non-negative int margin when an outro is present. `render_brief` additionally enforces `outro_state.duration ≥ 1.5 s` at render time (fails loud — no silent truncation of Phase A).
+
+**ШАБЛОН clip audio is dropped** — only HeyGen voice-over plays through the outro.
+
+`compose()` receives `outro_clothes_overlays` and `outro_quiz_overlays` as non-None Path lists of length N when any outro state is present, or `None` when there is no outro. Non-outro states get sentinel `-1` in `FilterInputs.outro_clothes_idxs` / `outro_quiz_idxs` and contribute no `-i` to the argv.
 
 ## Out of scope
 
