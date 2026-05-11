@@ -937,3 +937,60 @@ def test_build_filter_complex_segment_boundary_slide_left(tmp_path):
     for seg in cta_prep_segments:
         assert "fade=t=in" not in seg
         assert "fade=t=out" not in seg
+
+
+# ---------------------------------------------------------------------------
+# FB7 Task 6: endcard_mockup_idxs + endcard_hero_idxs fields on FilterInputs
+# ---------------------------------------------------------------------------
+
+def test_filter_inputs_accepts_endcard_idxs_with_empty_default(tmp_path):
+    """FB7: endcard_mockup_idxs + endcard_hero_idxs default to empty tuples
+    so existing call sites continue to work without modification."""
+    from smm.compositor.ffmpeg_graph import FilterInputs
+
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, 3),
+        right_card_idxs=(4, 5),
+        caption_idxs=(6, 7),
+        models_row_idxs=(8, 9),
+        cta_idxs=(-1, 10),
+    )
+    assert fi.endcard_mockup_idxs == ()
+    assert fi.endcard_hero_idxs == ()
+
+
+def test_filter_inputs_endcard_idxs_validate_like_other_layers(tmp_path):
+    """FB7: endcard idxs follow the same rules — sentinel -1 allowed, deeper
+    negatives rejected, no duplicates with other non-sentinel positives."""
+    from smm.compositor.ffmpeg_graph import FilterInputs
+
+    # -1 sentinel is fine
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(-1, -1), right_card_idxs=(-1, -1),
+        caption_idxs=(-1, -1), models_row_idxs=(-1, -1),
+        cta_idxs=(-1, -1),
+        endcard_mockup_idxs=(2, -1),
+        endcard_hero_idxs=(-1, 3),
+    )
+    assert fi.endcard_mockup_idxs == (2, -1)
+    assert fi.endcard_hero_idxs == (-1, 3)
+
+    # < -1 rejected
+    with pytest.raises(ValueError, match="-1.*sentinel"):
+        FilterInputs(
+            bg_idx=0, speaker_idx=1,
+            left_card_idxs=(-1,), right_card_idxs=(-1,),
+            caption_idxs=(-1,), models_row_idxs=(-1,), cta_idxs=(-1,),
+            endcard_mockup_idxs=(-2,),
+        )
+
+    # Duplicate with another non-sentinel rejected
+    with pytest.raises(ValueError, match="duplicate"):
+        FilterInputs(
+            bg_idx=0, speaker_idx=1,
+            left_card_idxs=(2,), right_card_idxs=(-1,),
+            caption_idxs=(-1,), models_row_idxs=(-1,), cta_idxs=(-1,),
+            endcard_mockup_idxs=(2,),  # collides with left_card_idxs
+        )

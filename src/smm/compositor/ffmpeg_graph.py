@@ -29,6 +29,9 @@ class FilterInputs:
     this layer" — non-outro states have `cta_idxs[i] == -1`, outro states
     have `left_card_idxs[i] == -1` (etc.). Sentinels are validated in
     build_filter_complex against the corresponding StateSpec.kind.
+
+    FB7 endcard layers (mockup, hero) follow the same rule: outro states
+    have positive indices; non-outro states have -1.
     """
     bg_idx: int
     speaker_idx: int
@@ -37,12 +40,15 @@ class FilterInputs:
     caption_idxs: tuple[int, ...]
     models_row_idxs: tuple[int, ...]
     cta_idxs: tuple[int, ...]
+    endcard_mockup_idxs: tuple[int, ...] = ()
+    endcard_hero_idxs: tuple[int, ...] = ()
     sfx_idxs: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         layer_idxs = (
             *self.left_card_idxs, *self.right_card_idxs,
             *self.caption_idxs, *self.models_row_idxs, *self.cta_idxs,
+            *self.endcard_mockup_idxs, *self.endcard_hero_idxs,
         )
         all_idxs = (self.bg_idx, self.speaker_idx, *layer_idxs, *self.sfx_idxs)
         for idx in all_idxs:
