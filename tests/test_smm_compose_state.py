@@ -207,6 +207,32 @@ def test_render_models_row_upscale_clamp(tmp_path):
     )
 
 
+def test_render_models_row_skips_empty_alpha_cutout(tmp_path):
+    """Fully-transparent cutout in the input list is skipped, not crashed."""
+    cuts = []
+    # 3 valid + 1 fully-transparent cutout in slot 2 (index 2).
+    for i in range(4):
+        p = tmp_path / f"m{i}.png"
+        if i == 2:
+            Image.new("RGBA", (200, 400), (0, 0, 0, 0)).save(p)  # fully transparent
+        else:
+            Image.new("RGBA", (200, 400), (255, 0, 0, 255)).save(p)
+        cuts.append(p)
+    img = render_models_row(
+        cuts, canvas_size=(1080, 1920),
+        slot_w=300, slot_h=600, overlap=0.0, y_offset=0,
+    )
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    # Slot 2's center is at x=648 (216 * 3). No alpha should appear in its column band.
+    band = alpha[:, 600:696]
+    assert band.max() == 0, "empty cutout was not skipped — found alpha at slot 2's band"
+    # Other slots still rendered:
+    for cx in [216, 432, 864]:
+        col = alpha[:, cx]
+        assert col.max() > 0, f"slot at x={cx} did not render"
+
+
 # ---------------------------------------------------------------------------
 # New tests (Task 1: parametrized render_cta)
 # ---------------------------------------------------------------------------
