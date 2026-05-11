@@ -90,6 +90,14 @@ def render_cta(
     return canvas
 
 
+MAX_UPSCALE = 2.0
+"""Maximum upward scale factor applied to a cropped cutout when fitting
+to slot_h in render_models_row. Prevents pathological inflation of
+tiny-bbox inputs (e.g. head-only crops) by 5×+. When the clamp engages,
+the cutout is bottom-anchored within the slot.
+"""
+
+
 def compute_model_row_step(*, slot_w: int, n: int, overlap: float) -> tuple[int, int]:
     """Step (px between adjacent slot left edges) and total row width."""
     step = int(slot_w * (1 - overlap))
@@ -122,7 +130,6 @@ def render_models_row(
     The `overlap` parameter is retained for brief-schema compatibility but is
     a no-op; spacing is determined by canvas width and n.
     """
-    MAX_UPSCALE = 2.0
     W, H = canvas_size
     canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     n = len(cutouts)
