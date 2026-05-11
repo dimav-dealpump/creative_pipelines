@@ -202,10 +202,15 @@ def test_validate_brief_rejects_multi_cue_segment():
 
 def test_validate_brief_accepts_multi_cue_outro(tmp_path):
     """Outro is allowed to span multiple cues — [7, 8] must not raise."""
-    mockup = tmp_path / "m.png"
-    Image.new("RGBA", (10, 10), (255, 255, 255, 255)).save(mockup)
+    clothes = tmp_path / "clothes.mp4"
+    clothes.write_bytes(b"x")
+    quiz = tmp_path / "quiz.mp4"
+    quiz.write_bytes(b"x")
     b = _make_brief_with_outro(cue_range=[7, 8])
-    b.compositor = CompositorConfig(endcard=EndcardConfig(mockup_path=str(mockup)))
+    b.compositor.outro_template = OutroTemplateConfig(
+        clothes_clip_path=str(clothes),
+        quiz_clip_path=str(quiz),
+    )
     # Should not raise; uncovered-cues warning is expected (brief covers cues 1-2 + outro 7-8)
     with pytest.warns(UserWarning):
         validate_brief(b, palette=load_palette(),
@@ -586,124 +591,104 @@ compositor:
 
 
 # ---------------------------------------------------------------------------
-# FB7 T2: validate endcard.mockup_path when outro is present
+# Task 2: outro_template validation (replaces FB7 endcard validation block)
 # ---------------------------------------------------------------------------
 
-def test_validate_brief_outro_requires_endcard_mockup_path(tmp_path):
-    """When outro is present, endcard.mockup_path must be non-null."""
-    from smm.brief import (
-        Brief, BriefValidationError, CompositorConfig, EndcardConfig,
-        Half, HeygenConfig, Outro, Segment, Source, SourceArtifacts,
-        validate_brief,
+def test_validate_brief_requires_outro_template_clip_paths_when_outro_present():
+    """Outro present but outro_template.clothes_clip_path is None → BriefValidationError."""
+    b = _make_brief_with_outro(cue_range=[7, 8])
+    # outro_template defaults have clothes_clip_path=None, quiz_clip_path=None
+    palette = load_palette()
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    with pytest.raises(BriefValidationError, match="clothes_clip_path"):
+        with pytest.warns(UserWarning):  # cue-coverage warning is expected
+            validate_brief(b, palette=palette, srt_cues=cues)
+
+
+def test_validate_brief_requires_outro_template_files_to_exist(tmp_path):
+    """clothes_clip_path / quiz_clip_path must resolve to actual files."""
+    b = _make_brief_with_outro(cue_range=[7, 8])
+    b.compositor.outro_template = OutroTemplateConfig(
+        clothes_clip_path="/nope/does_not_exist.mp4",
+        quiz_clip_path=str(tmp_path / "exists.mp4"),
     )
-    from smm.pantone import load_palette
+    (tmp_path / "exists.mp4").write_bytes(b"x")
+    palette = load_palette()
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    with pytest.raises(BriefValidationError, match="does not resolve to a file"):
+        with pytest.warns(UserWarning):
+            validate_brief(b, palette=palette, srt_cues=cues)
+
+
+def test_validate_brief_outro_template_pct_bounds(tmp_path):
+    """phase_a_pip_pct and phase_b_quiz_pct must be in (0, 1]."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"x")  # existence-only; ffprobe-readability not validated here
+
+    def _make(**kwargs):
+        b = _make_brief_with_outro(cue_range=[7, 8])
+        b.compositor.outro_template = OutroTemplateConfig(
+            clothes_clip_path=str(clip),
+            quiz_clip_path=str(clip),
+            **kwargs,
+        )
+        return b
 
     palette = load_palette()
-    source = Source(
-        script="x",
-        heygen=HeygenConfig(avatar_id="a", voice_id="v"),
-        artifacts=SourceArtifacts(video_path="/tmp/v.mp4",
-                                  srt_path="/tmp/v.srt", duration_s=10.0),
-    )
-    seg = Segment(cue_range=[1, 1], base="black",
-                  halves=[Half(contrast="purple", adj="bold")])
-    outro = Outro(cue_range=[2, 2], text="FIND", cta_subtitle="QUIZ")
-    brief = Brief(
-        schema_version=1, source=source, segments=[seg], outro=outro,
-        compositor=CompositorConfig(endcard=EndcardConfig(mockup_path=None)),
-    )
-    cues = [(1, 0.0, 1.0, "first"), (2, 1.0, 2.0, "outro")]
-    with pytest.raises(BriefValidationError, match="endcard.mockup_path"):
-        validate_brief(brief, palette=palette, srt_cues=cues)
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    with pytest.raises(BriefValidationError, match="phase_a_pip_pct"):
+        with pytest.warns(UserWarning):
+            validate_brief(_make(phase_a_pip_pct=0.0),
+                           palette=palette, srt_cues=cues)
+    with pytest.raises(BriefValidationError, match="phase_b_quiz_pct"):
+        with pytest.warns(UserWarning):
+            validate_brief(_make(phase_b_quiz_pct=1.5),
+                           palette=palette, srt_cues=cues)
 
 
-def test_validate_brief_outro_endcard_mockup_path_must_exist(tmp_path):
-    """endcard.mockup_path must resolve to a file."""
-    from smm.brief import (
-        Brief, BriefValidationError, CompositorConfig, EndcardConfig,
-        Half, HeygenConfig, Outro, Segment, Source, SourceArtifacts,
-        validate_brief,
+def test_validate_brief_outro_template_corner_margin_must_be_non_negative(tmp_path):
+    """corner_margin_px must be a non-negative int."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"x")
+    b = _make_brief_with_outro(cue_range=[7, 8])
+    b.compositor.outro_template = OutroTemplateConfig(
+        clothes_clip_path=str(clip),
+        quiz_clip_path=str(clip),
+        corner_margin_px=-5,
     )
-    from smm.pantone import load_palette
-
     palette = load_palette()
-    source = Source(
-        script="x",
-        heygen=HeygenConfig(avatar_id="a", voice_id="v"),
-        artifacts=SourceArtifacts(video_path="/tmp/v.mp4",
-                                  srt_path="/tmp/v.srt", duration_s=10.0),
-    )
-    seg = Segment(cue_range=[1, 1], base="black",
-                  halves=[Half(contrast="purple", adj="bold")])
-    outro = Outro(cue_range=[2, 2], text="FIND", cta_subtitle="QUIZ")
-    brief = Brief(
-        schema_version=1, source=source, segments=[seg], outro=outro,
-        compositor=CompositorConfig(endcard=EndcardConfig(
-            mockup_path="/nonexistent/mockup.png",
-        )),
-    )
-    cues = [(1, 0.0, 1.0, "first"), (2, 1.0, 2.0, "outro")]
-    with pytest.raises(BriefValidationError, match="endcard.mockup_path"):
-        validate_brief(brief, palette=palette, srt_cues=cues)
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    with pytest.raises(BriefValidationError, match="corner_margin_px"):
+        with pytest.warns(UserWarning):
+            validate_brief(b, palette=palette, srt_cues=cues)
 
 
-def test_validate_brief_outro_endcard_valid_passes(tmp_path):
-    """Outro + valid endcard.mockup_path passes validation."""
-    from smm.brief import (
-        Brief, CompositorConfig, EndcardConfig,
-        Half, HeygenConfig, Outro, Segment, Source, SourceArtifacts,
-        validate_brief,
+def test_validate_brief_outro_template_valid_passes(tmp_path):
+    """All outro_template fields valid + clip files exist → no error."""
+    clothes = tmp_path / "clothes.mp4"
+    clothes.write_bytes(b"x")
+    quiz = tmp_path / "quiz.mp4"
+    quiz.write_bytes(b"x")
+    b = _make_brief_with_outro(cue_range=[7, 8])
+    b.compositor.outro_template = OutroTemplateConfig(
+        clothes_clip_path=str(clothes),
+        quiz_clip_path=str(quiz),
     )
-    from smm.pantone import load_palette
-
     palette = load_palette()
-    mockup = tmp_path / "mockup.png"
-    Image.new("RGBA", (520, 1100), (255, 255, 255, 255)).save(mockup)
-    source = Source(
-        script="x",
-        heygen=HeygenConfig(avatar_id="a", voice_id="v"),
-        artifacts=SourceArtifacts(video_path="/tmp/v.mp4",
-                                  srt_path="/tmp/v.srt", duration_s=10.0),
-    )
-    seg = Segment(cue_range=[1, 1], base="black",
-                  halves=[Half(contrast="purple", adj="bold")])
-    outro = Outro(cue_range=[2, 2], text="FIND", cta_subtitle="QUIZ")
-    brief = Brief(
-        schema_version=1, source=source, segments=[seg], outro=outro,
-        compositor=CompositorConfig(endcard=EndcardConfig(mockup_path=str(mockup))),
-    )
-    cues = [(1, 0.0, 1.0, "first"), (2, 1.0, 2.0, "outro")]
-    validate_brief(brief, palette=palette, srt_cues=cues)
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    with pytest.warns(UserWarning):  # cue-coverage warning is expected
+        validate_brief(b, palette=palette, srt_cues=cues)
 
 
-def test_validate_brief_outro_endcard_box_out_of_bounds(tmp_path):
-    """Boxes outside the 1080x1920 canvas fail validation."""
-    from smm.brief import (
-        Brief, BriefValidationError, CompositorConfig, EndcardConfig,
-        Half, HeygenConfig, Outro, Segment, Source, SourceArtifacts,
-        validate_brief,
+def test_validate_brief_outro_template_ignored_without_outro():
+    """outro_template block on a brief with outro=None must NOT raise."""
+    b = _make_brief_with_outro(cue_range=[7, 8])
+    b.outro = None
+    # Set invalid clip paths — but with outro=None, these should be ignored
+    b.compositor.outro_template = OutroTemplateConfig(
+        clothes_clip_path="/nope/does_not_exist.mp4",
+        quiz_clip_path="/also/missing.mp4",
     )
-    from smm.pantone import load_palette
-
     palette = load_palette()
-    mockup = tmp_path / "mockup.png"
-    Image.new("RGBA", (100, 100), (255, 255, 255, 255)).save(mockup)
-    source = Source(
-        script="x",
-        heygen=HeygenConfig(avatar_id="a", voice_id="v"),
-        artifacts=SourceArtifacts(video_path="/tmp/v.mp4",
-                                  srt_path="/tmp/v.srt", duration_s=10.0),
-    )
-    seg = Segment(cue_range=[1, 1], base="black",
-                  halves=[Half(contrast="purple", adj="bold")])
-    outro = Outro(cue_range=[2, 2], text="FIND", cta_subtitle="QUIZ")
-    brief = Brief(
-        schema_version=1, source=source, segments=[seg], outro=outro,
-        compositor=CompositorConfig(endcard=EndcardConfig(
-            mockup_path=str(mockup),
-            mockup_box=(0, 0, 1500, 1500),  # x1=1500 > 1080 canvas width
-        )),
-    )
-    cues = [(1, 0.0, 1.0, "first"), (2, 1.0, 2.0, "outro")]
-    with pytest.raises(BriefValidationError, match="endcard.mockup_box"):
-        validate_brief(brief, palette=palette, srt_cues=cues)
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    validate_brief(b, palette=palette, srt_cues=cues)  # must not raise

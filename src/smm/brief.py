@@ -369,27 +369,33 @@ def validate_brief(
                     f"outro.{label} too long ({len(value)} > {max_len})"
                 )
 
-        # FB7: outro requires a real endcard.mockup_path + valid boxes.
-        endcard = brief.compositor.endcard
-        if endcard.mockup_path is None:
+        # 2026-05-11 outro template: outro requires both clip paths set + readable.
+        ot = brief.compositor.outro_template
+        if ot.clothes_clip_path is None:
             raise BriefValidationError(
-                "outro present but compositor.endcard.mockup_path is null; "
-                "supply a path to a real mockup PNG"
+                "outro present but compositor.outro_template.clothes_clip_path is null; "
+                "supply a path to the Part 1 (clothes) clip"
             )
-        if not Path(endcard.mockup_path).is_file():
+        if ot.quiz_clip_path is None:
             raise BriefValidationError(
-                f"compositor.endcard.mockup_path does not resolve to a file: "
-                f"{endcard.mockup_path}"
+                "outro present but compositor.outro_template.quiz_clip_path is null; "
+                "supply a path to the Part 2 (quiz) clip"
             )
-        for label, box in (("mockup_box", endcard.mockup_box),
-                           ("hero_box", endcard.hero_box)):
-            if not (isinstance(box, tuple) and len(box) == 4 and
-                    all(isinstance(v, int) and not isinstance(v, bool) for v in box)):
+        for label, path_str in (("clothes_clip_path", ot.clothes_clip_path),
+                                ("quiz_clip_path", ot.quiz_clip_path)):
+            if not Path(path_str).is_file():
                 raise BriefValidationError(
-                    f"endcard.{label} must be a 4-tuple of ints; got {box!r}"
+                    f"compositor.outro_template.{label} does not resolve to a file: "
+                    f"{path_str}"
                 )
-            x0, y0, x1, y1 = box
-            if not (0 <= x0 < x1 <= 1080 and 0 <= y0 < y1 <= 1920):
+        for label, val in (("phase_a_pip_pct", ot.phase_a_pip_pct),
+                           ("phase_b_quiz_pct", ot.phase_b_quiz_pct)):
+            if not (isinstance(val, (int, float)) and 0.0 < float(val) <= 1.0):
                 raise BriefValidationError(
-                    f"endcard.{label} out of canvas bounds: {box!r}"
+                    f"compositor.outro_template.{label} must be in (0, 1]; got {val!r}"
                 )
+        if not (isinstance(ot.corner_margin_px, int) and ot.corner_margin_px >= 0):
+            raise BriefValidationError(
+                f"compositor.outro_template.corner_margin_px must be a non-negative int; "
+                f"got {ot.corner_margin_px!r}"
+            )
