@@ -149,6 +149,15 @@ tests/integration/test_compositor_render.py
 
 `cli_render.py` consumes `compose()` as the final step of the `smm render` subcommand. Before calling `compose()`, the CLI renders per-state overlay PNGs via `render_back_state` / `render_front_state` and ensures the speaker matte exists via `matte_speaker`. Orchestration details are in sub-spec 07.
 
+## FB7 — Endcard layer swap (2026-05-11)
+
+The OUTRO state's z-order was redesigned in FB7. Previously `cta_idxs` inserted text overlays on the outro; that field has been **removed** — the avatar's HeyGen audio carries the CTA copy, so the outro now has zero text overlays. In its place, two new layer kinds were added:
+
+- **`endcard_mockup`** — an operator-supplied PNG (`Brief.compositor.endcard.mockup_path`) composited fit-inside the `mockup_box` region. Rendered by `render_endcard_mockup_state`.
+- **`endcard_hero`** — a recolored model cutout drawn from the LAST segment's recolor pool (`brief.segments[-1].base / halves[0].contrast`), scaled to `hero_box` height with the shared `MAX_UPSCALE=2.0` clamp from FB9, bottom-anchored. Rendered by `render_endcard_hero_state`.
+
+The resulting OUTRO z-order is `bg → speaker → endcard_mockup → endcard_hero` (all non-outro layers such as left_card, right_card, caption, and models_row are skipped via `FilterInputs` sentinel `-1`). Non-outro states continue to use their four-layer layout unchanged. `compose()` receives `endcard_mockup_overlays` and `endcard_hero_overlays` as non-None lists of length N (one path per state) when any outro state is present, or `None` when there is no outro. New `Brief.compositor.endcard` config fields: `mockup_path`, `mockup_box`, `hero_box`.
+
 ## Out of scope
 
 - Audio normalization on the SFX library (assume sources are already leveled).

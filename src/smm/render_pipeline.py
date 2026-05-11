@@ -13,13 +13,14 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from smm.brief import BriefValidationError, ModelRowConfig, load_brief, validate_brief
+from smm.brief import BriefValidationError, EndcardConfig, ModelRowConfig, load_brief, validate_brief
 from smm.compositor.ffmpeg_graph import brief_to_state_specs, compose
 from smm.heygen.srt import parse_srt
 from smm.overlays.compose_state import (
     StateSpec,
     render_caption_state,
-    render_cta_state,
+    render_endcard_hero_state,
+    render_endcard_mockup_state,
     render_left_card_state,
     render_models_row_state,
     render_right_card_state,
@@ -53,8 +54,7 @@ def _spec_cache_key(
     *,
     model_row: ModelRowConfig,
     legacy_rng: bool,
-    outro_text: str | None = None,
-    outro_cta_subtitle: str | None = None,
+    endcard: EndcardConfig | None = None,
 ) -> str:
     """8-hex-char digest of every brief field that the overlay PNG bakes in.
 
@@ -68,8 +68,9 @@ def _spec_cache_key(
       - cutout selector mode: legacy_rng — legacy path uses Random(42).sample
         and the non-legacy path uses recolor_for_segment; same spec, different
         cutouts, must yield different cache keys
-      - outro copy: (outro.text, outro.cta_subtitle) — baked into the front PNG
-        for outro states; ignored for non-outro states (caller passes None)
+      - endcard fields (outro states only): mockup_path + mtime + mockup_box +
+        hero_box — baked into the endcard overlay PNGs; ignored for non-outro
+        states (caller passes None or endcard=None)
 
     8 hex chars = 32 bits → birthday-bound collision probability at ~2k briefs
     is ~10^-6, fine for a non-security cache key.
@@ -82,17 +83,26 @@ def _spec_cache_key(
     drift is intentional.
     """
     h = hashlib.md5(usedforsecurity=False)
-    payload = "|".join([
+    payload_parts = [
         spec.kind,
         spec.base or "",
         spec.contrast or "",
         spec.adj or "",
         f"row={model_row.slot_w}x{model_row.slot_h}o{model_row.overlap}y{model_row.y_offset}",
         f"legacy_rng={int(legacy_rng)}",
-        f"outro_text={outro_text or ''}",
-        f"outro_cta={outro_cta_subtitle or ''}",
         "row_v2=1",  # FB9: bump invalidates pre-uniform-body-height cached PNGs
-    ])
+    ]
+    if spec.kind == "outro" and endcard is not None and endcard.mockup_path is not None:
+        from os import path as _ospath
+        try:
+            mtime = _ospath.getmtime(endcard.mockup_path)
+        except OSError:
+            mtime = 0.0
+        payload_parts.append(
+            f"endcard=mockup={endcard.mockup_path}|mtime={mtime:.0f}"
+            f"|mb={endcard.mockup_box}|hb={endcard.hero_box}"
+        )
+    payload = "|".join(payload_parts)
     h.update(payload.encode("utf-8"))
     return h.hexdigest()[:8]
 
@@ -133,6 +143,30 @@ def _sample_models_for_state(
         return list(pool)
     seed = int(_spec_cache_key(spec, model_row=model_row, legacy_rng=False), 16)
     return random.Random(seed).sample(pool, _CAST_SIZE)
+
+
+def _sample_hero_for_outro(
+    spec: StateSpec,
+    *,
+    pool: list[Path],
+    model_row: ModelRowConfig,
+) -> Path:
+    """Pick one hero cutout from `pool` deterministically for a given outro spec.
+
+    Seed derives from the outro state's `_spec_cache_key` digest — same
+    mechanism as `_sample_models_for_state` (FB3). Same outro spec + same
+    pool → same hero on every re-render.
+
+    Caller contract: `pool` non-empty (the render pipeline guarantees this
+    via `recolor_for_segment(...)` returning at least one cutout).
+
+    Raises:
+        RuntimeError: empty pool (defensive — should not happen in production).
+    """
+    if not pool:
+        raise RuntimeError("_sample_hero_for_outro: pool is empty")
+    seed = int(_spec_cache_key(spec, model_row=model_row, legacy_rng=False), 16)
+    return random.Random(seed).choice(pool)
 
 
 def render_brief(
@@ -196,14 +230,12 @@ def render_brief(
     legacy_rng_state: random.Random | None = random.Random(42) if legacy_rng else None
     active_recolor_fn: RecolorFn = recolor_fn if recolor_fn is not None else recolor_for_segment
 
-    outro_text = brief.outro.text if brief.outro is not None else None
-    outro_cta = brief.outro.cta_subtitle if brief.outro is not None else None
-
     left_card_paths: list[Path] = []
     right_card_paths: list[Path] = []
     caption_paths: list[Path] = []
     models_row_paths: list[Path] = []
-    cta_paths: list[Path] = []
+    endcard_mockup_paths: list[Path] = []
+    endcard_hero_paths: list[Path] = []
 
     for i, spec in enumerate(state_specs):
         is_outro = spec.kind == "outro"
@@ -211,22 +243,21 @@ def render_brief(
             spec,
             model_row=brief.compositor.model_row,
             legacy_rng=legacy_rng,
-            outro_text=outro_text if is_outro else None,
-            outro_cta_subtitle=outro_cta if is_outro else None,
+            endcard=brief.compositor.endcard if is_outro else None,
         )
         prefix = OVERLAYS_DIR / f"state_{i:02d}_{key}"
 
-        # Per-element PNG paths. Non-outro states emit 4 layers; outro emits 1
-        # (cta only). Both branches still write transparent PNGs for the
-        # other-mode layers so build_filter_complex always has an input file.
+        # Per-element PNG paths. Non-outro states emit 4 layers (lc/rc/cap/mr);
+        # outro states emit endcard layers (mockup + hero). The path lists
+        # always have one entry per state — for layers that don't apply,
+        # the path is recorded but never written/read.
+        # (FilterInputs sentinel -1 in build_filter_complex marks the slot as skipped.)
         lc_p = Path(f"{prefix}_left_card.png")
         rc_p = Path(f"{prefix}_right_card.png")
         cap_p = Path(f"{prefix}_caption.png")
         mr_p = Path(f"{prefix}_models_row.png")
-        cta_p = Path(f"{prefix}_cta.png")
-
-        cta_title = brief.outro.text if is_outro and brief.outro is not None else None
-        cta_subtitle = brief.outro.cta_subtitle if is_outro and brief.outro is not None else None
+        endcard_mockup_p = Path(f"{prefix}_endcard_mockup.png")
+        endcard_hero_p = Path(f"{prefix}_endcard_hero.png")
 
         canvas_size = (CANVAS_W, CANVAS_H)
         cap_y = _caption_y_for_row(
@@ -235,11 +266,6 @@ def render_brief(
             y_offset=brief.compositor.model_row.y_offset,
         )
 
-        # Per-state writes are gated by kind: non-outro states write 4 PNGs
-        # (lc/rc/cap/mr); outro states write 1 PNG (cta). The path lists
-        # always have one entry per state — for layers that don't apply,
-        # the path is recorded but never written/read.
-        # (FilterInputs sentinel -1 in build_filter_complex marks the slot as skipped.)
         if not is_outro:
             if rebuild_overlays or not lc_p.exists():
                 render_left_card_state(spec, palette=palette, canvas_size=canvas_size).save(lc_p)
@@ -268,18 +294,39 @@ def render_brief(
                     y_offset=brief.compositor.model_row.y_offset,
                 ).save(mr_p)
         else:
-            if rebuild_overlays or not cta_p.exists():
-                render_cta_state(
-                    spec, canvas_size=canvas_size, cta_y=1380,
-                    cta_title=cta_title, cta_subtitle=cta_subtitle,
-                ).save(cta_p)
+            # FB7: endcard layers (mockup + hero) for outro state.
+            if rebuild_overlays or not endcard_mockup_p.exists():
+                render_endcard_mockup_state(
+                    spec,
+                    mockup_path=Path(brief.compositor.endcard.mockup_path),
+                    mockup_box=brief.compositor.endcard.mockup_box,
+                    canvas_size=canvas_size,
+                ).save(endcard_mockup_p)
+            if rebuild_overlays or not endcard_hero_p.exists():
+                # Hero comes from the LAST segment's recolored pool.
+                last_seg = brief.segments[-1]
+                pool_size = brief.compositor.model_pool_size
+                hero_pool = active_recolor_fn(
+                    last_seg.base, last_seg.halves[0].contrast, pool_size,
+                )
+                hero_cutout = _sample_hero_for_outro(
+                    spec, pool=hero_pool, model_row=brief.compositor.model_row,
+                )
+                render_endcard_hero_state(
+                    spec,
+                    hero_cutout=hero_cutout,
+                    hero_box=brief.compositor.endcard.hero_box,
+                    canvas_size=canvas_size,
+                ).save(endcard_hero_p)
 
         left_card_paths.append(lc_p)
         right_card_paths.append(rc_p)
         caption_paths.append(cap_p)
         models_row_paths.append(mr_p)
-        cta_paths.append(cta_p)
+        endcard_mockup_paths.append(endcard_mockup_p)
+        endcard_hero_paths.append(endcard_hero_p)
 
+    has_outro = any(spec.kind == "outro" for spec in state_specs)
     try:
         compose(
             brief=brief, srt_cues=cues,
@@ -288,7 +335,8 @@ def render_brief(
             right_card_overlays=right_card_paths,
             caption_overlays=caption_paths,
             models_row_overlays=models_row_paths,
-            cta_overlays=cta_paths,
+            endcard_mockup_overlays=endcard_mockup_paths if has_outro else None,
+            endcard_hero_overlays=endcard_hero_paths if has_outro else None,
             out=out_path, fps=FPS,
             transition_s=brief.compositor.transition_s,
         )

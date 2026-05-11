@@ -43,11 +43,10 @@ def _default_inputs(state_specs: list) -> FilterInputs:
     rc = _alloc(skip_for_outro=True)
     cap = _alloc(skip_for_outro=True)
     mr = _alloc(skip_for_outro=True)
-    cta = _alloc(skip_for_outro=False)
     return FilterInputs(
         bg_idx=0, speaker_idx=1,
         left_card_idxs=lc, right_card_idxs=rc, caption_idxs=cap,
-        models_row_idxs=mr, cta_idxs=cta,
+        models_row_idxs=mr,
     )
 
 
@@ -153,7 +152,7 @@ def test_build_filter_complex_empty_state_specs_raises():
             [], FilterInputs(
                 bg_idx=0, speaker_idx=1,
                 left_card_idxs=(), right_card_idxs=(), caption_idxs=(),
-                models_row_idxs=(), cta_idxs=(),
+                models_row_idxs=(),
             ),
             transition_s=0.4, blur_sigma=24, fps=25,
         )
@@ -170,7 +169,6 @@ def test_build_compose_argv_snapshot():
     rc = [Path(f"/tmp/rc_{i}.png") for i in range(n)]
     cap = [Path(f"/tmp/cap_{i}.png") for i in range(n)]
     mr = [Path(f"/tmp/mr_{i}.png") for i in range(n)]
-    cta = [Path(f"/tmp/cta_{i}.png") for i in range(n)]
     cmd, inputs = build_compose_argv(
         brief=brief, state_specs=specs,
         matted_speaker=Path("/tmp/m.mov"),
@@ -178,7 +176,6 @@ def test_build_compose_argv_snapshot():
         right_card_overlays=rc,
         caption_overlays=cap,
         models_row_overlays=mr,
-        cta_overlays=cta,
         out=Path("/tmp/o.mp4"),
         transition_s=0.4, blur_sigma=24, fps=25,
     )
@@ -195,7 +192,6 @@ def test_build_compose_argv_snapshot():
     assert inputs.right_card_idxs == (6, 7, 8, 9)
     assert inputs.caption_idxs == (10, 11, 12, 13)
     assert inputs.models_row_idxs == (14, 15, 16, 17)
-    assert inputs.cta_idxs == (-1, -1, -1, -1)  # no outro states
 
 
 def test_build_compose_argv_overlay_count_mismatch_raises():
@@ -211,7 +207,6 @@ def test_build_compose_argv_overlay_count_mismatch_raises():
             right_card_overlays=[Path(f"/tmp/rc_{i}.png") for i in range(n)],
             caption_overlays=[Path(f"/tmp/cap_{i}.png") for i in range(n)],
             models_row_overlays=[Path(f"/tmp/mr_{i}.png") for i in range(n)],
-            cta_overlays=[Path(f"/tmp/cta_{i}.png") for i in range(n)],
             out=Path("/tmp/o.mp4"),
             transition_s=0.4, blur_sigma=24, fps=25,
         )
@@ -232,7 +227,6 @@ def test_build_filter_complex_index_map_mismatch_raises():
         right_card_idxs=tuple(range(2 + n + 1, 2 + 2 * n + 1)),
         caption_idxs=tuple(range(2 + 2 * n + 1, 2 + 3 * n + 1)),
         models_row_idxs=tuple(range(2 + 3 * n + 1, 2 + 4 * n + 1)),
-        cta_idxs=tuple(range(2 + 4 * n + 1, 2 + 5 * n + 1)),
     )
     with pytest.raises(ValueError, match="input-index map mismatch"):
         build_filter_complex(specs, bad_inputs)
@@ -243,7 +237,7 @@ def test_filter_inputs_rejects_negative_layer_index():
         FilterInputs(
             bg_idx=0, speaker_idx=1,
             left_card_idxs=(-2,), right_card_idxs=(2,),
-            caption_idxs=(3,), models_row_idxs=(4,), cta_idxs=(-1,),
+            caption_idxs=(3,), models_row_idxs=(4,),
         )
 
 
@@ -252,7 +246,7 @@ def test_filter_inputs_rejects_duplicate_indices():
         FilterInputs(
             bg_idx=0, speaker_idx=0,
             left_card_idxs=(2,), right_card_idxs=(3,),
-            caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+            caption_idxs=(4,), models_row_idxs=(5,),
         )
 
 
@@ -262,7 +256,7 @@ def test_filter_inputs_rejects_speaker_eq_bg():
         FilterInputs(
             bg_idx=0, speaker_idx=0,
             left_card_idxs=(2,), right_card_idxs=(3,),
-            caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+            caption_idxs=(4,), models_row_idxs=(5,),
         )
 
 
@@ -272,7 +266,7 @@ def test_filter_inputs_rejects_bool_index():
         FilterInputs(
             bg_idx=True, speaker_idx=1,
             left_card_idxs=(2,), right_card_idxs=(3,),
-            caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+            caption_idxs=(4,), models_row_idxs=(5,),
         )
 
 
@@ -282,7 +276,6 @@ def test_filter_inputs_accepts_valid_layout():
         bg_idx=0, speaker_idx=1,
         left_card_idxs=(2, 3), right_card_idxs=(4, 5),
         caption_idxs=(6, 7), models_row_idxs=(8, 9),
-        cta_idxs=(-1, -1),
     )
     assert fi.bg_idx == 0
     assert fi.left_card_idxs == (2, 3)
@@ -298,12 +291,11 @@ def test_build_compose_argv_passes_transition_s_through_to_filter_complex():
     rc = [Path(f"/tmp/rc_{i}.png") for i in range(n)]
     cap = [Path(f"/tmp/cap_{i}.png") for i in range(n)]
     mr = [Path(f"/tmp/mr_{i}.png") for i in range(n)]
-    cta = [Path(f"/tmp/cta_{i}.png") for i in range(n)]
     cmd_default, _ = build_compose_argv(
         brief=brief, state_specs=specs,
         matted_speaker=Path("/tmp/m.mov"),
         left_card_overlays=lc, right_card_overlays=rc,
-        caption_overlays=cap, models_row_overlays=mr, cta_overlays=cta,
+        caption_overlays=cap, models_row_overlays=mr,
         out=Path("/tmp/o.mp4"),
         transition_s=0.4, blur_sigma=24, fps=25,
     )
@@ -311,7 +303,7 @@ def test_build_compose_argv_passes_transition_s_through_to_filter_complex():
         brief=brief, state_specs=specs,
         matted_speaker=Path("/tmp/m.mov"),
         left_card_overlays=lc, right_card_overlays=rc,
-        caption_overlays=cap, models_row_overlays=mr, cta_overlays=cta,
+        caption_overlays=cap, models_row_overlays=mr,
         out=Path("/tmp/o.mp4"),
         transition_s=0.7, blur_sigma=24, fps=25,
     )
@@ -326,7 +318,7 @@ def test_filter_inputs_sfx_idxs_default_empty():
     fi = FilterInputs(
         bg_idx=0, speaker_idx=1,
         left_card_idxs=(2,), right_card_idxs=(3,),
-        caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+        caption_idxs=(4,), models_row_idxs=(5,),
     )
     assert fi.sfx_idxs == ()
 
@@ -335,7 +327,7 @@ def test_filter_inputs_accepts_sfx_idxs():
     fi = FilterInputs(
         bg_idx=0, speaker_idx=1,
         left_card_idxs=(2,), right_card_idxs=(3,),
-        caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+        caption_idxs=(4,), models_row_idxs=(5,),
         sfx_idxs=(6,),
     )
     assert fi.sfx_idxs == (6,)
@@ -346,7 +338,7 @@ def test_filter_inputs_rejects_sfx_idx_collision_with_bg():
         FilterInputs(
             bg_idx=0, speaker_idx=1,
             left_card_idxs=(2,), right_card_idxs=(3,),
-            caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+            caption_idxs=(4,), models_row_idxs=(5,),
             sfx_idxs=(0,),   # collides with bg
         )
 
@@ -356,7 +348,7 @@ def test_filter_inputs_rejects_negative_sfx_idx():
         FilterInputs(
             bg_idx=0, speaker_idx=1,
             left_card_idxs=(2,), right_card_idxs=(3,),
-            caption_idxs=(4,), models_row_idxs=(5,), cta_idxs=(-1,),
+            caption_idxs=(4,), models_row_idxs=(5,),
             sfx_idxs=(-1,),
         )
 
@@ -401,13 +393,12 @@ def _default_inputs_with_sfx(state_specs: list) -> FilterInputs:
     rc = _alloc(skip_for_outro=True)
     cap = _alloc(skip_for_outro=True)
     mr = _alloc(skip_for_outro=True)
-    cta = _alloc(skip_for_outro=False)
     n = len(state_specs)
     sfx = tuple(range(next_idx, next_idx + n - 1))
     return FilterInputs(
         bg_idx=0, speaker_idx=1,
         left_card_idxs=lc, right_card_idxs=rc, caption_idxs=cap,
-        models_row_idxs=mr, cta_idxs=cta,
+        models_row_idxs=mr,
         sfx_idxs=sfx,
     )
 
@@ -467,7 +458,6 @@ def test_build_filter_complex_sfx_boundary_time_clamps_to_zero():
         bg_idx=0, speaker_idx=1,
         left_card_idxs=(2, 3), right_card_idxs=(4, 5),
         caption_idxs=(6, 7), models_row_idxs=(8, 9),
-        cta_idxs=(-1, -1),
         sfx_idxs=(10,),  # 1 boundary
     )
     out = build_filter_complex(
@@ -498,11 +488,10 @@ def test_build_filter_complex_sfx_idxs_count_mismatch_raises():
     rc = tuple(range(next_idx, next_idx + n)); next_idx += n
     cap = tuple(range(next_idx, next_idx + n)); next_idx += n
     mr = tuple(range(next_idx, next_idx + n)); next_idx += n
-    cta = (-1,) * n  # no outro
     bad_inputs = FilterInputs(
         bg_idx=0, speaker_idx=1,
         left_card_idxs=lc, right_card_idxs=rc,
-        caption_idxs=cap, models_row_idxs=mr, cta_idxs=cta,
+        caption_idxs=cap, models_row_idxs=mr,
         sfx_idxs=(next_idx,),   # 1 sfx but n-1 == 3 boundaries expected
     )
     with pytest.raises(ValueError, match="sfx_idxs count"):
@@ -535,12 +524,11 @@ def test_build_compose_argv_no_sfx_maps_bg_audio_directly():
     rc = [Path(f"/tmp/rc_{i}.png") for i in range(n)]
     cap = [Path(f"/tmp/cap_{i}.png") for i in range(n)]
     mr = [Path(f"/tmp/mr_{i}.png") for i in range(n)]
-    cta = [Path(f"/tmp/cta_{i}.png") for i in range(n)]
     cmd, inputs = build_compose_argv(
         brief=brief, state_specs=specs,
         matted_speaker=Path("/tmp/m.mov"),
         left_card_overlays=lc, right_card_overlays=rc,
-        caption_overlays=cap, models_row_overlays=mr, cta_overlays=cta,
+        caption_overlays=cap, models_row_overlays=mr,
         out=Path("/tmp/o.mp4"),
         transition_s=0.4, blur_sigma=24, fps=25,
     )
@@ -559,13 +547,12 @@ def test_build_compose_argv_with_sfx_registers_inputs_and_remaps_audio():
     rc = [Path(f"/tmp/rc_{i}.png") for i in range(n)]
     cap = [Path(f"/tmp/cap_{i}.png") for i in range(n)]
     mr = [Path(f"/tmp/mr_{i}.png") for i in range(n)]
-    cta = [Path(f"/tmp/cta_{i}.png") for i in range(n)]
     sfx_paths = [Path(f"/tmp/whoosh_{i}.mp3") for i in range(n - 1)]
     cmd, inputs = build_compose_argv(
         brief=brief, state_specs=specs,
         matted_speaker=Path("/tmp/m.mov"),
         left_card_overlays=lc, right_card_overlays=rc,
-        caption_overlays=cap, models_row_overlays=mr, cta_overlays=cta,
+        caption_overlays=cap, models_row_overlays=mr,
         sfx_paths=sfx_paths, sfx_volume_db=-10.0,
         out=Path("/tmp/o.mp4"),
         transition_s=0.4, blur_sigma=24, fps=25,
@@ -591,13 +578,12 @@ def test_build_compose_argv_sfx_count_mismatch_raises():
     rc = [Path(f"/tmp/rc_{i}.png") for i in range(n)]
     cap = [Path(f"/tmp/cap_{i}.png") for i in range(n)]
     mr = [Path(f"/tmp/mr_{i}.png") for i in range(n)]
-    cta = [Path(f"/tmp/cta_{i}.png") for i in range(n)]
     with pytest.raises(ValueError, match="sfx_paths count"):
         build_compose_argv(
             brief=brief, state_specs=specs,
             matted_speaker=Path("/tmp/m.mov"),
             left_card_overlays=lc, right_card_overlays=rc,
-            caption_overlays=cap, models_row_overlays=mr, cta_overlays=cta,
+            caption_overlays=cap, models_row_overlays=mr,
             sfx_paths=[Path("/tmp/whoosh.mp3")],   # 1 vs expected n-1
             out=Path("/tmp/o.mp4"),
         )
@@ -627,7 +613,6 @@ def test_compose_with_sfx_disabled_does_not_call_library(monkeypatch, tmp_path):
         right_card_overlays=[tmp_path / f"rc_{i}.png" for i in range(n)],
         caption_overlays=[tmp_path / f"cap_{i}.png" for i in range(n)],
         models_row_overlays=[tmp_path / f"mr_{i}.png" for i in range(n)],
-        cta_overlays=[tmp_path / f"cta_{i}.png" for i in range(n)],
         out=tmp_path / "o.mp4",
     )
     assert library_calls == []
@@ -665,7 +650,6 @@ def test_compose_with_sfx_enabled_calls_library_and_picks_per_boundary(
         right_card_overlays=[tmp_path / f"rc_{i}.png" for i in range(n)],
         caption_overlays=[tmp_path / f"cap_{i}.png" for i in range(n)],
         models_row_overlays=[tmp_path / f"mr_{i}.png" for i in range(n)],
-        cta_overlays=[tmp_path / f"cta_{i}.png" for i in range(n)],
         out=tmp_path / "o.mp4",
     )
     assert captured_argv, "compose did not invoke ffmpeg"
@@ -708,7 +692,6 @@ def test_compose_sfx_enabled_empty_library_raises_compositor_error(
             right_card_overlays=[tmp_path / f"rc_{i}.png" for i in range(n)],
             caption_overlays=[tmp_path / f"cap_{i}.png" for i in range(n)],
             models_row_overlays=[tmp_path / f"mr_{i}.png" for i in range(n)],
-            cta_overlays=[tmp_path / f"cta_{i}.png" for i in range(n)],
             out=tmp_path / "o.mp4",
         )
     assert fake_subproc.calls == [], "ffmpeg invoked despite SFX failure"
@@ -876,9 +859,9 @@ def test_build_filter_complex_caption_can_be_slide_left():
 def test_build_filter_complex_with_outro_state_alpha_fade(tmp_path):
     """Mixed outro + non-outro states through build_filter_complex (alpha_fade default).
 
-    Coverage for the cta dispatch branch and mixed sentinel-validation logic.
-    Asserts: cta prep node present (1), lc/rc/cap/mr prep nodes present (4 each),
-    last overlay clause renames to [vout] via the cta branch.
+    Coverage for mixed sentinel-validation logic. Asserts:
+    lc/rc/cap/mr prep nodes present (4 each for non-outro), no outro-only
+    layers (endcard not in _default_inputs), and [vout] terminates the chain.
     """
     src = (FIX / "sample_brief.yaml").read_text()
     src += "\noutro:\n  cue_range: [3, 3]\n  text: HELLO\n  cta_subtitle: WORLD\n"
@@ -895,22 +878,19 @@ def test_build_filter_complex_with_outro_state_alpha_fade(tmp_path):
         transition_s=0.4, blur_sigma=24, fps=25,
     )
     n_non_outro = sum(1 for s in specs if s.kind != "outro")
-    n_outro = sum(1 for s in specs if s.kind == "outro")
 
-    # 4 layers/non-outro + 1 layer/outro (cta) prep nodes
-    assert out.count(",setpts=PTS+") == 4 * n_non_outro + n_outro
-    # cta layer prep tag
-    assert "[cta" in out
+    # 4 layers/non-outro only (no endcard in _default_inputs)
+    assert out.count(",setpts=PTS+") == 4 * n_non_outro
+    # no cta layer in output
+    assert "[cta" not in out
     # final overlay output is [vout]
     assert out.endswith("[vout]") or "[vout]" in out.split(";")[-1]
 
 
-def test_build_filter_complex_segment_boundary_slide_left(tmp_path):
-    """Directional segment_boundary on the cta layer dispatches through _filter_slide_left.
+def test_build_filter_complex_segment_boundary_slide_left_endcard(tmp_path):
+    """Directional segment_boundary on endcard_hero dispatches through _filter_slide_left.
 
-    Coverage for the cta + canvas_w kwarg path. Pre-T6-amend, cta could not
-    receive directional kinds because the canvas-kwarg gate ANDed expr_kw
-    (which was empty for cta) with the kind check.
+    Coverage for the endcard_hero + canvas_w kwarg path (previously tested via cta).
     """
     src = (FIX / "sample_brief.yaml").read_text()
     src += "\noutro:\n  cue_range: [3, 3]\n  text: HELLO\n  cta_subtitle: WORLD\n"
@@ -921,19 +901,197 @@ def test_build_filter_complex_segment_boundary_slide_left(tmp_path):
     cues = parse_srt(FIX / "full_sample.srt")
     specs = brief_to_state_specs(brief, cues)
 
+    # Build inputs with endcard layers active on the outro state
+    n = len(specs)
+    next_idx = 2
+    lc = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
+    next_idx += sum(1 for s in specs if s.kind != "outro")
+    rc = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
+    next_idx += sum(1 for s in specs if s.kind != "outro")
+    cap = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
+    next_idx += sum(1 for s in specs if s.kind != "outro")
+    mr = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
+    next_idx += sum(1 for s in specs if s.kind != "outro")
+    em = tuple(-1 if specs[i].kind != "outro" else next_idx + j
+               for j, i in enumerate(range(n)) if True)
+    # rebuild em correctly
+    em_list = []
+    em_idx = next_idx
+    for s in specs:
+        if s.kind == "outro":
+            em_list.append(em_idx); em_idx += 1
+        else:
+            em_list.append(-1)
+    em = tuple(em_list); next_idx = em_idx
+    eh_list = []
+    for s in specs:
+        if s.kind == "outro":
+            eh_list.append(next_idx); next_idx += 1
+        else:
+            eh_list.append(-1)
+    eh = tuple(eh_list)
+    inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=lc, right_card_idxs=rc,
+        caption_idxs=cap, models_row_idxs=mr,
+        endcard_mockup_idxs=em,
+        endcard_hero_idxs=eh,
+    )
+
     out = build_filter_complex(
-        specs, _default_inputs(specs),
+        specs, inputs,
         transitions=brief.compositor.transitions,
         transition_s=0.4, blur_sigma=24, fps=25,
     )
-    # cta layer's overlay clause must carry an x= expression (slide_left motion)
-    cta_overlay_segments = [seg for seg in out.split(";") if "[cta" in seg and "overlay=" in seg]
-    assert cta_overlay_segments, "expected at least one cta overlay clause"
-    for seg in cta_overlay_segments:
-        assert "x='if(gt(t" in seg, f"cta overlay should have slide_left x expr; got: {seg}"
-    # cta prep substring must NOT contain alpha-fade
-    cta_prep_segments = [seg for seg in out.split(";") if seg.startswith("[") and "[cta" in seg and "format=rgba" in seg]
-    assert cta_prep_segments
-    for seg in cta_prep_segments:
+    # endcard_hero overlay clause must carry an x= expression (slide_left motion)
+    hero_overlay_segs = [seg for seg in out.split(";") if "endcard_hero" in seg and "overlay=" in seg]
+    assert hero_overlay_segs, "expected at least one endcard_hero overlay clause"
+    for seg in hero_overlay_segs:
+        assert "x='if(gt(t" in seg, f"endcard_hero overlay should have slide_left x expr; got: {seg}"
+    # endcard_hero prep substring must NOT contain alpha-fade
+    hero_prep_segs = [seg for seg in out.split(";") if "endcard_hero" in seg and "format=rgba" in seg]
+    assert hero_prep_segs
+    for seg in hero_prep_segs:
         assert "fade=t=in" not in seg
         assert "fade=t=out" not in seg
+
+
+# ---------------------------------------------------------------------------
+# FB7 Task 6: endcard_mockup_idxs + endcard_hero_idxs fields on FilterInputs
+# ---------------------------------------------------------------------------
+
+def test_filter_inputs_accepts_endcard_idxs_with_empty_default(tmp_path):
+    """FB7: endcard_mockup_idxs + endcard_hero_idxs default to empty tuples
+    so existing call sites continue to work without modification."""
+    from smm.compositor.ffmpeg_graph import FilterInputs
+
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, 3),
+        right_card_idxs=(4, 5),
+        caption_idxs=(6, 7),
+        models_row_idxs=(8, 9),
+    )
+    assert fi.endcard_mockup_idxs == ()
+    assert fi.endcard_hero_idxs == ()
+
+
+def test_filter_inputs_endcard_idxs_validate_like_other_layers(tmp_path):
+    """FB7: endcard idxs follow the same rules — sentinel -1 allowed, deeper
+    negatives rejected, no duplicates with other non-sentinel positives."""
+    from smm.compositor.ffmpeg_graph import FilterInputs
+
+    # -1 sentinel is fine
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(-1, -1), right_card_idxs=(-1, -1),
+        caption_idxs=(-1, -1), models_row_idxs=(-1, -1),
+        endcard_mockup_idxs=(2, -1),
+        endcard_hero_idxs=(-1, 3),
+    )
+    assert fi.endcard_mockup_idxs == (2, -1)
+    assert fi.endcard_hero_idxs == (-1, 3)
+
+    # < -1 rejected
+    with pytest.raises(ValueError, match="-1.*sentinel"):
+        FilterInputs(
+            bg_idx=0, speaker_idx=1,
+            left_card_idxs=(-1,), right_card_idxs=(-1,),
+            caption_idxs=(-1,), models_row_idxs=(-1,),
+            endcard_mockup_idxs=(-2,),
+        )
+
+    # Duplicate with another non-sentinel rejected
+    with pytest.raises(ValueError, match="duplicate"):
+        FilterInputs(
+            bg_idx=0, speaker_idx=1,
+            left_card_idxs=(2,), right_card_idxs=(-1,),
+            caption_idxs=(-1,), models_row_idxs=(-1,),
+            endcard_mockup_idxs=(2,),  # collides with left_card_idxs
+        )
+
+
+def test_build_filter_complex_outro_chain_includes_endcard_layers():
+    """FB7: when FilterInputs has non-empty endcard_*_idxs, the filter_complex
+    chain references both endcard overlays in the z-order between models_row
+    and cta."""
+    from smm.compositor.ffmpeg_graph import (
+        FilterInputs, build_filter_complex,
+    )
+    from smm.overlays.compose_state import StateSpec
+
+    # Two states: one halfA, one outro. Endcard layers active only on outro.
+    states = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                  base="black", contrast="purple", adj="bold"),
+        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, -1),
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        endcard_mockup_idxs=(-1, 6),
+        endcard_hero_idxs=(-1, 7),
+    )
+    fc = build_filter_complex(states, inputs=inputs, transition_s=0.4)
+    # Both endcard layers must appear in the chain — accept either tag style
+    # (vendcard_mockup1 / vendcard_hero1 from the per-state suffix).
+    assert "endcard_mockup" in fc, "endcard_mockup overlay missing from chain"
+    assert "endcard_hero" in fc, "endcard_hero overlay missing from chain"
+
+
+def test_build_filter_complex_omits_endcard_when_empty_tuples():
+    """FB7: empty endcard tuples = legacy mode; chain has no endcard refs."""
+    from smm.compositor.ffmpeg_graph import (
+        FilterInputs, build_filter_complex,
+    )
+    from smm.overlays.compose_state import StateSpec
+
+    states = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                  base="black", contrast="purple", adj="bold"),
+        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, -1),
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        # endcard_mockup_idxs / endcard_hero_idxs default to ()
+    )
+    fc = build_filter_complex(states, inputs=inputs, transition_s=0.4)
+    assert "endcard_mockup" not in fc
+    assert "endcard_hero" not in fc
+
+
+def test_build_filter_complex_endcard_sentinel_validation():
+    """FB7: endcard idxs follow the cta sentinel rule — non-outro must be -1."""
+    import pytest
+    from smm.compositor.ffmpeg_graph import (
+        FilterInputs, build_filter_complex,
+    )
+    from smm.overlays.compose_state import StateSpec
+
+    states = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                  base="black", contrast="purple", adj="bold"),
+        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    # Non-outro state has positive endcard_mockup idx → must raise.
+    inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, -1),
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        endcard_mockup_idxs=(6, 7),  # 6 on non-outro state — invalid
+        endcard_hero_idxs=(-1, 8),
+    )
+    with pytest.raises(ValueError, match="endcard_mockup"):
+        build_filter_complex(states, inputs=inputs, transition_s=0.4)
