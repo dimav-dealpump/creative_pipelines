@@ -391,14 +391,9 @@ def build_filter_complex(
         ("cap", inputs.caption_idxs, transitions.caption),
         ("mr", inputs.models_row_idxs, transitions.model_row),
     ]
-    if inputs.outro_clothes_idxs:
-        layer_specs_dispatch.append(
-            ("outro_clothes", inputs.outro_clothes_idxs, transitions.segment_boundary)
-        )
-    if inputs.outro_quiz_idxs:
-        layer_specs_dispatch.append(
-            ("outro_quiz", inputs.outro_quiz_idxs, transitions.segment_boundary)
-        )
+    # NOTE: outro_clothes/quiz layers are NOT dispatched via the transition-factory
+    # pipeline; Tasks 6-8 will emit inline filter strings (chromakey, setpts, scale)
+    # for them directly.
 
     # Track per-(prefix, state_idx) → TransitionGraph for the overlay chain
     layer_graphs: dict[tuple[str, int], TransitionGraph] = {}
@@ -561,6 +556,33 @@ def build_compose_argv(
             next_idx += 1
         return tuple(idxs)
 
+    def _emit_video_overlay_inputs(
+        overlays: list[Path],
+        *,
+        phase_offset_s: float,
+    ) -> tuple[int, ...]:
+        """Emit `-itsoffset {start} -i {clip}` for outro-state video clips.
+
+        Non-outro states are skipped (sentinel -1). Unlike PNG overlays, video
+        clips must not use `-loop 1 -t {dur}` — they are shifted in the timeline
+        with `-itsoffset` so their first frame lands at the correct output time.
+
+        `phase_offset_s` is added to the state's start_s:
+          - 0.0 for clothes (Phase A, starts at outro_start)
+          - 1.5 for quiz (Phase B, starts at outro_start + 1.5 s)
+        """
+        nonlocal next_idx
+        idxs: list[int] = []
+        for st, p in zip(state_specs, overlays):
+            if st.kind != "outro":
+                idxs.append(-1)
+                continue
+            offset = st.start_s + phase_offset_s
+            args.extend(["-itsoffset", f"{offset:.3f}", "-i", str(p)])
+            idxs.append(next_idx)
+            next_idx += 1
+        return tuple(idxs)
+
     left_card_idxs = _emit_layer_inputs(left_card_overlays, skip_for_kind="outro")
     right_card_idxs = _emit_layer_inputs(right_card_overlays, skip_for_kind="outro")
     caption_idxs = _emit_layer_inputs(caption_overlays, skip_for_kind="outro")
@@ -569,12 +591,12 @@ def build_compose_argv(
     outro_clothes_idxs: tuple[int, ...] = ()
     outro_quiz_idxs: tuple[int, ...] = ()
     if outro_clothes_overlays is not None:
-        outro_clothes_idxs = _emit_layer_inputs(
-            outro_clothes_overlays, skip_for_kind="non-outro",
+        outro_clothes_idxs = _emit_video_overlay_inputs(
+            outro_clothes_overlays, phase_offset_s=0.0,
         )
     if outro_quiz_overlays is not None:
-        outro_quiz_idxs = _emit_layer_inputs(
-            outro_quiz_overlays, skip_for_kind="non-outro",
+        outro_quiz_idxs = _emit_video_overlay_inputs(
+            outro_quiz_overlays, phase_offset_s=1.5,
         )
 
     sfx_idxs: list[int] = []

@@ -498,6 +498,127 @@ def test_build_filter_complex_sfx_idxs_count_mismatch_raises():
         build_filter_complex(specs, bad_inputs)
 
 
+def test_build_compose_argv_emits_itsoffset_for_outro_clothes_video(tmp_path):
+    """For an outro state at start_s=10.0, the clothes overlay input is emitted as
+    `-itsoffset 10.000 -i {clip}` (NOT `-loop 1 -t {dur} -i {clip}`)."""
+    from smm.brief import (
+        Brief, Source, HeygenConfig, SourceArtifacts,
+        Segment, Half, CompositorConfig, Outro,
+    )
+    clothes = tmp_path / "clothes.mp4"; clothes.write_bytes(b"x")
+    quiz = tmp_path / "quiz.mp4"; quiz.write_bytes(b"x")
+    seg_overlay = tmp_path / "seg.png"; seg_overlay.write_bytes(b"x")
+    speaker = tmp_path / "speaker.mp4"; speaker.write_bytes(b"x")
+    bg = tmp_path / "bg.mp4"; bg.write_bytes(b"x")
+    srt = tmp_path / "v.srt"; srt.write_bytes(b"")
+    src = Source(
+        script="hi",
+        heygen=HeygenConfig(avatar_id="a", voice_id="v"),
+        artifacts=SourceArtifacts(
+            video_path=str(bg),
+            srt_path=str(srt),
+            duration_s=15.0,
+        ),
+    )
+    brief = Brief(
+        schema_version=1,
+        source=src,
+        segments=[Segment(
+            cue_range=[1, 1], base="black",
+            halves=[Half(contrast="white", adj="bold")],
+        )],
+        compositor=CompositorConfig(),
+        outro=Outro(cue_range=[2, 2], text="bye", cta_subtitle="follow"),
+    )
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+        StateSpec(kind="outro", start_s=10.0, end_s=14.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    # Path lists: length 2; non-outro state slot gets a placeholder path (unused)
+    argv, _fi = build_compose_argv(
+        brief=brief,
+        matted_speaker=speaker,
+        state_specs=state_specs,
+        left_card_overlays=[seg_overlay, seg_overlay],
+        right_card_overlays=[seg_overlay, seg_overlay],
+        caption_overlays=[seg_overlay, seg_overlay],
+        models_row_overlays=[seg_overlay, seg_overlay],
+        outro_clothes_overlays=[seg_overlay, clothes],  # slot 0 is non-outro placeholder
+        outro_quiz_overlays=[seg_overlay, quiz],
+        out=tmp_path / "out.mp4",
+    )
+    # The clothes clip must appear AFTER -itsoffset 10.000 (not -loop 1 -t {dur})
+    clothes_pos = argv.index(str(clothes))
+    nearby = argv[max(0, clothes_pos - 6):clothes_pos]
+    assert "-itsoffset" in nearby, f"expected -itsoffset before clothes; nearby={nearby}"
+    # The numeric value must be outro start_s = 10.0 (formatted to 3 decimals)
+    itsoffset_idx = nearby.index("-itsoffset")
+    assert nearby[itsoffset_idx + 1] == "10.000", (
+        f"expected outro_start=10.000; got {nearby[itsoffset_idx + 1]!r}"
+    )
+    # The clothes input must NOT be preceded by -loop 1 (PNG-style)
+    assert "-loop" not in nearby, f"clothes clip should not use -loop; nearby={nearby}"
+    # Quiz clip must use -itsoffset 11.500 (outro_start + 1.5 for Phase B)
+    quiz_pos = argv.index(str(quiz))
+    quiz_nearby = argv[max(0, quiz_pos - 6):quiz_pos]
+    assert "-itsoffset" in quiz_nearby, f"expected -itsoffset before quiz; nearby={quiz_nearby}"
+    its_q = quiz_nearby.index("-itsoffset")
+    assert quiz_nearby[its_q + 1] == "11.500", (
+        f"expected quiz_start=11.500; got {quiz_nearby[its_q + 1]!r}"
+    )
+
+
+def test_build_compose_argv_no_outro_clothes_input_for_non_outro_state(tmp_path):
+    """A 2-state brief with no outro state means outro_clothes_overlays=None,
+    and no -itsoffset entries for clothes/quiz appear in argv."""
+    from smm.brief import (
+        Brief, Source, HeygenConfig, SourceArtifacts,
+        Segment, Half, CompositorConfig,
+    )
+    seg_overlay = tmp_path / "seg.png"; seg_overlay.write_bytes(b"x")
+    speaker = tmp_path / "speaker.mp4"; speaker.write_bytes(b"x")
+    bg = tmp_path / "bg.mp4"; bg.write_bytes(b"x")
+    srt = tmp_path / "v.srt"; srt.write_bytes(b"")
+    src = Source(
+        script="hi",
+        heygen=HeygenConfig(avatar_id="a", voice_id="v"),
+        artifacts=SourceArtifacts(
+            video_path=str(bg),
+            srt_path=str(srt),
+            duration_s=10.0,
+        ),
+    )
+    brief = Brief(
+        schema_version=1,
+        source=src,
+        segments=[Segment(
+            cue_range=[1, 1], base="black",
+            halves=[Half(contrast="white", adj="bold")],
+        )],
+        compositor=CompositorConfig(),
+        outro=None,
+    )
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+    ]
+    argv, _fi = build_compose_argv(
+        brief=brief,
+        matted_speaker=speaker,
+        state_specs=state_specs,
+        left_card_overlays=[seg_overlay],
+        right_card_overlays=[seg_overlay],
+        caption_overlays=[seg_overlay],
+        models_row_overlays=[seg_overlay],
+        outro_clothes_overlays=None,
+        outro_quiz_overlays=None,
+        out=tmp_path / "out.mp4",
+    )
+    assert "-itsoffset" not in argv, f"should be no -itsoffset for no-outro brief"
+
+
 def test_build_filter_complex_sfx_snapshot():
     brief = load_brief(FIX / "sample_brief.yaml")
     cues = parse_srt(FIX / "full_sample.srt")
