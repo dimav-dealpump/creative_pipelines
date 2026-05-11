@@ -289,6 +289,11 @@ def build_filter_complex(
     fps: int = 25,
     sfx_volume_db: float = -10.0,
     canvas_size: tuple[int, int] = (1080, 1920),
+    # Task 7 tunables: Phase B quiz overlay
+    phase_b_quiz_pct: float = 0.22,
+    corner_margin_px: int = 32,
+    chroma_similarity: float = 0.10,
+    chroma_blend: float = 0.06,
 ) -> str:
     """Pure: state specs + input-index map + transitions config → filter_complex string.
 
@@ -463,6 +468,32 @@ def build_filter_complex(
             filters.append(
                 f"[{cur}][{idx}:v]"
                 f"overlay=x=0:y=0:enable='between(t,{st.start_s},{phase_a_end})'"
+                f":format=auto[{next_cur}]"
+            )
+            cur = next_cur
+    # → outro_quiz (Phase B: chroma-keyed quiz clip, bottom-left corner)
+    #   No setpts prep — input timestamps already shifted by -itsoffset at argv level.
+    #   Chain: ... → outro_clothes → quiz → speaker → cap → mr → vout
+    if inputs.outro_quiz_idxs and any(idx >= 0 for idx in inputs.outro_quiz_idxs):
+        for i, idx in enumerate(inputs.outro_quiz_idxs):
+            if idx < 0:
+                continue  # non-outro state, no quiz overlay
+            st = state_specs[i]
+            state_dur = st.end_s - st.start_s
+            phase_b_start = st.start_s + 1.5
+            phase_b_end = phase_b_start + min(3.701, max(0.0, state_dur - 1.5))
+            quiz_in_tag = f"quiz_v_{i}"
+            filters.append(
+                f"[{idx}:v]"
+                f"scale=iw*{phase_b_quiz_pct}:-2,"
+                f"chromakey=green:{chroma_similarity}:{chroma_blend}"
+                f"[{quiz_in_tag}]"
+            )
+            next_cur = f"quiz_{i}"
+            filters.append(
+                f"[{cur}][{quiz_in_tag}]"
+                f"overlay=x={corner_margin_px}:y=H-h-{corner_margin_px}"
+                f":enable='between(t,{phase_b_start},{phase_b_end})'"
                 f":format=auto[{next_cur}]"
             )
             cur = next_cur
@@ -642,11 +673,16 @@ def build_compose_argv(
         outro_quiz_idxs=outro_quiz_idxs,
         sfx_idxs=tuple(sfx_idxs),
     )
+    ot = brief.compositor.outro_template
     fc = build_filter_complex(
         state_specs, inputs,
         transitions=brief.compositor.transitions,
         transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,
         sfx_volume_db=sfx_volume_db,
+        phase_b_quiz_pct=ot.phase_b_quiz_pct,
+        corner_margin_px=ot.corner_margin_px,
+        chroma_similarity=ot.chroma_similarity,
+        chroma_blend=ot.chroma_blend,
     )
 
     cmd = [

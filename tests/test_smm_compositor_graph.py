@@ -1099,3 +1099,58 @@ def test_build_filter_complex_phase_a_clothes_overlay():
     assert not re.search(r"\[6:v\][^;]*setpts", graph), (
         f"Unexpected setpts on clothes input [6:v]; graph:\n{graph}"
     )
+
+
+def test_build_filter_complex_phase_b_quiz_overlay_with_chromakey():
+    """Outro state filter graph contains, for the quiz layer:
+    - scale=iw*0.22:-2 (or W*0.22:-2)
+    - chromakey=green:0.1:0.06 (or 0.10:0.06)
+    - overlay at x=32, y=H-h-32 (bottom-left, 32 px margin)
+    - enable='between(t, 11.5, 11.5 + min(3.701, state_dur-1.5))'
+    """
+    from smm.compositor.ffmpeg_graph import build_filter_complex, FilterInputs
+    from smm.brief import TransitionsConfig
+    from smm.overlays.compose_state import StateSpec
+    # Outro state: start=10.0, end=14.0 → state_dur=4.0, Phase B starts 11.5, lasts min(3.701, 2.5)=2.5 → ends 14.0
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+        StateSpec(kind="outro", start_s=10.0, end_s=14.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, -1),
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        outro_clothes_idxs=(-1, 6),
+        outro_quiz_idxs=(-1, 7),
+    )
+    graph = build_filter_complex(
+        state_specs, fi,
+        transitions=TransitionsConfig(),
+        transition_s=0.6, blur_sigma=24, fps=25,
+        phase_b_quiz_pct=0.22, corner_margin_px=32,
+        chroma_similarity=0.10, chroma_blend=0.06,
+    )
+    # scale 22% width
+    assert ("scale=iw*0.22:-2" in graph or "scale=W*0.22:-2" in graph), (
+        f"22% scale not in graph:\n{graph}"
+    )
+    # chromakey
+    assert ("chromakey=green:0.10:0.06" in graph
+            or "chromakey=green:0.1:0.06" in graph), (
+        f"chromakey not in graph:\n{graph}"
+    )
+    # Bottom-left position: x=32, y=H-h-32
+    assert "overlay=x=32:y=H-h-32" in graph, f"x/y position not found in graph:\n{graph}"
+    # Phase B enable window starts at 11.5
+    assert "between(t,11.5," in graph, f"Phase B start window not in graph:\n{graph}"
+    # Phase B end: min(3.701, 4.0-1.5) = 2.5 → 11.5 + 2.5 = 14.0
+    assert "14.0" in graph, f"Phase B end (14.0) not found in graph:\n{graph}"
+    # No setpts on quiz input [7:v]
+    import re
+    assert not re.search(r"\[7:v\][^;]*setpts", graph), (
+        f"Unexpected setpts on quiz input [7:v]:\n{graph}"
+    )
