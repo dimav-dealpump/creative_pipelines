@@ -515,3 +515,61 @@ def test_validate_brief_accepts_all_supported_transition_kinds(tmp_path):
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
     palette = load_palette()
     validate_brief(brief, palette=palette, srt_cues=cues)  # must not raise
+
+
+# ---------------------------------------------------------------------------
+# FB7 T1: EndcardConfig schema + CompositorConfig.endcard wiring
+# ---------------------------------------------------------------------------
+
+def test_endcard_config_defaults_when_omitted(tmp_path):
+    """When 'compositor.endcard' is omitted from yaml, EndcardConfig has
+    None mockup_path and the default boxes."""
+    from smm.brief import load_brief
+    p = tmp_path / "brief.yaml"
+    p.write_text("""
+schema_version: 1
+source:
+  script: hi
+  heygen: {avatar_id: a, voice_id: v}
+  artifacts: {video_path: x.mp4, srt_path: x.srt, duration_s: 10.0}
+segments:
+  - cue_range: [1, 1]
+    base: red
+    halves:
+      - {contrast: black, adj: bold}
+      - {contrast: cream, adj: elegant}
+compositor: {}
+""")
+    brief = load_brief(p)
+    assert brief.compositor.endcard is not None
+    assert brief.compositor.endcard.mockup_path is None
+    assert brief.compositor.endcard.mockup_box == (60, 380, 580, 1480)
+    assert brief.compositor.endcard.hero_box == (560, 480, 1020, 1920)
+
+
+def test_endcard_config_loads_explicit_values(tmp_path):
+    """Explicit endcard block in yaml overrides defaults; lists become tuples."""
+    from smm.brief import load_brief
+    p = tmp_path / "brief.yaml"
+    p.write_text("""
+schema_version: 1
+source:
+  script: hi
+  heygen: {avatar_id: a, voice_id: v}
+  artifacts: {video_path: x.mp4, srt_path: x.srt, duration_s: 10.0}
+segments:
+  - cue_range: [1, 1]
+    base: red
+    halves:
+      - {contrast: black, adj: bold}
+      - {contrast: cream, adj: elegant}
+compositor:
+  endcard:
+    mockup_path: "/tmp/mockup.png"
+    mockup_box: [40, 200, 600, 1500]
+    hero_box: [600, 500, 1000, 1900]
+""")
+    brief = load_brief(p)
+    assert brief.compositor.endcard.mockup_path == "/tmp/mockup.png"
+    assert brief.compositor.endcard.mockup_box == (40, 200, 600, 1500)
+    assert brief.compositor.endcard.hero_box == (600, 500, 1000, 1900)
