@@ -248,3 +248,32 @@ def render_cta_state(
     cta = render_cta(**cta_kwargs)
     _alpha_paste(canvas, cta, ((W - cta.size[0]) // 2, cta_y))
     return canvas
+
+
+def render_endcard_mockup_state(
+    spec: StateSpec, *,
+    mockup_path: Path,
+    mockup_box: tuple[int, int, int, int],
+    canvas_size: tuple[int, int],
+) -> Image.Image:
+    """Mockup PNG layer for the outro state (FB7).
+
+    Non-outro states return a fully transparent canvas (used as a no-op layer
+    in the compositor's per-state PNG list).
+
+    The mockup is loaded as RGBA, scaled fit-inside `mockup_box` (aspect
+    preserved via thumbnail), then centered within the box on a transparent
+    canvas-sized layer.
+    """
+    W, H = canvas_size
+    canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    if spec.kind != "outro":
+        return canvas
+    x0, y0, x1, y1 = mockup_box
+    box_w, box_h = x1 - x0, y1 - y0
+    m = Image.open(mockup_path).convert("RGBA")
+    m.thumbnail((box_w, box_h), Image.LANCZOS)
+    paste_x = x0 + (box_w - m.size[0]) // 2
+    paste_y = y0 + (box_h - m.size[1]) // 2
+    _alpha_paste(canvas, m, (paste_x, paste_y))
+    return canvas

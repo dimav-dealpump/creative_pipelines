@@ -466,3 +466,44 @@ def test_render_cta_state_outro_pastes_cta_at_y():
     bbox = img.getbbox()
     assert bbox is not None
     assert bbox[1] >= 1380 - 5
+
+
+def test_render_endcard_mockup_state_outro_pastes_mockup(tmp_path):
+    """Outro state: mockup PNG pasted inside mockup_box, fit-inside (preserve aspect)."""
+    from smm.overlays.compose_state import render_endcard_mockup_state
+
+    mockup = tmp_path / "mockup.png"
+    Image.new("RGBA", (200, 400), (255, 0, 0, 255)).save(mockup)
+
+    spec = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
+                     base=None, contrast=None, adj=None)
+    img = render_endcard_mockup_state(
+        spec, mockup_path=mockup,
+        mockup_box=(60, 380, 580, 1480),
+        canvas_size=(1080, 1920),
+    )
+    assert img.size == (1080, 1920)
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    inside = alpha[380:1480, 60:580]
+    assert inside.max() > 0, "mockup pixels expected inside box"
+    outside = alpha[0:300, 700:1080]
+    assert outside.max() == 0, "no pixels expected outside the mockup_box"
+
+
+def test_render_endcard_mockup_state_non_outro_is_transparent(tmp_path):
+    """Non-outro state: returns a fully transparent canvas regardless of mockup_path."""
+    from smm.overlays.compose_state import render_endcard_mockup_state
+
+    mockup = tmp_path / "mockup.png"
+    Image.new("RGBA", (200, 400), (255, 0, 0, 255)).save(mockup)
+
+    spec = StateSpec(kind="halfA", start_s=0.0, end_s=1.0,
+                     base="black", contrast="purple", adj="bold")
+    img = render_endcard_mockup_state(
+        spec, mockup_path=mockup,
+        mockup_box=(60, 380, 580, 1480),
+        canvas_size=(1080, 1920),
+    )
+    assert img.size == (1080, 1920)
+    assert img.split()[-1].getextrema() == (0, 0), "expected fully transparent"
