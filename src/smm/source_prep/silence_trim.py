@@ -356,13 +356,13 @@ def trim_silence(
     out_srt: Path,
     *,
     threshold_db: float = -30.0,
-    min_silence_s: float = 0.4,
+    min_silence_s: float = 0.2,
     max_remove_ratio: float = 0.5,
     audio_speedup: float = 1.0,
 ) -> TrimResult:
     """Cut silence from src_video and re-time src_srt onto the trimmed timeline.
 
-    Defaults match sub-spec 03: -30dB threshold, 0.4s minimum silence,
+    Defaults match sub-spec 03: -30dB threshold, 0.2s minimum silence,
     50% maximum removal ratio (above which we raise rather than guess
     the threshold was wrong).
 

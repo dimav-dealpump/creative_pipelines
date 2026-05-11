@@ -45,7 +45,7 @@ class Source:
 class TrimConfig:
     applied: bool = False
     silence_threshold_db: float = -30.0
-    silence_min_s: float = 0.4
+    silence_min_s: float = 0.2
     removed_total_s: float = 0.0
     trimmed_video_path: Optional[str] = None
     retimed_srt_path: Optional[str] = None
