@@ -403,3 +403,16 @@ def validate_brief(
                 f"compositor.outro_template.corner_margin_px must be a non-negative int; "
                 f"got {ot.corner_margin_px!r}"
             )
+        # ffmpeg chromakey filter accepts similarity in [0.01, 1.0] and blend in [0.0, 1.0].
+        # Out-of-range values either crash compose or silently degrade keying.
+        for label, val, lo, hi in (
+            ("chroma_similarity", ot.chroma_similarity, 0.01, 1.0),
+            ("chroma_blend", ot.chroma_blend, 0.0, 1.0),
+        ):
+            if isinstance(val, bool) or not (
+                isinstance(val, (int, float)) and lo <= float(val) <= hi
+            ):
+                raise BriefValidationError(
+                    f"compositor.outro_template.{label} must be in [{lo}, {hi}]; "
+                    f"got {val!r}"
+                )

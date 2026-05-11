@@ -302,9 +302,56 @@ def test_spec_cache_key_changes_with_outro_template_for_outro_state(tmp_path):
     ot_path = OutroTemplateConfig(
         clothes_clip_path=str(clothes2), quiz_clip_path=str(quiz),
     )
+    quiz2 = tmp_path / "quiz2.mp4"; quiz2.write_bytes(b"d")
+    ot_quiz_path = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz2),
+    )
+    ot_phase_b_pct = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+        phase_b_quiz_pct=0.25,
+    )
+    ot_chroma_sim = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+        chroma_similarity=0.15,
+    )
+    ot_chroma_blend = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+        chroma_blend=0.08,
+    )
     assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_pct)
     assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_margin)
     assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_path)
+    assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_quiz_path)
+    assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_phase_b_pct)
+    assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_chroma_sim)
+    assert _key_for(outro, outro_template=ot_a) != _key_for(outro, outro_template=ot_chroma_blend)
+
+
+def test_spec_cache_key_changes_when_clip_mtime_changes(tmp_path):
+    """Touching either clip file (changing its mtime) invalidates the cache key."""
+    import os
+    from smm.brief import OutroTemplateConfig
+    from smm.overlays.compose_state import StateSpec
+
+    clothes = tmp_path / "clothes.mp4"; clothes.write_bytes(b"a")
+    quiz = tmp_path / "quiz.mp4"; quiz.write_bytes(b"b")
+    outro = StateSpec(kind="outro", start_s=10.0, end_s=14.0,
+                      base=None, contrast=None, adj=None)
+    ot = OutroTemplateConfig(
+        clothes_clip_path=str(clothes), quiz_clip_path=str(quiz),
+    )
+    baseline = _key_for(outro, outro_template=ot)
+    # bump clothes mtime by 1 day
+    new_mtime = os.path.getmtime(clothes) + 86400
+    os.utime(clothes, (new_mtime, new_mtime))
+    after_clothes_touch = _key_for(outro, outro_template=ot)
+    assert baseline != after_clothes_touch
+    # bump quiz mtime too (combined-change scenario)
+    new_quiz_mtime = os.path.getmtime(quiz) + 86400
+    os.utime(quiz, (new_quiz_mtime, new_quiz_mtime))
+    after_both_touch = _key_for(outro, outro_template=ot)
+    assert after_clothes_touch != after_both_touch
+    assert baseline != after_both_touch
 
 
 def test_spec_cache_key_outro_template_ignored_for_non_outro_state(tmp_path):

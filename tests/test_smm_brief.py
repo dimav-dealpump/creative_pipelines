@@ -743,3 +743,39 @@ def test_validate_brief_outro_template_rejects_bool_corner_margin(tmp_path):
     with pytest.raises(BriefValidationError, match="corner_margin_px"):
         with pytest.warns(UserWarning):
             validate_brief(b, palette=palette, srt_cues=cues)
+
+
+def test_validate_brief_outro_template_chroma_similarity_bounds(tmp_path):
+    """chroma_similarity must be in [0.01, 1.0]; out-of-range values raise."""
+    clip = tmp_path / "clip.mp4"; clip.write_bytes(b"x")
+    def _make(sim):
+        b = _make_brief_with_outro(cue_range=[7, 8])
+        b.compositor.outro_template = OutroTemplateConfig(
+            clothes_clip_path=str(clip), quiz_clip_path=str(clip),
+            chroma_similarity=sim,
+        )
+        return b
+    palette = load_palette()
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    for bad in (0.0, -0.1, 1.5):
+        with pytest.raises(BriefValidationError, match="chroma_similarity"):
+            with pytest.warns(UserWarning):
+                validate_brief(_make(bad), palette=palette, srt_cues=cues)
+
+
+def test_validate_brief_outro_template_chroma_blend_bounds(tmp_path):
+    """chroma_blend must be in [0.0, 1.0]; out-of-range values raise."""
+    clip = tmp_path / "clip.mp4"; clip.write_bytes(b"x")
+    def _make(blend):
+        b = _make_brief_with_outro(cue_range=[7, 8])
+        b.compositor.outro_template = OutroTemplateConfig(
+            clothes_clip_path=str(clip), quiz_clip_path=str(clip),
+            chroma_blend=blend,
+        )
+        return b
+    palette = load_palette()
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    for bad in (-0.01, 1.5):
+        with pytest.raises(BriefValidationError, match="chroma_blend"):
+            with pytest.warns(UserWarning):
+                validate_brief(_make(bad), palette=palette, srt_cues=cues)
