@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from smm.brief import BriefValidationError, EndcardConfig, ModelRowConfig, load_brief, validate_brief
+from smm.brief import BriefValidationError, OutroTemplateConfig, ModelRowConfig, load_brief, validate_brief
 from smm.compositor.ffmpeg_graph import brief_to_state_specs, compose
 from smm.heygen.srt import parse_srt
 from smm.overlays.compose_state import (
@@ -54,7 +54,7 @@ def _spec_cache_key(
     *,
     model_row: ModelRowConfig,
     legacy_rng: bool,
-    endcard: EndcardConfig | None = None,
+    endcard: OutroTemplateConfig | None = None,
 ) -> str:
     """8-hex-char digest of every brief field that the overlay PNG bakes in.
 

@@ -5,7 +5,7 @@ from PIL import Image
 
 from smm.brief import (
     Brief, Segment, Half, Source, HeygenConfig, SourceArtifacts,
-    CompositorConfig, EndcardConfig, ModelRowConfig, TransitionsConfig, SfxConfig,
+    CompositorConfig, OutroTemplateConfig, ModelRowConfig, TransitionsConfig, SfxConfig,
     Outro, BriefValidationError, load_brief, save_brief, validate_brief,
 )
 from smm.pantone import load_palette
@@ -522,61 +522,69 @@ def test_validate_brief_accepts_all_supported_transition_kinds(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# FB7 T1: EndcardConfig schema + CompositorConfig.endcard wiring
+# OutroTemplateConfig schema + CompositorConfig.outro_template wiring
 # ---------------------------------------------------------------------------
 
-def test_endcard_config_defaults_when_omitted(tmp_path):
-    """When 'compositor.endcard' is omitted from yaml, EndcardConfig has
-    None mockup_path and the default boxes."""
+def test_outro_template_config_defaults_when_omitted():
+    """When 'compositor.outro_template' is omitted from yaml, OutroTemplateConfig
+    has None clip paths and the documented numeric defaults."""
     from smm.brief import load_brief
-    p = tmp_path / "brief.yaml"
-    p.write_text("""
+    brief_yaml = """
 schema_version: 1
 source:
-  script: hi
-  heygen: {avatar_id: a, voice_id: v}
-  artifacts: {video_path: x.mp4, srt_path: x.srt, duration_s: 10.0}
-segments:
-  - cue_range: [1, 1]
-    base: red
-    halves:
-      - {contrast: black, adj: bold}
-      - {contrast: cream, adj: elegant}
+  script: "hi"
+  heygen: {avatar_id: "a", voice_id: "v"}
+  artifacts: {video_path: "/tmp/v.mp4", srt_path: "/tmp/v.srt", duration_s: 10.0}
+segments: []
 compositor: {}
-""")
+"""
+    p = "/tmp/_test_outro_template_defaults_brief.yaml"
+    with open(p, "w") as f:
+        f.write(brief_yaml)
     brief = load_brief(p)
-    assert brief.compositor.endcard is not None
-    assert brief.compositor.endcard.mockup_path is None
-    assert brief.compositor.endcard.mockup_box == (60, 380, 580, 1480)
-    assert brief.compositor.endcard.hero_box == (560, 480, 1020, 1920)
+    ot = brief.compositor.outro_template
+    assert ot is not None  # field has a default factory
+    assert ot.clothes_clip_path is None
+    assert ot.quiz_clip_path is None
+    assert ot.phase_a_pip_pct == 0.25
+    assert ot.phase_b_quiz_pct == 0.22
+    assert ot.corner_margin_px == 32
+    assert ot.chroma_similarity == 0.10
+    assert ot.chroma_blend == 0.06
 
 
-def test_endcard_config_loads_explicit_values(tmp_path):
-    """Explicit endcard block in yaml overrides defaults; lists become tuples."""
+def test_outro_template_config_loads_explicit_values():
+    """Explicit outro_template block in yaml overrides defaults."""
     from smm.brief import load_brief
-    p = tmp_path / "brief.yaml"
-    p.write_text("""
+    brief_yaml = """
 schema_version: 1
 source:
-  script: hi
-  heygen: {avatar_id: a, voice_id: v}
-  artifacts: {video_path: x.mp4, srt_path: x.srt, duration_s: 10.0}
-segments:
-  - cue_range: [1, 1]
-    base: red
-    halves:
-      - {contrast: black, adj: bold}
-      - {contrast: cream, adj: elegant}
+  script: "hi"
+  heygen: {avatar_id: "a", voice_id: "v"}
+  artifacts: {video_path: "/tmp/v.mp4", srt_path: "/tmp/v.srt", duration_s: 10.0}
+segments: []
 compositor:
-  endcard:
-    mockup_path: "/tmp/mockup.png"
-    mockup_box: [40, 200, 600, 1500]
-    hero_box: [600, 500, 1000, 1900]
-""")
+  outro_template:
+    clothes_clip_path: "/some/clothes.mp4"
+    quiz_clip_path: "/some/quiz.mp4"
+    phase_a_pip_pct: 0.30
+    phase_b_quiz_pct: 0.25
+    corner_margin_px: 48
+    chroma_similarity: 0.12
+    chroma_blend: 0.08
+"""
+    p = "/tmp/_test_outro_template_explicit_brief.yaml"
+    with open(p, "w") as f:
+        f.write(brief_yaml)
     brief = load_brief(p)
-    assert brief.compositor.endcard.mockup_path == "/tmp/mockup.png"
-    assert brief.compositor.endcard.mockup_box == (40, 200, 600, 1500)
-    assert brief.compositor.endcard.hero_box == (600, 500, 1000, 1900)
+    ot = brief.compositor.outro_template
+    assert ot.clothes_clip_path == "/some/clothes.mp4"
+    assert ot.quiz_clip_path == "/some/quiz.mp4"
+    assert ot.phase_a_pip_pct == 0.30
+    assert ot.phase_b_quiz_pct == 0.25
+    assert ot.corner_margin_px == 48
+    assert ot.chroma_similarity == 0.12
+    assert ot.chroma_blend == 0.08
 
 
 # ---------------------------------------------------------------------------
