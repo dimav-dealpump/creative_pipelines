@@ -1,11 +1,9 @@
-from pathlib import Path
-
 import numpy as np
 import pytest
 from PIL import Image
 
 from smm.overlays.compose_state import (
-    StateSpec, render_caption, render_models_row,
+    render_caption, render_models_row,
     compute_model_row_step,
 )
 from smm.pantone import load_palette
