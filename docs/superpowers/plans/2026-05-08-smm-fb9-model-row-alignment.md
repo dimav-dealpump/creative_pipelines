@@ -43,7 +43,7 @@ def test_render_models_row_heads_share_y_top(tmp_path):
     cuts = []
     # Three cutouts with intentionally varying proportions, all opaque blobs
     # that fully fill their canvases (no transparent margin → alpha bbox = canvas).
-    for i, (w, h) in enumerate([(80, 200), (150, 150), (200, 100)]):
+    for i, (w, h) in enumerate([(300, 400), (450, 350), (600, 300)]):
         p = tmp_path / f"m{i}.png"
         Image.new("RGBA", (w, h), (255, 0, 0, 255)).save(p)
         cuts.append(p)
@@ -192,7 +192,7 @@ def test_render_models_row_feet_share_bottom_y(tmp_path):
     of the visible alpha lands at y_top + slot_h.
     """
     cuts = []
-    for i, (w, h) in enumerate([(80, 200), (150, 150), (200, 100)]):
+    for i, (w, h) in enumerate([(300, 400), (450, 350), (600, 300)]):
         p = tmp_path / f"m{i}.png"
         Image.new("RGBA", (w, h), (255, 0, 0, 255)).save(p)
         cuts.append(p)
