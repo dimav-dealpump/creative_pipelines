@@ -91,6 +91,7 @@ def _spec_cache_key(
         f"legacy_rng={int(legacy_rng)}",
         f"outro_text={outro_text or ''}",
         f"outro_cta={outro_cta_subtitle or ''}",
+        "row_v2=1",  # FB9: bump invalidates pre-uniform-body-height cached PNGs
     ])
     h.update(payload.encode("utf-8"))
     return h.hexdigest()[:8]

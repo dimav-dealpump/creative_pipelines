@@ -426,3 +426,24 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
     assert cta_kinds == ["outro"]
     # Recolor only called 4× (not for outro)
     assert len(captured_calls) == 4
+
+
+def test_spec_cache_key_includes_row_v2_marker():
+    """FB9: _spec_cache_key payload contains 'row_v2=1' so old cached PNGs invalidate."""
+    from smm.brief import ModelRowConfig
+    from smm.overlays.compose_state import StateSpec
+    from smm.render_pipeline import _spec_cache_key
+
+    spec = StateSpec(kind="halfA", start_s=0.0, end_s=1.0,
+                     base="black", contrast="purple", adj="bold")
+    mr = ModelRowConfig()
+    key = _spec_cache_key(spec, model_row=mr, legacy_rng=False)
+    # Stability: same input → same digest
+    key_again = _spec_cache_key(spec, model_row=mr, legacy_rng=False)
+    assert key == key_again, "digest unstable for identical input"
+    # Pin the post-row_v2 digest. Update this when the cache-key payload
+    # changes intentionally (e.g. FB7 endcard fields).
+    assert key == "bada6875", (
+        f"_spec_cache_key digest changed unexpectedly. New value: {key!r}. "
+        "If row_v2 was just added, update this pin to the new digest."
+    )
