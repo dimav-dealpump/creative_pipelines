@@ -1154,3 +1154,77 @@ def test_build_filter_complex_phase_b_quiz_overlay_with_chromakey():
     assert not re.search(r"\[7:v\][^;]*setpts", graph), (
         f"Unexpected setpts on quiz input [7:v]:\n{graph}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Task 8: Per-phase speaker overlay (split + PiP for Phase A, full for rest)
+# ---------------------------------------------------------------------------
+
+def test_build_filter_complex_speaker_split_and_per_phase_enable():
+    """For an outro state at start_s=10.0:
+    - Speaker stream is split via `split=2[speaker_main][speaker_to_pip]`
+    - speaker_to_pip is scaled with `scale=W*0.25:-2`
+    - speaker_main has enable= excluding Phase A: `(1-between(t,10.0,11.5))`
+    - speaker_pip has enable= covering Phase A: `between(t,10.0,11.5)`
+    - speaker_pip is positioned bottom-right: `x=W-w-32:y=H-h-32`
+    """
+    from smm.compositor.ffmpeg_graph import build_filter_complex, FilterInputs
+    from smm.brief import TransitionsConfig
+    from smm.overlays.compose_state import StateSpec
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+        StateSpec(kind="outro", start_s=10.0, end_s=14.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, -1),
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        outro_clothes_idxs=(-1, 6),
+        outro_quiz_idxs=(-1, 7),
+    )
+    graph = build_filter_complex(
+        state_specs, fi,
+        transitions=TransitionsConfig(),
+        transition_s=0.6, blur_sigma=24, fps=25,
+        phase_a_pip_pct=0.25, phase_b_quiz_pct=0.22, corner_margin_px=32,
+        chroma_similarity=0.10, chroma_blend=0.06,
+    )
+    # Split
+    assert "split=2" in graph, f"split=2 not found:\n{graph}"
+    # PiP scale
+    assert "scale=W*0.25:-2" in graph, f"PiP scale not found:\n{graph}"
+    # speaker_main enable excludes Phase A
+    assert "1-between(t,10.0,11.5)" in graph, f"speaker_main exclude window not found:\n{graph}"
+    # speaker_pip enable covers Phase A
+    assert "between(t,10.0,11.5)" in graph, f"speaker_pip include window not found:\n{graph}"
+    # PiP overlay at bottom-right
+    assert "overlay=x=W-w-32:y=H-h-32" in graph, f"bottom-right position not found:\n{graph}"
+
+
+def test_build_filter_complex_no_outro_does_not_split_speaker():
+    """For a no-outro brief, the speaker is overlaid once at full size, no split."""
+    from smm.compositor.ffmpeg_graph import build_filter_complex, FilterInputs
+    from smm.brief import TransitionsConfig
+    from smm.overlays.compose_state import StateSpec
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+    ]
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2,),
+        right_card_idxs=(3,),
+        caption_idxs=(4,),
+        models_row_idxs=(5,),
+    )
+    graph = build_filter_complex(
+        state_specs, fi,
+        transitions=TransitionsConfig(),
+        transition_s=0.6, blur_sigma=24, fps=25,
+    )
+    assert "split=2" not in graph, f"unexpected split for no-outro brief:\n{graph}"
+    assert "[1:v]overlay=format=auto[withSpk]" in graph, f"expected unconditional speaker overlay:\n{graph}"

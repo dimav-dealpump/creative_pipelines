@@ -289,6 +289,8 @@ def build_filter_complex(
     fps: int = 25,
     sfx_volume_db: float = -10.0,
     canvas_size: tuple[int, int] = (1080, 1920),
+    # Task 8 tunables: Phase A speaker PiP
+    phase_a_pip_pct: float = 0.25,
     # Task 7 tunables: Phase B quiz overlay
     phase_b_quiz_pct: float = 0.22,
     corner_margin_px: int = 32,
@@ -373,6 +375,13 @@ def build_filter_complex(
                     f"state {i} ({st.kind}): outro_quiz_idxs[{i}] must be a real input "
                     f"index; got {inputs.outro_quiz_idxs[i]}"
                 )
+
+    # Calculate Phase A windows for per-phase speaker positioning (Task 8).
+    # Each outro state contributes a [start_s, start_s + 1.5] Phase A window.
+    outro_phase_a_windows: list[tuple[float, float]] = [
+        (s.start_s, s.start_s + 1.5)
+        for s in state_specs if s.kind == "outro"
+    ]
 
     half = transition_s / 2
 
@@ -497,9 +506,40 @@ def build_filter_complex(
                 f":format=auto[{next_cur}]"
             )
             cur = next_cur
-    # → speaker
-    filters.append(f"[{cur}][{inputs.speaker_idx}:v]overlay=format=auto[withSpk]")
-    cur = "withSpk"
+    # → speaker (Task 8: split into PiP for Phase A, full-size elsewhere)
+    #   Chain: ... → quiz → speaker_main → speaker_pip → cap → mr → vout
+    if outro_phase_a_windows:
+        # Split the speaker stream so we can use it in two overlays.
+        filters.append(
+            f"[{inputs.speaker_idx}:v]split=2[speaker_main][speaker_to_pip]"
+        )
+        # Scale the PiP branch to phase_a_pip_pct of canvas width.
+        filters.append(
+            f"[speaker_to_pip]scale=W*{phase_a_pip_pct}:-2[speaker_pip]"
+        )
+        # speaker_main: full-size overlay, enabled everywhere EXCEPT Phase A windows.
+        excludes = "*".join(
+            f"(1-between(t,{a},{b}))" for a, b in outro_phase_a_windows
+        )
+        filters.append(
+            f"[{cur}][speaker_main]"
+            f"overlay=format=auto:enable='{excludes}'[withSpkMain]"
+        )
+        cur = "withSpkMain"
+        # speaker_pip: small PiP overlay, enabled ONLY during Phase A windows.
+        pip_enable = "+".join(
+            f"between(t,{a},{b})" for a, b in outro_phase_a_windows
+        )
+        filters.append(
+            f"[{cur}][speaker_pip]"
+            f"overlay=x=W-w-{corner_margin_px}:y=H-h-{corner_margin_px}"
+            f":enable='{pip_enable}'[withSpkPip]"
+        )
+        cur = "withSpkPip"
+    else:
+        # No outro states: unconditional full-size speaker overlay (original behavior).
+        filters.append(f"[{cur}][{inputs.speaker_idx}:v]overlay=format=auto[withSpk]")
+        cur = "withSpk"
     # → caption
     cur = _overlay_chain_directional("cap", inputs.caption_idxs, cur, last=False)
     # → models_row (final layer)
@@ -679,6 +719,7 @@ def build_compose_argv(
         transitions=brief.compositor.transitions,
         transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,
         sfx_volume_db=sfx_volume_db,
+        phase_a_pip_pct=ot.phase_a_pip_pct,
         phase_b_quiz_pct=ot.phase_b_quiz_pct,
         corner_margin_px=ot.corner_margin_px,
         chroma_similarity=ot.chroma_similarity,
