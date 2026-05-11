@@ -861,7 +861,7 @@ def test_build_filter_complex_with_outro_state_alpha_fade(tmp_path):
 
     Coverage for mixed sentinel-validation logic. Asserts:
     lc/rc/cap/mr prep nodes present (4 each for non-outro), no outro-only
-    layers (endcard not in _default_inputs), and [vout] terminates the chain.
+    layers in _default_inputs, and [vout] terminates the chain.
     """
     src = (FIX / "sample_brief.yaml").read_text()
     src += "\noutro:\n  cue_range: [3, 3]\n  text: HELLO\n  cta_subtitle: WORLD\n"
@@ -879,7 +879,7 @@ def test_build_filter_complex_with_outro_state_alpha_fade(tmp_path):
     )
     n_non_outro = sum(1 for s in specs if s.kind != "outro")
 
-    # 4 layers/non-outro only (no endcard in _default_inputs)
+    # 4 layers/non-outro only (no outro-only layers in _default_inputs)
     assert out.count(",setpts=PTS+") == 4 * n_non_outro
     # no cta layer in output
     assert "[cta" not in out
@@ -887,211 +887,34 @@ def test_build_filter_complex_with_outro_state_alpha_fade(tmp_path):
     assert out.endswith("[vout]") or "[vout]" in out.split(";")[-1]
 
 
-def test_build_filter_complex_segment_boundary_slide_left_endcard(tmp_path):
-    """Directional segment_boundary on endcard_hero dispatches through _filter_slide_left.
-
-    Coverage for the endcard_hero + canvas_w kwarg path (previously tested via cta).
-    """
-    src = (FIX / "sample_brief.yaml").read_text()
-    src += "\noutro:\n  cue_range: [3, 3]\n  text: HELLO\n  cta_subtitle: WORLD\n"
-    p = tmp_path / "with_outro_slide.yaml"
-    p.write_text(src)
-    brief = load_brief(p)
-    brief.compositor.transitions.segment_boundary = "slide_left"
-    cues = parse_srt(FIX / "full_sample.srt")
-    specs = brief_to_state_specs(brief, cues)
-
-    # Build inputs with endcard layers active on the outro state
-    n = len(specs)
-    next_idx = 2
-    lc = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
-    next_idx += sum(1 for s in specs if s.kind != "outro")
-    rc = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
-    next_idx += sum(1 for s in specs if s.kind != "outro")
-    cap = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
-    next_idx += sum(1 for s in specs if s.kind != "outro")
-    mr = tuple(next_idx + i if specs[i].kind != "outro" else -1 for i in range(n))
-    next_idx += sum(1 for s in specs if s.kind != "outro")
-    em = tuple(-1 if specs[i].kind != "outro" else next_idx + j
-               for j, i in enumerate(range(n)) if True)
-    # rebuild em correctly
-    em_list = []
-    em_idx = next_idx
-    for s in specs:
-        if s.kind == "outro":
-            em_list.append(em_idx); em_idx += 1
-        else:
-            em_list.append(-1)
-    em = tuple(em_list); next_idx = em_idx
-    eh_list = []
-    for s in specs:
-        if s.kind == "outro":
-            eh_list.append(next_idx); next_idx += 1
-        else:
-            eh_list.append(-1)
-    eh = tuple(eh_list)
-    inputs = FilterInputs(
-        bg_idx=0, speaker_idx=1,
-        left_card_idxs=lc, right_card_idxs=rc,
-        caption_idxs=cap, models_row_idxs=mr,
-        endcard_mockup_idxs=em,
-        endcard_hero_idxs=eh,
-    )
-
-    out = build_filter_complex(
-        specs, inputs,
-        transitions=brief.compositor.transitions,
-        transition_s=0.4, blur_sigma=24, fps=25,
-    )
-    # endcard_hero overlay clause must carry an x= expression (slide_left motion)
-    hero_overlay_segs = [seg for seg in out.split(";") if "endcard_hero" in seg and "overlay=" in seg]
-    assert hero_overlay_segs, "expected at least one endcard_hero overlay clause"
-    for seg in hero_overlay_segs:
-        assert "x='if(gt(t" in seg, f"endcard_hero overlay should have slide_left x expr; got: {seg}"
-    # endcard_hero prep substring must NOT contain alpha-fade
-    hero_prep_segs = [seg for seg in out.split(";") if "endcard_hero" in seg and "format=rgba" in seg]
-    assert hero_prep_segs
-    for seg in hero_prep_segs:
-        assert "fade=t=in" not in seg
-        assert "fade=t=out" not in seg
-
-
 # ---------------------------------------------------------------------------
-# FB7 Task 6: endcard_mockup_idxs + endcard_hero_idxs fields on FilterInputs
+# Task 4: outro_clothes_idxs + outro_quiz_idxs fields on FilterInputs
 # ---------------------------------------------------------------------------
 
-def test_filter_inputs_accepts_endcard_idxs_with_empty_default(tmp_path):
-    """FB7: endcard_mockup_idxs + endcard_hero_idxs default to empty tuples
-    so existing call sites continue to work without modification."""
+def test_filter_inputs_accepts_outro_video_idxs():
+    """FilterInputs gains outro_clothes_idxs and outro_quiz_idxs (replacing
+    endcard_mockup_idxs and endcard_hero_idxs); default `()` means absent."""
     from smm.compositor.ffmpeg_graph import FilterInputs
-
     fi = FilterInputs(
         bg_idx=0, speaker_idx=1,
-        left_card_idxs=(2, 3),
-        right_card_idxs=(4, 5),
-        caption_idxs=(6, 7),
-        models_row_idxs=(8, 9),
+        left_card_idxs=(2,), right_card_idxs=(3,),
+        caption_idxs=(4,), models_row_idxs=(5,),
+        outro_clothes_idxs=(-1,),
+        outro_quiz_idxs=(-1,),
     )
-    assert fi.endcard_mockup_idxs == ()
-    assert fi.endcard_hero_idxs == ()
+    assert fi.outro_clothes_idxs == (-1,)
+    assert fi.outro_quiz_idxs == (-1,)
 
 
-def test_filter_inputs_endcard_idxs_validate_like_other_layers(tmp_path):
-    """FB7: endcard idxs follow the same rules — sentinel -1 allowed, deeper
-    negatives rejected, no duplicates with other non-sentinel positives."""
+def test_filter_inputs_rejects_legacy_endcard_kwargs():
+    """Old endcard_mockup_idxs / endcard_hero_idxs are gone — passing them
+    must TypeError (catches stale call sites)."""
     from smm.compositor.ffmpeg_graph import FilterInputs
-
-    # -1 sentinel is fine
-    fi = FilterInputs(
-        bg_idx=0, speaker_idx=1,
-        left_card_idxs=(-1, -1), right_card_idxs=(-1, -1),
-        caption_idxs=(-1, -1), models_row_idxs=(-1, -1),
-        endcard_mockup_idxs=(2, -1),
-        endcard_hero_idxs=(-1, 3),
-    )
-    assert fi.endcard_mockup_idxs == (2, -1)
-    assert fi.endcard_hero_idxs == (-1, 3)
-
-    # < -1 rejected
-    with pytest.raises(ValueError, match="-1.*sentinel"):
-        FilterInputs(
-            bg_idx=0, speaker_idx=1,
-            left_card_idxs=(-1,), right_card_idxs=(-1,),
-            caption_idxs=(-1,), models_row_idxs=(-1,),
-            endcard_mockup_idxs=(-2,),
-        )
-
-    # Duplicate with another non-sentinel rejected
-    with pytest.raises(ValueError, match="duplicate"):
-        FilterInputs(
-            bg_idx=0, speaker_idx=1,
-            left_card_idxs=(2,), right_card_idxs=(-1,),
-            caption_idxs=(-1,), models_row_idxs=(-1,),
-            endcard_mockup_idxs=(2,),  # collides with left_card_idxs
-        )
-
-
-def test_build_filter_complex_outro_chain_includes_endcard_layers():
-    """FB7: when FilterInputs has non-empty endcard_*_idxs, the filter_complex
-    chain references both endcard overlays in the z-order between models_row
-    and cta."""
-    from smm.compositor.ffmpeg_graph import (
-        FilterInputs, build_filter_complex,
-    )
-    from smm.overlays.compose_state import StateSpec
-
-    # Two states: one halfA, one outro. Endcard layers active only on outro.
-    states = [
-        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
-                  base="black", contrast="purple", adj="bold"),
-        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
-                  base=None, contrast=None, adj=None),
-    ]
-    inputs = FilterInputs(
-        bg_idx=0, speaker_idx=1,
-        left_card_idxs=(2, -1),
-        right_card_idxs=(3, -1),
-        caption_idxs=(4, -1),
-        models_row_idxs=(5, -1),
-        endcard_mockup_idxs=(-1, 6),
-        endcard_hero_idxs=(-1, 7),
-    )
-    fc = build_filter_complex(states, inputs=inputs, transition_s=0.4)
-    # Both endcard layers must appear in the chain — accept either tag style
-    # (vendcard_mockup1 / vendcard_hero1 from the per-state suffix).
-    assert "endcard_mockup" in fc, "endcard_mockup overlay missing from chain"
-    assert "endcard_hero" in fc, "endcard_hero overlay missing from chain"
-
-
-def test_build_filter_complex_omits_endcard_when_empty_tuples():
-    """FB7: empty endcard tuples = legacy mode; chain has no endcard refs."""
-    from smm.compositor.ffmpeg_graph import (
-        FilterInputs, build_filter_complex,
-    )
-    from smm.overlays.compose_state import StateSpec
-
-    states = [
-        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
-                  base="black", contrast="purple", adj="bold"),
-        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
-                  base=None, contrast=None, adj=None),
-    ]
-    inputs = FilterInputs(
-        bg_idx=0, speaker_idx=1,
-        left_card_idxs=(2, -1),
-        right_card_idxs=(3, -1),
-        caption_idxs=(4, -1),
-        models_row_idxs=(5, -1),
-        # endcard_mockup_idxs / endcard_hero_idxs default to ()
-    )
-    fc = build_filter_complex(states, inputs=inputs, transition_s=0.4)
-    assert "endcard_mockup" not in fc
-    assert "endcard_hero" not in fc
-
-
-def test_build_filter_complex_endcard_sentinel_validation():
-    """FB7: endcard idxs follow the cta sentinel rule — non-outro must be -1."""
     import pytest
-    from smm.compositor.ffmpeg_graph import (
-        FilterInputs, build_filter_complex,
-    )
-    from smm.overlays.compose_state import StateSpec
-
-    states = [
-        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
-                  base="black", contrast="purple", adj="bold"),
-        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
-                  base=None, contrast=None, adj=None),
-    ]
-    # Non-outro state has positive endcard_mockup idx → must raise.
-    inputs = FilterInputs(
-        bg_idx=0, speaker_idx=1,
-        left_card_idxs=(2, -1),
-        right_card_idxs=(3, -1),
-        caption_idxs=(4, -1),
-        models_row_idxs=(5, -1),
-        endcard_mockup_idxs=(6, 7),  # 6 on non-outro state — invalid
-        endcard_hero_idxs=(-1, 8),
-    )
-    with pytest.raises(ValueError, match="endcard_mockup"):
-        build_filter_complex(states, inputs=inputs, transition_s=0.4)
+    with pytest.raises(TypeError):
+        FilterInputs(
+            bg_idx=0, speaker_idx=1,
+            left_card_idxs=(2,), right_card_idxs=(3,),
+            caption_idxs=(4,), models_row_idxs=(5,),
+            endcard_mockup_idxs=(6,),  # legacy FB7 — must error
+        )

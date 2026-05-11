@@ -27,12 +27,13 @@ class FilterInputs:
 
     Sentinel `-1` in a layer index tuple means "this state doesn't have
     this layer" — outro states have `left_card_idxs[i] == -1` (etc.),
-    non-outro states have `endcard_mockup_idxs[i] == -1` and
-    `endcard_hero_idxs[i] == -1`. Sentinels are validated in
+    non-outro states have `outro_clothes_idxs[i] == -1` and
+    `outro_quiz_idxs[i] == -1`. Sentinels are validated in
     build_filter_complex against the corresponding StateSpec.kind.
 
-    FB7 endcard layers (mockup, hero) are outro-only: outro states
-    have positive indices; non-outro states have -1.
+    `outro_clothes_idxs` and `outro_quiz_idxs` are outro-only (positive
+    index for outro states, -1 for non-outro states); they index the
+    per-outro-state clothes / quiz video clips wired by Tasks 5-8.
     """
     bg_idx: int
     speaker_idx: int
@@ -40,15 +41,15 @@ class FilterInputs:
     right_card_idxs: tuple[int, ...]
     caption_idxs: tuple[int, ...]
     models_row_idxs: tuple[int, ...]
-    endcard_mockup_idxs: tuple[int, ...] = ()
-    endcard_hero_idxs: tuple[int, ...] = ()
+    outro_clothes_idxs: tuple[int, ...] = ()
+    outro_quiz_idxs: tuple[int, ...] = ()
     sfx_idxs: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         layer_idxs = (
             *self.left_card_idxs, *self.right_card_idxs,
             *self.caption_idxs, *self.models_row_idxs,
-            *self.endcard_mockup_idxs, *self.endcard_hero_idxs,
+            *self.outro_clothes_idxs, *self.outro_quiz_idxs,
         )
         all_idxs = (self.bg_idx, self.speaker_idx, *layer_idxs, *self.sfx_idxs)
         for idx in all_idxs:
@@ -315,15 +316,15 @@ def build_filter_complex(
             f"sfx_idxs count mismatch: {n} states expects {n - 1} boundaries; "
             f"got {len(inputs.sfx_idxs)}"
         )
-    if inputs.endcard_mockup_idxs and len(inputs.endcard_mockup_idxs) != n:
+    if inputs.outro_clothes_idxs and len(inputs.outro_clothes_idxs) != n:
         raise ValueError(
             f"input-index map mismatch: {n} states vs "
-            f"{len(inputs.endcard_mockup_idxs)} endcard_mockup_idxs"
+            f"{len(inputs.outro_clothes_idxs)} outro_clothes_idxs"
         )
-    if inputs.endcard_hero_idxs and len(inputs.endcard_hero_idxs) != n:
+    if inputs.outro_quiz_idxs and len(inputs.outro_quiz_idxs) != n:
         raise ValueError(
             f"input-index map mismatch: {n} states vs "
-            f"{len(inputs.endcard_hero_idxs)} endcard_hero_idxs"
+            f"{len(inputs.outro_quiz_idxs)} outro_quiz_idxs"
         )
 
     # Validate sentinel placement: outro states must have non-outro layers as -1.
@@ -345,27 +346,27 @@ def build_filter_complex(
                     f"state {i} ({st.kind}): {name}_idxs[{i}] must be a real input "
                     f"index; got {idxs[i]}"
                 )
-        if inputs.endcard_mockup_idxs:
-            if (not is_outro) and inputs.endcard_mockup_idxs[i] != -1:
+        if inputs.outro_clothes_idxs:
+            if (not is_outro) and inputs.outro_clothes_idxs[i] != -1:
                 raise ValueError(
-                    f"state {i} ({st.kind}): endcard_mockup_idxs[{i}] should be -1 sentinel; "
-                    f"got {inputs.endcard_mockup_idxs[i]}"
+                    f"state {i} ({st.kind}): outro_clothes_idxs[{i}] should be -1 sentinel; "
+                    f"got {inputs.outro_clothes_idxs[i]}"
                 )
-            if is_outro and inputs.endcard_mockup_idxs[i] < 0:
+            if is_outro and inputs.outro_clothes_idxs[i] < 0:
                 raise ValueError(
-                    f"state {i} ({st.kind}): endcard_mockup_idxs[{i}] must be a real input "
-                    f"index; got {inputs.endcard_mockup_idxs[i]}"
+                    f"state {i} ({st.kind}): outro_clothes_idxs[{i}] must be a real input "
+                    f"index; got {inputs.outro_clothes_idxs[i]}"
                 )
-        if inputs.endcard_hero_idxs:
-            if (not is_outro) and inputs.endcard_hero_idxs[i] != -1:
+        if inputs.outro_quiz_idxs:
+            if (not is_outro) and inputs.outro_quiz_idxs[i] != -1:
                 raise ValueError(
-                    f"state {i} ({st.kind}): endcard_hero_idxs[{i}] should be -1 sentinel; "
-                    f"got {inputs.endcard_hero_idxs[i]}"
+                    f"state {i} ({st.kind}): outro_quiz_idxs[{i}] should be -1 sentinel; "
+                    f"got {inputs.outro_quiz_idxs[i]}"
                 )
-            if is_outro and inputs.endcard_hero_idxs[i] < 0:
+            if is_outro and inputs.outro_quiz_idxs[i] < 0:
                 raise ValueError(
-                    f"state {i} ({st.kind}): endcard_hero_idxs[{i}] must be a real input "
-                    f"index; got {inputs.endcard_hero_idxs[i]}"
+                    f"state {i} ({st.kind}): outro_quiz_idxs[{i}] must be a real input "
+                    f"index; got {inputs.outro_quiz_idxs[i]}"
                 )
 
     half = transition_s / 2
@@ -390,13 +391,13 @@ def build_filter_complex(
         ("cap", inputs.caption_idxs, transitions.caption),
         ("mr", inputs.models_row_idxs, transitions.model_row),
     ]
-    if inputs.endcard_mockup_idxs:
+    if inputs.outro_clothes_idxs:
         layer_specs_dispatch.append(
-            ("endcard_mockup", inputs.endcard_mockup_idxs, transitions.segment_boundary)
+            ("outro_clothes", inputs.outro_clothes_idxs, transitions.segment_boundary)
         )
-    if inputs.endcard_hero_idxs:
+    if inputs.outro_quiz_idxs:
         layer_specs_dispatch.append(
-            ("endcard_hero", inputs.endcard_hero_idxs, transitions.segment_boundary)
+            ("outro_quiz", inputs.outro_quiz_idxs, transitions.segment_boundary)
         )
 
     # Track per-(prefix, state_idx) → TransitionGraph for the overlay chain
@@ -424,7 +425,7 @@ def build_filter_complex(
             filters.append(tg.prep)
             layer_graphs[(tag_prefix, i)] = tg
 
-    # Z-order chain: bg → lc → rc → speaker → cap → mr → endcard_mockup → endcard_hero → vout
+    # Z-order chain: bg → lc → rc → speaker → cap → mr → vout
     cur = "bg"
 
     def _overlay_chain_directional(
@@ -459,22 +460,8 @@ def build_filter_complex(
     cur = "withSpk"
     # → caption
     cur = _overlay_chain_directional("cap", inputs.caption_idxs, cur, last=False)
-    # → models_row
-    cur = _overlay_chain_directional("mr", inputs.models_row_idxs, cur, last=False)
-    # → endcard_mockup (if present)
-    if inputs.endcard_mockup_idxs and any(idx >= 0 for idx in inputs.endcard_mockup_idxs):
-        cur = _overlay_chain_directional(
-            "endcard_mockup", inputs.endcard_mockup_idxs, cur, last=False,
-        )
-    # → endcard_hero (final layer; rename last tag to vout)
-    if inputs.endcard_hero_idxs and any(idx >= 0 for idx in inputs.endcard_hero_idxs):
-        cur = _overlay_chain_directional(
-            "endcard_hero", inputs.endcard_hero_idxs, cur, last=True,
-        )
-    else:
-        # No outro state — rename the last produced overlay's output to vout.
-        last_filter = filters[-1]
-        filters[-1] = last_filter.rsplit(f"[{cur}]", 1)[0] + "[vout]"
+    # → models_row (final layer)
+    cur = _overlay_chain_directional("mr", inputs.models_row_idxs, cur, last=True)
 
     # SFX audio chain (unchanged from sub-spec 06 v1).
     if inputs.sfx_idxs:
@@ -507,8 +494,8 @@ def build_compose_argv(
     right_card_overlays: list[Path],
     caption_overlays: list[Path],
     models_row_overlays: list[Path],
-    endcard_mockup_overlays: list[Path] | None = None,
-    endcard_hero_overlays: list[Path] | None = None,
+    outro_clothes_overlays: list[Path] | None = None,
+    outro_quiz_overlays: list[Path] | None = None,
     out: Path,
     transition_s: float = 0.6,
     blur_sigma: float = 24,
@@ -534,15 +521,15 @@ def build_compose_argv(
             raise ValueError(
                 f"overlay count mismatch: {n} states vs {len(lst)} {name}"
             )
-    if endcard_mockup_overlays is not None and len(endcard_mockup_overlays) != n:
+    if outro_clothes_overlays is not None and len(outro_clothes_overlays) != n:
         raise ValueError(
             f"overlay count mismatch: {n} states vs "
-            f"{len(endcard_mockup_overlays)} endcard_mockup_overlays"
+            f"{len(outro_clothes_overlays)} outro_clothes_overlays"
         )
-    if endcard_hero_overlays is not None and len(endcard_hero_overlays) != n:
+    if outro_quiz_overlays is not None and len(outro_quiz_overlays) != n:
         raise ValueError(
             f"overlay count mismatch: {n} states vs "
-            f"{len(endcard_hero_overlays)} endcard_hero_overlays"
+            f"{len(outro_quiz_overlays)} outro_quiz_overlays"
         )
     sfx_paths = list(sfx_paths) if sfx_paths is not None else []
     if sfx_paths and len(sfx_paths) != n - 1:
@@ -579,15 +566,15 @@ def build_compose_argv(
     caption_idxs = _emit_layer_inputs(caption_overlays, skip_for_kind="outro")
     models_row_idxs = _emit_layer_inputs(models_row_overlays, skip_for_kind="outro")
 
-    endcard_mockup_idxs: tuple[int, ...] = ()
-    endcard_hero_idxs: tuple[int, ...] = ()
-    if endcard_mockup_overlays is not None:
-        endcard_mockup_idxs = _emit_layer_inputs(
-            endcard_mockup_overlays, skip_for_kind="non-outro",
+    outro_clothes_idxs: tuple[int, ...] = ()
+    outro_quiz_idxs: tuple[int, ...] = ()
+    if outro_clothes_overlays is not None:
+        outro_clothes_idxs = _emit_layer_inputs(
+            outro_clothes_overlays, skip_for_kind="non-outro",
         )
-    if endcard_hero_overlays is not None:
-        endcard_hero_idxs = _emit_layer_inputs(
-            endcard_hero_overlays, skip_for_kind="non-outro",
+    if outro_quiz_overlays is not None:
+        outro_quiz_idxs = _emit_layer_inputs(
+            outro_quiz_overlays, skip_for_kind="non-outro",
         )
 
     sfx_idxs: list[int] = []
@@ -602,8 +589,8 @@ def build_compose_argv(
         right_card_idxs=right_card_idxs,
         caption_idxs=caption_idxs,
         models_row_idxs=models_row_idxs,
-        endcard_mockup_idxs=endcard_mockup_idxs,
-        endcard_hero_idxs=endcard_hero_idxs,
+        outro_clothes_idxs=outro_clothes_idxs,
+        outro_quiz_idxs=outro_quiz_idxs,
         sfx_idxs=tuple(sfx_idxs),
     )
     fc = build_filter_complex(
@@ -636,8 +623,8 @@ def compose(
     right_card_overlays: list[Path],
     caption_overlays: list[Path],
     models_row_overlays: list[Path],
-    endcard_mockup_overlays: list[Path] | None = None,
-    endcard_hero_overlays: list[Path] | None = None,
+    outro_clothes_overlays: list[Path] | None = None,
+    outro_quiz_overlays: list[Path] | None = None,
     out: Path,
     transition_s: float = 0.6,
     blur_sigma: float = 24,
@@ -648,8 +635,9 @@ def compose(
 
     Each `<element>_overlays[i]` corresponds to state i in
     ``brief_to_state_specs(brief, srt_cues)``. For states where a layer
-    doesn't apply (cards/caption/models_row on outro, endcard on non-outro),
-    FilterInputs marks the slot with sentinel -1 so the filter graph skips it.
+    doesn't apply (cards/caption/models_row on outro, outro_clothes/quiz on
+    non-outro), FilterInputs marks the slot with sentinel -1 so the filter
+    graph skips it.
 
     SFX behavior is unchanged from sub-spec 06 v1.
     """
@@ -673,8 +661,8 @@ def compose(
         right_card_overlays=right_card_overlays,
         caption_overlays=caption_overlays,
         models_row_overlays=models_row_overlays,
-        endcard_mockup_overlays=endcard_mockup_overlays,
-        endcard_hero_overlays=endcard_hero_overlays,
+        outro_clothes_overlays=outro_clothes_overlays,
+        outro_quiz_overlays=outro_quiz_overlays,
         sfx_paths=sfx_paths,
         sfx_volume_db=brief.compositor.sfx.volume_db,
         out=out, transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,
