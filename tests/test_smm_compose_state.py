@@ -174,6 +174,39 @@ def test_render_models_row_feet_share_bottom_y(tmp_path):
         )
 
 
+def test_render_models_row_upscale_clamp(tmp_path):
+    """Pathological tiny-bbox input: scale factor capped at MAX_UPSCALE=2.0.
+
+    Input is 50x50 (alpha-bbox = full 50x50 since opaque), slot_h=600.
+    Without clamp: scale=12 → target_w=600. With clamp at 2.0:
+    scale=2.0 → target_w=100. We assert no rendered alpha column exceeds
+    100 px wide (i.e. the clamp engaged).
+    """
+    cuts = []
+    for i in range(4):
+        p = tmp_path / f"m{i}.png"
+        Image.new("RGBA", (50, 50), (255, 0, 0, 255)).save(p)
+        cuts.append(p)
+    img = render_models_row(
+        cuts, canvas_size=(1080, 1920),
+        slot_w=200, slot_h=600, overlap=0.0, y_offset=0,
+    )
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    # Find the rendered visible-alpha bbox of the first slot and check width <= 100.
+    # First slot center is at x=216, so look in x range [166, 266].
+    column_band = alpha[:, 166:266]
+    rows_with_alpha = np.any(column_band > 0, axis=1)
+    cols_with_alpha = np.any(column_band > 0, axis=0)
+    assert cols_with_alpha.sum() <= 100, (
+        f"clamp not engaged: rendered width={cols_with_alpha.sum()} (expected ≤100)"
+    )
+    # And the rendered height should also be capped (50 * 2.0 = 100):
+    assert rows_with_alpha.sum() <= 100, (
+        f"clamp not engaged on height: {rows_with_alpha.sum()} (expected ≤100)"
+    )
+
+
 # ---------------------------------------------------------------------------
 # New tests (Task 1: parametrized render_cta)
 # ---------------------------------------------------------------------------
