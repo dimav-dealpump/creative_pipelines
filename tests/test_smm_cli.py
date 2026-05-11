@@ -91,7 +91,6 @@ def test_render_cmd_passes_brief_transition_s_to_compose(tmp_path, monkeypatch):
     monkeypatch.setattr(rp, "render_right_card_state", _stub_render_layer)
     monkeypatch.setattr(rp, "render_caption_state", _stub_render_layer)
     monkeypatch.setattr(rp, "render_models_row_state", _stub_render_layer)
-    monkeypatch.setattr(rp, "render_cta_state", _stub_render_layer)
     # Ensure cutouts dir glob returns enough fake paths
     monkeypatch.setattr(
         "pathlib.Path.glob",

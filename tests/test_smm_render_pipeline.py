@@ -27,13 +27,12 @@ def _stub_render_layer(spec, **kwargs):
 
 
 def _patch_render_layers(monkeypatch, rp, tmp_path):
-    """Monkeypatch all 5 per-element render functions + OVERLAYS_DIR for lightweight tests."""
+    """Monkeypatch all per-element render functions + OVERLAYS_DIR for lightweight tests."""
     monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
     monkeypatch.setattr(rp, "render_left_card_state", _stub_render_layer)
     monkeypatch.setattr(rp, "render_right_card_state", _stub_render_layer)
     monkeypatch.setattr(rp, "render_caption_state", _stub_render_layer)
     monkeypatch.setattr(rp, "render_models_row_state", _stub_render_layer)
-    monkeypatch.setattr(rp, "render_cta_state", _stub_render_layer)
 
 
 _STUB_RECOLOR_FN = lambda b, c, n: [Path(f"r_{i}.png") for i in range(n)]
@@ -149,7 +148,6 @@ def test_render_brief_calls_recolor_fn_for_each_non_outro_state(
     monkeypatch.setattr(rp, "render_right_card_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_models_row_state", stub_render_models_row)
-    monkeypatch.setattr(rp, "render_cta_state", stub_render_layer)
     # Force rebuild_overlays so render_models_row_state actually runs
     monkeypatch.setattr(
         "pathlib.Path.glob",
@@ -198,7 +196,6 @@ def test_render_brief_legacy_rng_path_does_not_call_recolor_fn(
     monkeypatch.setattr(rp, "render_right_card_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_models_row_state", stub_render_layer)
-    monkeypatch.setattr(rp, "render_cta_state", stub_render_layer)
     monkeypatch.setattr(
         "pathlib.Path.glob",
         lambda self, p: [Path(f"c{i}.png") for i in range(10)],
@@ -339,7 +336,6 @@ def test_render_brief_overlay_filenames_include_per_element_layers(monkeypatch, 
     monkeypatch.setattr(rp, "render_right_card_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_models_row_state", stub_render_layer)
-    monkeypatch.setattr(rp, "render_cta_state", stub_render_layer)
     monkeypatch.setattr(_PILImage.Image, "save", capture_save)
     monkeypatch.setattr(
         "pathlib.Path.glob",
@@ -354,7 +350,7 @@ def test_render_brief_overlay_filenames_include_per_element_layers(monkeypatch, 
 
     # Filter to per-element PNGs matching the state_NN_HASH_<element>.png naming scheme.
     pattern = re.compile(
-        r"state_\d{2}_[0-9a-f]{8}_(left_card|right_card|caption|models_row|cta)\.png$"
+        r"state_\d{2}_[0-9a-f]{8}_(left_card|right_card|caption|models_row)\.png$"
     )
     per_element_paths = [p for p in written_paths if pattern.search(p.name)]
 
@@ -376,7 +372,6 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
 
     captured_calls = []
     models_row_kinds = []
-    cta_kinds = []
 
     def stub_recolor(base, contrast, n):
         captured_calls.append((base, contrast, n))
@@ -391,11 +386,6 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
         from PIL import Image
         return Image.new("RGBA", (10, 10))
 
-    def stub_render_cta(spec, **kwargs):
-        cta_kinds.append(spec.kind)
-        from PIL import Image
-        return Image.new("RGBA", (10, 10))
-
     monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
     monkeypatch.setattr(rp, "compose", lambda **kw: kw["out"])
     monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
@@ -403,7 +393,6 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
     monkeypatch.setattr(rp, "render_right_card_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_models_row_state", stub_render_models_row)
-    monkeypatch.setattr(rp, "render_cta_state", stub_render_cta)
     monkeypatch.setattr(rp, "render_endcard_mockup_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_endcard_hero_state", stub_render_layer)
     monkeypatch.setattr(
@@ -432,8 +421,6 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
     )
     # 4 non-outro states → render_models_row_state called 4×
     assert models_row_kinds == ["halfA", "halfB", "halfA", "halfB"]
-    # 1 outro state → render_cta_state called 1×
-    assert cta_kinds == ["outro"]
     # Recolor called 4× for non-outro states + 1× for the outro hero pool (FB7)
     assert len(captured_calls) == 5
 

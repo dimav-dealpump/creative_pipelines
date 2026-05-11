@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 
 from smm.overlays.compose_state import (
-    StateSpec, render_caption, render_cta, render_models_row,
+    StateSpec, render_caption, render_models_row,
     compute_model_row_step,
 )
 from smm.pantone import load_palette
@@ -17,11 +17,6 @@ def test_render_caption_alpha_image():
     assert img.mode == "RGBA"
     assert img.size[0] == 1080
 
-
-def test_render_cta_alpha_image():
-    img = render_cta(canvas_w=1080)
-    assert img.mode == "RGBA"
-    assert img.size[0] == 1080
 
 
 def test_compute_model_row_step():
@@ -233,29 +228,6 @@ def test_render_models_row_skips_empty_alpha_cutout(tmp_path):
         assert col.max() > 0, f"slot at x={cx} did not render"
 
 
-# ---------------------------------------------------------------------------
-# New tests (Task 1: parametrized render_cta)
-# ---------------------------------------------------------------------------
-
-def test_render_cta_default_text_unchanged():
-    """Calling render_cta() with no args produces a non-empty RGBA image."""
-    img = render_cta()
-    assert img.mode == "RGBA"
-    assert img.size[0] == 1080
-    # Non-empty alpha (text was rendered)
-    assert img.split()[-1].getextrema()[1] > 0
-
-
-def test_render_cta_custom_title_subtitle():
-    """Custom title/subtitle produce an image with the same dimensions as defaults."""
-    default_img = render_cta()
-    custom_img = render_cta(title="HELLO", subtitle="WORLD")
-    assert custom_img.mode == "RGBA"
-    # Same canvas dimensions
-    assert custom_img.size == default_img.size
-    # Non-empty alpha (text was rendered)
-    assert custom_img.split()[-1].getextrema()[1] > 0
-
 
 # ---------------------------------------------------------------------------
 # Pixel-position assertions (Task 5: test gap C)
@@ -294,42 +266,6 @@ def test_render_caption_pill_in_top_third():
         f"caption migrated downward: ymin={ys.min()}, canvas_h={canvas_h}"
     )
 
-
-def test_render_cta_visible_pixels_within_canvas():
-    """CTA must not produce pixels that fall outside the canvas (defensive
-    guard against clipping or absurd font scaling)."""
-    img = render_cta()
-    arr = np.array(img)
-    alpha = arr[:, :, 3]
-    ys, xs = np.where(alpha > 0)
-    assert ys.size > 0
-    canvas_h, canvas_w = arr.shape[:2]
-    assert ys.max() < canvas_h
-    assert xs.max() < canvas_w
-
-
-def test_render_cta_subtitle_pill_below_title():
-    """Title at top, subtitle pill below — verify vertical ordering is preserved.
-    The subtitle text is inside a dark pill; its pixels should be lower than
-    the title pixels."""
-    img = render_cta()
-    arr = np.array(img)
-    alpha = arr[:, :, 3]
-    canvas_h = arr.shape[0]
-    # Top half of canvas should contain the title; bottom half should contain
-    # the subtitle pill (which is dark — alpha is the alpha of black-ish text)
-    top_half_pixels = (alpha[:canvas_h // 2] > 0).sum()
-    bot_half_pixels = (alpha[canvas_h // 2:] > 0).sum()
-    assert top_half_pixels > 0, "title region empty"
-    assert bot_half_pixels > 0, "subtitle region empty"
-
-
-def test_render_cta_custom_subtitle_changes_pixels():
-    """Different subtitle text should produce different pixel output —
-    sanity check that the parameter is actually consumed."""
-    a = np.array(render_cta(subtitle="ALPHA"))
-    b = np.array(render_cta(subtitle="BRAVO"))
-    assert not np.array_equal(a, b), "subtitle parameter is being ignored"
 
 
 def test_render_left_card_overlay_returns_rgba_canvas():
@@ -447,25 +383,6 @@ def test_render_models_row_state_segment_with_cutouts(tmp_path):
     # Row is bottom-anchored: y_top = 1920 - 700 - 60 = 1160
     assert bbox[1] >= 1160 - 5
 
-
-def test_render_cta_state_segment_is_transparent():
-    from smm.overlays.compose_state import StateSpec, render_cta_state
-    spec = StateSpec(kind="halfA", start_s=0, end_s=2,
-                     base="red", contrast="black", adj="bold")
-    img = render_cta_state(spec, canvas_size=(1080, 1920), cta_y=1380)
-    assert img.getbbox() is None
-
-
-def test_render_cta_state_outro_pastes_cta_at_y():
-    from smm.overlays.compose_state import StateSpec, render_cta_state
-    spec = StateSpec(kind="outro", start_s=0, end_s=1, base=None, contrast=None, adj=None)
-    img = render_cta_state(
-        spec, canvas_size=(1080, 1920), cta_y=1380,
-        cta_title="HELLO", cta_subtitle="WORLD",
-    )
-    bbox = img.getbbox()
-    assert bbox is not None
-    assert bbox[1] >= 1380 - 5
 
 
 def test_render_endcard_mockup_state_outro_pastes_mockup(tmp_path):

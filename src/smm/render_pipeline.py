@@ -19,7 +19,6 @@ from smm.heygen.srt import parse_srt
 from smm.overlays.compose_state import (
     StateSpec,
     render_caption_state,
-    render_cta_state,
     render_endcard_hero_state,
     render_endcard_mockup_state,
     render_left_card_state,
@@ -229,7 +228,6 @@ def render_brief(
     right_card_paths: list[Path] = []
     caption_paths: list[Path] = []
     models_row_paths: list[Path] = []
-    cta_paths: list[Path] = []
     endcard_mockup_paths: list[Path] = []
     endcard_hero_paths: list[Path] = []
 
@@ -244,19 +242,17 @@ def render_brief(
         )
         prefix = OVERLAYS_DIR / f"state_{i:02d}_{key}"
 
-        # Per-element PNG paths. Non-outro states emit 4 layers; outro emits 1
-        # (cta only). Both branches still write transparent PNGs for the
-        # other-mode layers so build_filter_complex always has an input file.
+        # Per-element PNG paths. Non-outro states emit 4 layers (lc/rc/cap/mr);
+        # outro states emit endcard layers (mockup + hero). The path lists
+        # always have one entry per state — for layers that don't apply,
+        # the path is recorded but never written/read.
+        # (FilterInputs sentinel -1 in build_filter_complex marks the slot as skipped.)
         lc_p = Path(f"{prefix}_left_card.png")
         rc_p = Path(f"{prefix}_right_card.png")
         cap_p = Path(f"{prefix}_caption.png")
         mr_p = Path(f"{prefix}_models_row.png")
-        cta_p = Path(f"{prefix}_cta.png")
         endcard_mockup_p = Path(f"{prefix}_endcard_mockup.png")
         endcard_hero_p = Path(f"{prefix}_endcard_hero.png")
-
-        cta_title = brief.outro.text if is_outro and brief.outro is not None else None
-        cta_subtitle = brief.outro.cta_subtitle if is_outro and brief.outro is not None else None
 
         canvas_size = (CANVAS_W, CANVAS_H)
         cap_y = _caption_y_for_row(
@@ -265,11 +261,6 @@ def render_brief(
             y_offset=brief.compositor.model_row.y_offset,
         )
 
-        # Per-state writes are gated by kind: non-outro states write 4 PNGs
-        # (lc/rc/cap/mr); outro states write 1 PNG (cta). The path lists
-        # always have one entry per state — for layers that don't apply,
-        # the path is recorded but never written/read.
-        # (FilterInputs sentinel -1 in build_filter_complex marks the slot as skipped.)
         if not is_outro:
             if rebuild_overlays or not lc_p.exists():
                 render_left_card_state(spec, palette=palette, canvas_size=canvas_size).save(lc_p)
@@ -298,11 +289,6 @@ def render_brief(
                     y_offset=brief.compositor.model_row.y_offset,
                 ).save(mr_p)
         else:
-            if rebuild_overlays or not cta_p.exists():
-                render_cta_state(
-                    spec, canvas_size=canvas_size, cta_y=1380,
-                    cta_title=cta_title, cta_subtitle=cta_subtitle,
-                ).save(cta_p)
             # FB7: endcard layers (mockup + hero) for outro state.
             if rebuild_overlays or not endcard_mockup_p.exists():
                 render_endcard_mockup_state(
@@ -332,7 +318,6 @@ def render_brief(
         right_card_paths.append(rc_p)
         caption_paths.append(cap_p)
         models_row_paths.append(mr_p)
-        cta_paths.append(cta_p)
         endcard_mockup_paths.append(endcard_mockup_p)
         endcard_hero_paths.append(endcard_hero_p)
 
@@ -345,7 +330,6 @@ def render_brief(
             right_card_overlays=right_card_paths,
             caption_overlays=caption_paths,
             models_row_overlays=models_row_paths,
-            cta_overlays=cta_paths,
             endcard_mockup_overlays=endcard_mockup_paths if has_outro else None,
             endcard_hero_overlays=endcard_hero_paths if has_outro else None,
             out=out_path, fps=FPS,
