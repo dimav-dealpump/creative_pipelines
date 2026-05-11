@@ -135,6 +135,30 @@ def _sample_models_for_state(
     return random.Random(seed).sample(pool, _CAST_SIZE)
 
 
+def _sample_hero_for_outro(
+    spec: StateSpec,
+    *,
+    pool: list[Path],
+    model_row: ModelRowConfig,
+) -> Path:
+    """Pick one hero cutout from `pool` deterministically for a given outro spec.
+
+    Seed derives from the outro state's `_spec_cache_key` digest — same
+    mechanism as `_sample_models_for_state` (FB3). Same outro spec + same
+    pool → same hero on every re-render.
+
+    Caller contract: `pool` non-empty (the render pipeline guarantees this
+    via `recolor_for_segment(...)` returning at least one cutout).
+
+    Raises:
+        RuntimeError: empty pool (defensive — should not happen in production).
+    """
+    if not pool:
+        raise RuntimeError("_sample_hero_for_outro: pool is empty")
+    seed = int(_spec_cache_key(spec, model_row=model_row, legacy_rng=False), 16)
+    return random.Random(seed).choice(pool)
+
+
 def render_brief(
     brief_path: Path,
     out_path: Path,

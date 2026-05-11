@@ -455,3 +455,71 @@ def test_spec_cache_key_includes_row_v2_marker():
         f"_spec_cache_key digest changed unexpectedly. New value: {key!r}. "
         "If row_v2 was just added, update this pin to the new digest."
     )
+
+
+def test_sample_hero_for_outro_is_deterministic():
+    """Same outro spec + same pool → same hero pick on repeat call."""
+    from smm.brief import ModelRowConfig
+    from smm.overlays.compose_state import StateSpec
+    from smm.render_pipeline import _sample_hero_for_outro
+
+    pool = [Path(f"/tmp/c{i}.png") for i in range(9)]
+    mr = ModelRowConfig()
+    spec = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
+                     base=None, contrast=None, adj=None)
+    h1 = _sample_hero_for_outro(spec, pool=pool, model_row=mr)
+    h2 = _sample_hero_for_outro(spec, pool=pool, model_row=mr)
+    assert h1 == h2
+    assert h1 in pool
+
+
+def test_sample_hero_for_outro_distinct_specs_diversity():
+    """Different specs (differing in cache-key fields) distribute across the pool.
+
+    The cache key hashes (kind, base, contrast, adj, model_row geometry) — not
+    timing — so we vary adj to produce distinct seeds and verify that distinct
+    seeds spread across the pool.
+    """
+    from smm.brief import ModelRowConfig
+    from smm.overlays.compose_state import StateSpec
+    from smm.render_pipeline import _sample_hero_for_outro
+
+    pool = [Path(f"/tmp/c{i}.png") for i in range(9)]
+    mr = ModelRowConfig()
+    # Vary adj (a cache-key field) to get distinct seeds
+    s1 = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
+                   base=None, contrast=None, adj="bold")
+    s2 = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
+                   base=None, contrast=None, adj="elegant")
+    s3 = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
+                   base=None, contrast=None, adj="minimal")
+    picks = {_sample_hero_for_outro(s, pool=pool, model_row=mr)
+             for s in (s1, s2, s3)}
+    # Three distinct specs against a 9-pool: at least 2 distinct picks expected
+    # (probability of all-equal with 3 independent draws from 9 is ~1/81 ≈ 1.2%).
+    assert len(picks) >= 2
+
+
+def test_sample_hero_for_outro_empty_pool_raises():
+    """Empty pool must raise — caller's contract is non-empty pool."""
+    from smm.brief import ModelRowConfig
+    from smm.overlays.compose_state import StateSpec
+    from smm.render_pipeline import _sample_hero_for_outro
+
+    spec = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
+                     base=None, contrast=None, adj=None)
+    with pytest.raises(RuntimeError, match="empty"):
+        _sample_hero_for_outro(spec, pool=[], model_row=ModelRowConfig())
+
+
+def test_sample_hero_for_outro_singleton_pool_returns_only_member():
+    """Pool of one → that's the pick."""
+    from smm.brief import ModelRowConfig
+    from smm.overlays.compose_state import StateSpec
+    from smm.render_pipeline import _sample_hero_for_outro
+
+    spec = StateSpec(kind="outro", start_s=0.0, end_s=2.0,
+                     base=None, contrast=None, adj=None)
+    only = Path("/tmp/single.png")
+    pick = _sample_hero_for_outro(spec, pool=[only], model_row=ModelRowConfig())
+    assert pick == only
