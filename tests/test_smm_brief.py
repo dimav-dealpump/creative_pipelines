@@ -525,7 +525,7 @@ def test_validate_brief_accepts_all_supported_transition_kinds(tmp_path):
 # OutroTemplateConfig schema + CompositorConfig.outro_template wiring
 # ---------------------------------------------------------------------------
 
-def test_outro_template_config_defaults_when_omitted():
+def test_outro_template_config_defaults_when_omitted(tmp_path):
     """When 'compositor.outro_template' is omitted from yaml, OutroTemplateConfig
     has None clip paths and the documented numeric defaults."""
     from smm.brief import load_brief
@@ -538,10 +538,9 @@ source:
 segments: []
 compositor: {}
 """
-    p = "/tmp/_test_outro_template_defaults_brief.yaml"
-    with open(p, "w") as f:
-        f.write(brief_yaml)
-    brief = load_brief(p)
+    p = tmp_path / "brief.yaml"
+    p.write_text(brief_yaml)
+    brief = load_brief(str(p))
     ot = brief.compositor.outro_template
     assert ot is not None  # field has a default factory
     assert ot.clothes_clip_path is None
@@ -553,7 +552,7 @@ compositor: {}
     assert ot.chroma_blend == 0.06
 
 
-def test_outro_template_config_loads_explicit_values():
+def test_outro_template_config_loads_explicit_values(tmp_path):
     """Explicit outro_template block in yaml overrides defaults."""
     from smm.brief import load_brief
     brief_yaml = """
@@ -573,10 +572,9 @@ compositor:
     chroma_similarity: 0.12
     chroma_blend: 0.08
 """
-    p = "/tmp/_test_outro_template_explicit_brief.yaml"
-    with open(p, "w") as f:
-        f.write(brief_yaml)
-    brief = load_brief(p)
+    p = tmp_path / "brief.yaml"
+    p.write_text(brief_yaml)
+    brief = load_brief(str(p))
     ot = brief.compositor.outro_template
     assert ot.clothes_clip_path == "/some/clothes.mp4"
     assert ot.quiz_clip_path == "/some/quiz.mp4"
