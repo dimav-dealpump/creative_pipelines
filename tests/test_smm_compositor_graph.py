@@ -994,3 +994,92 @@ def test_filter_inputs_endcard_idxs_validate_like_other_layers(tmp_path):
             caption_idxs=(-1,), models_row_idxs=(-1,), cta_idxs=(-1,),
             endcard_mockup_idxs=(2,),  # collides with left_card_idxs
         )
+
+
+def test_build_filter_complex_outro_chain_includes_endcard_layers():
+    """FB7: when FilterInputs has non-empty endcard_*_idxs, the filter_complex
+    chain references both endcard overlays in the z-order between models_row
+    and cta."""
+    from smm.compositor.ffmpeg_graph import (
+        FilterInputs, build_filter_complex,
+    )
+    from smm.overlays.compose_state import StateSpec
+
+    # Two states: one halfA, one outro. Endcard layers active only on outro.
+    states = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                  base="black", contrast="purple", adj="bold"),
+        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, -1),
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        cta_idxs=(-1, 6),
+        endcard_mockup_idxs=(-1, 7),
+        endcard_hero_idxs=(-1, 8),
+    )
+    fc = build_filter_complex(states, inputs=inputs, transition_s=0.4)
+    # Both endcard layers must appear in the chain — accept either tag style
+    # (vendcard_mockup1 / vendcard_hero1 from the per-state suffix).
+    assert "endcard_mockup" in fc, "endcard_mockup overlay missing from chain"
+    assert "endcard_hero" in fc, "endcard_hero overlay missing from chain"
+
+
+def test_build_filter_complex_omits_endcard_when_empty_tuples():
+    """FB7: empty endcard tuples = legacy mode; chain has no endcard refs."""
+    from smm.compositor.ffmpeg_graph import (
+        FilterInputs, build_filter_complex,
+    )
+    from smm.overlays.compose_state import StateSpec
+
+    states = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                  base="black", contrast="purple", adj="bold"),
+        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, -1),
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        cta_idxs=(-1, 6),
+        # endcard_mockup_idxs / endcard_hero_idxs default to ()
+    )
+    fc = build_filter_complex(states, inputs=inputs, transition_s=0.4)
+    assert "endcard_mockup" not in fc
+    assert "endcard_hero" not in fc
+
+
+def test_build_filter_complex_endcard_sentinel_validation():
+    """FB7: endcard idxs follow the cta sentinel rule — non-outro must be -1."""
+    import pytest
+    from smm.compositor.ffmpeg_graph import (
+        FilterInputs, build_filter_complex,
+    )
+    from smm.overlays.compose_state import StateSpec
+
+    states = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=2.0,
+                  base="black", contrast="purple", adj="bold"),
+        StateSpec(kind="outro", start_s=2.0, end_s=4.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    # Non-outro state has positive endcard_mockup idx → must raise.
+    inputs = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, -1),
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        cta_idxs=(-1, 6),
+        endcard_mockup_idxs=(7, 8),  # 7 on non-outro state — invalid
+        endcard_hero_idxs=(-1, 9),
+    )
+    with pytest.raises(ValueError, match="endcard_mockup"):
+        build_filter_complex(states, inputs=inputs, transition_s=0.4)

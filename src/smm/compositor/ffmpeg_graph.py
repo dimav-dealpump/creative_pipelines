@@ -316,6 +316,16 @@ def build_filter_complex(
             f"sfx_idxs count mismatch: {n} states expects {n - 1} boundaries; "
             f"got {len(inputs.sfx_idxs)}"
         )
+    if inputs.endcard_mockup_idxs and len(inputs.endcard_mockup_idxs) != n:
+        raise ValueError(
+            f"input-index map mismatch: {n} states vs "
+            f"{len(inputs.endcard_mockup_idxs)} endcard_mockup_idxs"
+        )
+    if inputs.endcard_hero_idxs and len(inputs.endcard_hero_idxs) != n:
+        raise ValueError(
+            f"input-index map mismatch: {n} states vs "
+            f"{len(inputs.endcard_hero_idxs)} endcard_hero_idxs"
+        )
 
     # Validate sentinel placement: outro states must have non-outro layers as -1,
     # and non-outro states must have cta as -1.
@@ -337,6 +347,28 @@ def build_filter_complex(
                 raise ValueError(
                     f"state {i} ({st.kind}): {name}_idxs[{i}] must be a real input "
                     f"index; got {idxs[i]}"
+                )
+        if inputs.endcard_mockup_idxs:
+            if (not is_outro) and inputs.endcard_mockup_idxs[i] != -1:
+                raise ValueError(
+                    f"state {i} ({st.kind}): endcard_mockup_idxs[{i}] should be -1 sentinel; "
+                    f"got {inputs.endcard_mockup_idxs[i]}"
+                )
+            if is_outro and inputs.endcard_mockup_idxs[i] < 0:
+                raise ValueError(
+                    f"state {i} ({st.kind}): endcard_mockup_idxs[{i}] must be a real input "
+                    f"index; got {inputs.endcard_mockup_idxs[i]}"
+                )
+        if inputs.endcard_hero_idxs:
+            if (not is_outro) and inputs.endcard_hero_idxs[i] != -1:
+                raise ValueError(
+                    f"state {i} ({st.kind}): endcard_hero_idxs[{i}] should be -1 sentinel; "
+                    f"got {inputs.endcard_hero_idxs[i]}"
+                )
+            if is_outro and inputs.endcard_hero_idxs[i] < 0:
+                raise ValueError(
+                    f"state {i} ({st.kind}): endcard_hero_idxs[{i}] must be a real input "
+                    f"index; got {inputs.endcard_hero_idxs[i]}"
                 )
 
     half = transition_s / 2
@@ -362,6 +394,14 @@ def build_filter_complex(
         ("mr", inputs.models_row_idxs, transitions.model_row),
         ("cta", inputs.cta_idxs, transitions.segment_boundary),
     ]
+    if inputs.endcard_mockup_idxs:
+        layer_specs_dispatch.append(
+            ("endcard_mockup", inputs.endcard_mockup_idxs, transitions.segment_boundary)
+        )
+    if inputs.endcard_hero_idxs:
+        layer_specs_dispatch.append(
+            ("endcard_hero", inputs.endcard_hero_idxs, transitions.segment_boundary)
+        )
 
     # Track per-(prefix, state_idx) → TransitionGraph for the overlay chain
     layer_graphs: dict[tuple[str, int], TransitionGraph] = {}
@@ -425,6 +465,16 @@ def build_filter_complex(
     cur = _overlay_chain_directional("cap", inputs.caption_idxs, cur, last=False)
     # → models_row
     cur = _overlay_chain_directional("mr", inputs.models_row_idxs, cur, last=False)
+    # → endcard_mockup (if present)
+    if inputs.endcard_mockup_idxs and any(idx >= 0 for idx in inputs.endcard_mockup_idxs):
+        cur = _overlay_chain_directional(
+            "endcard_mockup", inputs.endcard_mockup_idxs, cur, last=False,
+        )
+    # → endcard_hero (if present)
+    if inputs.endcard_hero_idxs and any(idx >= 0 for idx in inputs.endcard_hero_idxs):
+        cur = _overlay_chain_directional(
+            "endcard_hero", inputs.endcard_hero_idxs, cur, last=False,
+        )
     # → cta (final layer; rename last tag to vout)
     if any(idx >= 0 for idx in inputs.cta_idxs):
         cur = _overlay_chain_directional("cta", inputs.cta_idxs, cur, last=True)
