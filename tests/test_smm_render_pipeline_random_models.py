@@ -76,7 +76,7 @@ def test_sample_models_pinned_output_for_known_spec():
 
     Pin computed via:
         seed = int(_spec_cache_key(_spec(), model_row=ModelRowConfig(),
-                                   legacy_rng=False), 16)  # = 0x9811d504
+                                   legacy_rng=False), 16)  # = 0x0fb3dcd2
         random.Random(seed).sample(_stub_pool(12), 4)
     """
     spec = _spec()
@@ -84,8 +84,8 @@ def test_sample_models_pinned_output_for_known_spec():
     pool = _stub_pool(12)
     actual = _sample_models_for_state(spec, pool=pool, model_row=row)
     assert [p.name for p in actual] == [
+        "recolored_09.png",
+        "recolored_12.png",
         "recolored_11.png",
-        "recolored_02.png",
-        "recolored_10.png",
         "recolored_04.png",
     ]

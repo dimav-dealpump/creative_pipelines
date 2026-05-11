@@ -90,6 +90,14 @@ def render_cta(
     return canvas
 
 
+MAX_UPSCALE = 2.0
+"""Maximum upward scale factor applied to a cropped cutout when fitting
+to slot_h in render_models_row. Prevents pathological inflation of
+tiny-bbox inputs (e.g. head-only crops) by 5×+. When the clamp engages,
+the cutout is bottom-anchored within the slot.
+"""
+
+
 def compute_model_row_step(*, slot_w: int, n: int, overlap: float) -> tuple[int, int]:
     """Step (px between adjacent slot left edges) and total row width."""
     step = int(slot_w * (1 - overlap))
@@ -106,14 +114,21 @@ def render_models_row(
     """Bottom-anchored row of model cutouts at evenly-spaced canvas-width fractions.
 
     Slot centers land at i*W/(n+1) for i in 1..n. With n=4 → 20/40/60/80% of W.
-    Each cutout is cropped to its alpha bounding box before placement so the
-    visible person — not the PNG canvas — centers on the slot. Without this
-    step, off-center alpha content from variable source framing produces a
-    visible "3 bunched + 1 apart" pattern even though slot centers are evenly
-    spaced.
 
-    The `overlap` parameter is retained for brief-schema compatibility but no
-    longer drives layout; spacing is fully determined by canvas width and n.
+    Each cutout is cropped to its alpha bounding box (so the visible person —
+    not the PNG canvas — is what we're laying out), then resized so the
+    cropped image's height equals `slot_h` exactly. Heads share `y_top`,
+    feet share `y_top + slot_h`. Width is whatever the source's body
+    proportions dictate; adjacent slots may overlap horizontally and that's
+    intentional.
+
+    `MAX_UPSCALE = 2.0` clamps pathological inputs (e.g. a head-only crop
+    that would otherwise be inflated 5×). When the clamp engages,
+    `target_h < slot_h`; the cutout is bottom-anchored within the slot,
+    so its head sits below `y_top` but its feet still share `y_top + slot_h`.
+
+    The `overlap` parameter is retained for brief-schema compatibility but is
+    a no-op; spacing is determined by canvas width and n.
     """
     W, H = canvas_size
     canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -124,13 +139,18 @@ def render_models_row(
     y_top = H - slot_h - y_offset
     for i, p in enumerate(cutouts):
         m = Image.open(p).convert("RGBA")
-        m.thumbnail((slot_w, slot_h), Image.LANCZOS)
         alpha_bbox = m.split()[-1].getbbox()
-        if alpha_bbox is not None:
-            m = m.crop(alpha_bbox)
+        if alpha_bbox is None:
+            continue  # fully-transparent cutout — skip, don't crash
+        m = m.crop(alpha_bbox)
+        desired_scale = slot_h / m.size[1]
+        scale = min(desired_scale, MAX_UPSCALE)
+        target_w = max(1, round(m.size[0] * scale))
+        target_h = max(1, round(m.size[1] * scale))
+        m = m.resize((target_w, target_h), Image.LANCZOS)
         center_x = step * (i + 1)
-        x = center_x - m.size[0] // 2
-        y = y_top + (slot_h - m.size[1])
+        x = center_x - target_w // 2
+        y = y_top + (slot_h - target_h)
         _alpha_paste(canvas, m, (x, y))
     return canvas
 

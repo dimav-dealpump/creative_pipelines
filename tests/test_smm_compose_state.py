@@ -102,6 +102,137 @@ def test_render_models_row_aligns_alpha_centroid_not_png_bbox(tmp_path):
         )
 
 
+def test_render_models_row_heads_share_y_top(tmp_path):
+    """All cutouts have their topmost visible alpha at the same row (y_top).
+
+    Inputs vary in body proportion: tall+narrow, square, short+wide. New
+    layout (alpha-bbox crop → resize to height=slot_h) makes heads share
+    y_top regardless of input shape.
+    """
+    cuts = []
+    # Three cutouts with intentionally varying proportions, all opaque blobs
+    # that fully fill their canvases (no transparent margin → alpha bbox = canvas).
+    for i, (w, h) in enumerate([(300, 400), (450, 350), (600, 300)]):
+        p = tmp_path / f"m{i}.png"
+        Image.new("RGBA", (w, h), (255, 0, 0, 255)).save(p)
+        cuts.append(p)
+    cuts.append(cuts[0])  # 4 entries to match the production cast size
+
+    canvas_h = 1920
+    slot_h = 600
+    y_offset = 0
+    img = render_models_row(
+        cuts, canvas_size=(1080, canvas_h),
+        slot_w=300, slot_h=slot_h, overlap=0.0, y_offset=y_offset,
+    )
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    expected_y_top = canvas_h - slot_h - y_offset  # = 1320
+
+    # For each of 4 expected slot centers, find the topmost row with visible alpha
+    # in a ±50 px column band around the center, and assert it equals expected_y_top.
+    expected_centers = [216, 432, 648, 864]
+    for cx in expected_centers:
+        ys, _ = np.where(alpha[:, max(0, cx - 50):cx + 50] > 0)
+        assert ys.size > 0, f"no alpha in column band around x={cx}"
+        topmost_y = int(ys.min())
+        assert abs(topmost_y - expected_y_top) <= 1, (
+            f"head at x={cx}: topmost_y={topmost_y}, expected≈{expected_y_top}"
+        )
+
+
+def test_render_models_row_feet_share_bottom_y(tmp_path):
+    """All cutouts have their bottommost visible alpha at the same row.
+
+    Same fixture pattern as the heads test, but asserting the bottom edge
+    of the visible alpha lands at y_top + slot_h.
+    """
+    cuts = []
+    for i, (w, h) in enumerate([(300, 400), (450, 350), (600, 300)]):
+        p = tmp_path / f"m{i}.png"
+        Image.new("RGBA", (w, h), (255, 0, 0, 255)).save(p)
+        cuts.append(p)
+    cuts.append(cuts[0])
+
+    canvas_h = 1920
+    slot_h = 600
+    y_offset = 0
+    img = render_models_row(
+        cuts, canvas_size=(1080, canvas_h),
+        slot_w=300, slot_h=slot_h, overlap=0.0, y_offset=y_offset,
+    )
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    expected_y_bottom = canvas_h - y_offset - 1  # last visible row index
+    expected_centers = [216, 432, 648, 864]
+    for cx in expected_centers:
+        ys, _ = np.where(alpha[:, max(0, cx - 50):cx + 50] > 0)
+        assert ys.size > 0, f"no alpha in column band around x={cx}"
+        bottommost_y = int(ys.max())
+        assert abs(bottommost_y - expected_y_bottom) <= 1, (
+            f"feet at x={cx}: bottommost_y={bottommost_y}, expected≈{expected_y_bottom}"
+        )
+
+
+def test_render_models_row_upscale_clamp(tmp_path):
+    """Pathological tiny-bbox input: scale factor capped at MAX_UPSCALE=2.0.
+
+    Input is 50x50 (alpha-bbox = full 50x50 since opaque), slot_h=600.
+    Without clamp: scale=12 → target_w=600. With clamp at 2.0:
+    scale=2.0 → target_w=100. We assert no rendered alpha column exceeds
+    100 px wide (i.e. the clamp engaged).
+    """
+    cuts = []
+    for i in range(4):
+        p = tmp_path / f"m{i}.png"
+        Image.new("RGBA", (50, 50), (255, 0, 0, 255)).save(p)
+        cuts.append(p)
+    img = render_models_row(
+        cuts, canvas_size=(1080, 1920),
+        slot_w=200, slot_h=600, overlap=0.0, y_offset=0,
+    )
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    # Find the rendered visible-alpha bbox of the first slot and check width <= 100.
+    # First slot center is at x=216, so look in x range [166, 266].
+    column_band = alpha[:, 166:266]
+    rows_with_alpha = np.any(column_band > 0, axis=1)
+    cols_with_alpha = np.any(column_band > 0, axis=0)
+    assert cols_with_alpha.sum() <= 100, (
+        f"clamp not engaged: rendered width={cols_with_alpha.sum()} (expected ≤100)"
+    )
+    # And the rendered height should also be capped (50 * 2.0 = 100):
+    assert rows_with_alpha.sum() <= 100, (
+        f"clamp not engaged on height: {rows_with_alpha.sum()} (expected ≤100)"
+    )
+
+
+def test_render_models_row_skips_empty_alpha_cutout(tmp_path):
+    """Fully-transparent cutout in the input list is skipped, not crashed."""
+    cuts = []
+    # 3 valid + 1 fully-transparent cutout in slot 2 (index 2).
+    for i in range(4):
+        p = tmp_path / f"m{i}.png"
+        if i == 2:
+            Image.new("RGBA", (200, 400), (0, 0, 0, 0)).save(p)  # fully transparent
+        else:
+            Image.new("RGBA", (200, 400), (255, 0, 0, 255)).save(p)
+        cuts.append(p)
+    img = render_models_row(
+        cuts, canvas_size=(1080, 1920),
+        slot_w=300, slot_h=600, overlap=0.0, y_offset=0,
+    )
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    # Slot 2's center is at x=648 (216 * 3). No alpha should appear in its column band.
+    band = alpha[:, 600:696]
+    assert band.max() == 0, "empty cutout was not skipped — found alpha at slot 2's band"
+    # Other slots still rendered:
+    for cx in [216, 432, 864]:
+        col = alpha[:, cx]
+        assert col.max() > 0, f"slot at x={cx} did not render"
+
+
 # ---------------------------------------------------------------------------
 # New tests (Task 1: parametrized render_cta)
 # ---------------------------------------------------------------------------
