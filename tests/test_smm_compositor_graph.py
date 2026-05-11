@@ -1050,3 +1050,52 @@ def test_filter_inputs_rejects_legacy_endcard_kwargs():
             caption_idxs=(4,), models_row_idxs=(5,),
             endcard_mockup_idxs=(6,),  # legacy FB7 — must error
         )
+
+
+# ---------------------------------------------------------------------------
+# Task 6: Phase A clothes overlay between rc and speaker
+# ---------------------------------------------------------------------------
+
+def test_build_filter_complex_phase_a_clothes_overlay():
+    """For an outro state at start_s=10.0, the filter graph contains an overlay
+    line for clothes with enable='between(t,10.0,11.5)' and full-canvas position
+    (x=0, y=0). The clothes input flows directly into overlay (no setpts prep)."""
+    from smm.compositor.ffmpeg_graph import build_filter_complex, FilterInputs, StateSpec
+    from smm.brief import TransitionsConfig
+    fi = FilterInputs(
+        bg_idx=0, speaker_idx=1,
+        left_card_idxs=(2, -1),   # 2-state: halfA + outro
+        right_card_idxs=(3, -1),
+        caption_idxs=(4, -1),
+        models_row_idxs=(5, -1),
+        outro_clothes_idxs=(-1, 6),  # only outro state has a real idx
+        # outro_quiz_idxs omitted (Task 7 concern); default () means absent
+    )
+    state_specs = [
+        StateSpec(kind="halfA", start_s=0.0, end_s=10.0,
+                  base="black", contrast="white", adj="bold"),
+        StateSpec(kind="outro", start_s=10.0, end_s=14.0,
+                  base=None, contrast=None, adj=None),
+    ]
+    graph = build_filter_complex(
+        state_specs=state_specs, inputs=fi,
+        transitions=TransitionsConfig(),
+        transition_s=0.4, blur_sigma=24, fps=25,
+    )
+    # Phase A enable window: between(t, 10.0, 11.5) — accept either ".0" or ".000" formatting
+    assert ("between(t,10.0,11.5)" in graph
+            or "between(t,10.000,11.500)" in graph), (
+        f"Phase A enable window not found in filter graph:\n{graph}"
+    )
+    # Phase A overlay positions clothes at x=0:y=0 (full canvas)
+    assert "x=0:y=0" in graph, f"x=0:y=0 not in graph:\n{graph}"
+    # No setpts prep on clothes input (we rely on -itsoffset at argv level)
+    # — the clothes overlay should reference [6:v] directly
+    assert "[6:v]" in graph, f"clothes input [6:v] not used in graph:\n{graph}"
+    # Specifically: NO `setpts=PTS-STARTPTS` is applied to [6:v]
+    # (check by ensuring there's no `setpts` between [6:v] and the next filter output tag)
+    import re
+    # Look for any "[6:v]...setpts" pattern — if present, fail
+    assert not re.search(r"\[6:v\][^;]*setpts", graph), (
+        f"Unexpected setpts on clothes input [6:v]; graph:\n{graph}"
+    )

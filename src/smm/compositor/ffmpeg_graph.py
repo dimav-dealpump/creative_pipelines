@@ -450,6 +450,22 @@ def build_filter_complex(
     cur = _overlay_chain_directional("lc", inputs.left_card_idxs, cur, last=False)
     # → right_card
     cur = _overlay_chain_directional("rc", inputs.right_card_idxs, cur, last=False)
+    # → outro_clothes (Phase A: full-canvas clothes flatlay, gated by enable=)
+    #   No setpts prep — input timestamps already shifted by -itsoffset at argv level.
+    #   Chain: bg → lc → rc → outro_clothes → speaker → cap → mr → vout
+    if inputs.outro_clothes_idxs and any(idx >= 0 for idx in inputs.outro_clothes_idxs):
+        for i, idx in enumerate(inputs.outro_clothes_idxs):
+            if idx < 0:
+                continue  # non-outro state, no clothes overlay
+            st = state_specs[i]
+            phase_a_end = st.start_s + 1.5
+            next_cur = f"clothes_{i}"
+            filters.append(
+                f"[{cur}][{idx}:v]"
+                f"overlay=x=0:y=0:enable='between(t,{st.start_s},{phase_a_end})'"
+                f":format=auto[{next_cur}]"
+            )
+            cur = next_cur
     # → speaker
     filters.append(f"[{cur}][{inputs.speaker_idx}:v]overlay=format=auto[withSpk]")
     cur = "withSpk"
