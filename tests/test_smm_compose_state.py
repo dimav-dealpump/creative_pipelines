@@ -141,6 +141,39 @@ def test_render_models_row_heads_share_y_top(tmp_path):
         )
 
 
+def test_render_models_row_feet_share_bottom_y(tmp_path):
+    """All cutouts have their bottommost visible alpha at the same row.
+
+    Same fixture pattern as the heads test, but asserting the bottom edge
+    of the visible alpha lands at y_top + slot_h.
+    """
+    cuts = []
+    for i, (w, h) in enumerate([(300, 400), (450, 350), (600, 300)]):
+        p = tmp_path / f"m{i}.png"
+        Image.new("RGBA", (w, h), (255, 0, 0, 255)).save(p)
+        cuts.append(p)
+    cuts.append(cuts[0])
+
+    canvas_h = 1920
+    slot_h = 600
+    y_offset = 0
+    img = render_models_row(
+        cuts, canvas_size=(1080, canvas_h),
+        slot_w=300, slot_h=slot_h, overlap=0.0, y_offset=y_offset,
+    )
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    expected_y_bottom = canvas_h - y_offset - 1  # last visible row index
+    expected_centers = [216, 432, 648, 864]
+    for cx in expected_centers:
+        ys, _ = np.where(alpha[:, max(0, cx - 50):cx + 50] > 0)
+        assert ys.size > 0, f"no alpha in column band around x={cx}"
+        bottommost_y = int(ys.max())
+        assert abs(bottommost_y - expected_y_bottom) <= 1, (
+            f"feet at x={cx}: bottommost_y={bottommost_y}, expected≈{expected_y_bottom}"
+        )
+
+
 # ---------------------------------------------------------------------------
 # New tests (Task 1: parametrized render_cta)
 # ---------------------------------------------------------------------------
