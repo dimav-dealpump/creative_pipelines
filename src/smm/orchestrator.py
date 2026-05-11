@@ -99,6 +99,8 @@ def _assemble_brief(
     aspect_ratio: str = "9:16",
     speed: float = 1.0,
     audio_speedup: float = 1.0,
+    applied_threshold_db: float = -30.0,
+    applied_min_silence_s: float = 0.2,
 ) -> Brief:
     """Combine extraction output + source metadata into a final Brief.
 
@@ -120,8 +122,8 @@ def _assemble_brief(
         )
         trim = TrimConfig(
             applied=True,
-            silence_threshold_db=-30.0,
-            silence_min_s=0.4,
+            silence_threshold_db=applied_threshold_db,
+            silence_min_s=applied_min_silence_s,
             removed_total_s=trim_result.removed_total_s,
             trimmed_video_path=str(trim_result.out_video),
             retimed_srt_path=str(trim_result.out_srt),
@@ -368,6 +370,15 @@ def reel(
                     stage="render-source", run_dir=run_dir, cause=e,
                 ) from e
 
+        # FB8: trim params will be set by the trim stage (or remain at defaults
+        # if skip_silence_trim). _assemble_brief always reads them so that
+        # brief.yaml records the values actually applied — not hardcoded stale
+        # defaults that would silently undo the new 0.2 min_silence_s default
+        # on every re-run.
+        effective_audio_speedup = audio_speedup
+        effective_threshold_db: float | None = None
+        effective_min_silence_s: float | None = None
+
         # 2. silence-trim -------------------------------------------------------
         trimmed_video = run_dir / "trimmed.mp4"
         trimmed_srt = run_dir / "trimmed.srt"
@@ -378,9 +389,6 @@ def reel(
             # override (audio_speedup only — threshold_db / min_silence_s are
             # not CLI-exposed today).
             brief_trim = _read_existing_brief_trim(run_dir)
-            effective_audio_speedup = audio_speedup
-            effective_threshold_db: float | None = None
-            effective_min_silence_s: float | None = None
             if brief_trim is not None:
                 # CLI default of 1.0 means "user didn't override" — defer to brief.
                 if audio_speedup == 1.0 and brief_trim["audio_speedup"] is not None:
@@ -456,7 +464,17 @@ def reel(
                 extraction=er,
                 aspect_ratio=DEFAULT_ASPECT_RATIO,
                 speed=speed,
-                audio_speedup=audio_speedup,
+                audio_speedup=effective_audio_speedup,
+                applied_threshold_db=(
+                    effective_threshold_db
+                    if effective_threshold_db is not None
+                    else -30.0
+                ),
+                applied_min_silence_s=(
+                    effective_min_silence_s
+                    if effective_min_silence_s is not None
+                    else 0.2
+                ),
             )
             save_brief(brief, brief_path)
             return brief
