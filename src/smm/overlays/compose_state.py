@@ -277,3 +277,42 @@ def render_endcard_mockup_state(
     paste_y = y0 + (box_h - m.size[1]) // 2
     _alpha_paste(canvas, m, (paste_x, paste_y))
     return canvas
+
+
+def render_endcard_hero_state(
+    spec: StateSpec, *,
+    hero_cutout: Path,
+    hero_box: tuple[int, int, int, int],
+    canvas_size: tuple[int, int],
+) -> Image.Image:
+    """Hero cutout layer for the outro state (FB7).
+
+    Non-outro → fully transparent canvas (no-op layer).
+
+    The cutout is alpha-bbox-cropped (so transparent borders don't bias
+    placement), scaled so the visible body height fits ``hero_box`` height
+    (with the shared ``MAX_UPSCALE`` clamp), bottom-anchored at
+    ``hero_box[3]``, horizontally centered on
+    ``(hero_box[0] + hero_box[2]) // 2``.
+    """
+    W, H = canvas_size
+    canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    if spec.kind != "outro":
+        return canvas
+    x0, y0, x1, y1 = hero_box
+    target_h_max = y1 - y0
+    m = Image.open(hero_cutout).convert("RGBA")
+    bbox = m.split()[-1].getbbox()
+    if bbox is None:
+        return canvas  # fully-transparent input — nothing to draw
+    m = m.crop(bbox)
+    desired_scale = target_h_max / m.size[1]
+    scale = min(desired_scale, MAX_UPSCALE)
+    new_w = max(1, round(m.size[0] * scale))
+    new_h = max(1, round(m.size[1] * scale))
+    m = m.resize((new_w, new_h), Image.LANCZOS)
+    center_x = (x0 + x1) // 2
+    paste_x = center_x - new_w // 2
+    paste_y = y1 - new_h
+    _alpha_paste(canvas, m, (paste_x, paste_y))
+    return canvas
