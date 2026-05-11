@@ -535,3 +535,99 @@ def test_sample_hero_for_outro_singleton_pool_returns_only_member():
     only = Path("/tmp/single.png")
     pick = _sample_hero_for_outro(spec, pool=[only], model_row=ModelRowConfig())
     assert pick == only
+
+
+def test_render_brief_outro_brief_passes_endcard_overlays_to_compose(monkeypatch, tmp_path):
+    """FB7: when brief has an outro, compose() receives non-None endcard overlay lists."""
+    import smm.render_pipeline as rp
+    from PIL import Image
+    from smm.brief import load_brief, save_brief
+
+    captured: dict = {}
+
+    def stub_compose(**kw):
+        captured.update(kw)
+        return kw["out"]
+
+    monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
+    monkeypatch.setattr(rp, "compose", stub_compose)
+    monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
+    monkeypatch.setattr(rp, "render_left_card_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_right_card_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_caption_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_models_row_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_endcard_mockup_state", _stub_render_layer)
+    monkeypatch.setattr(rp, "render_endcard_hero_state", _stub_render_layer)
+    monkeypatch.setattr(
+        "pathlib.Path.glob",
+        lambda self, p: [Path(f"c{i}.png") for i in range(10)],
+    )
+
+    # Build brief with outro + endcard (mirroring test_render_brief_outro_state_skips_recolor_fn)
+    mockup = tmp_path / "m.png"
+    Image.new("RGBA", (10, 10), (255, 255, 255, 255)).save(mockup)
+    src = FIX.read_text() + (
+        "\noutro:\n  cue_range: [3, 3]\n  text: hi\n  cta_subtitle: bye\n"
+    )
+    scratch = tmp_path / "scratch.yaml"
+    scratch.write_text(src)
+    b = load_brief(scratch)
+    b.compositor.endcard.mockup_path = str(mockup)
+    brief_path = tmp_path / "with_outro.yaml"
+    save_brief(b, brief_path)
+
+    rp.render_brief(
+        brief_path, tmp_path / "out.mp4",
+        rebuild_overlays=True,
+        recolor_fn=_STUB_RECOLOR_FN,
+    )
+
+    assert captured["endcard_mockup_overlays"] is not None, (
+        "endcard_mockup_overlays must be non-None when brief has an outro"
+    )
+    assert captured["endcard_hero_overlays"] is not None, (
+        "endcard_hero_overlays must be non-None when brief has an outro"
+    )
+    # Length matches total state count (4 non-outro halves + 1 outro = 5 states)
+    n_states = len(captured["endcard_mockup_overlays"])
+    assert len(captured["endcard_hero_overlays"]) == n_states
+    # Last state is outro → its endcard PNGs were written for real (file exists).
+    assert captured["endcard_mockup_overlays"][-1].exists(), (
+        "endcard_mockup PNG for outro state must exist on disk"
+    )
+    assert captured["endcard_hero_overlays"][-1].exists(), (
+        "endcard_hero PNG for outro state must exist on disk"
+    )
+
+
+def test_render_brief_no_outro_brief_passes_none_endcard_overlays(monkeypatch, tmp_path):
+    """FB7: when brief has no outro, compose() receives endcard_*_overlays=None."""
+    import smm.render_pipeline as rp
+
+    captured: dict = {}
+
+    def stub_compose(**kw):
+        captured.update(kw)
+        return kw["out"]
+
+    monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
+    monkeypatch.setattr(rp, "compose", stub_compose)
+    monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
+    _patch_render_layers(monkeypatch, rp, tmp_path)
+    monkeypatch.setattr(
+        "pathlib.Path.glob",
+        lambda self, p: [Path(f"c{i}.png") for i in range(10)],
+    )
+
+    rp.render_brief(
+        FIX, tmp_path / "out.mp4",
+        rebuild_overlays=True,
+        recolor_fn=_STUB_RECOLOR_FN,
+    )
+
+    assert captured["endcard_mockup_overlays"] is None, (
+        "endcard_mockup_overlays must be None when brief has no outro"
+    )
+    assert captured["endcard_hero_overlays"] is None, (
+        "endcard_hero_overlays must be None when brief has no outro"
+    )
