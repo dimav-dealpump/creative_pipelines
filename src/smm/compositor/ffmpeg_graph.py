@@ -515,6 +515,8 @@ def build_compose_argv(
     caption_overlays: list[Path],
     models_row_overlays: list[Path],
     cta_overlays: list[Path],
+    endcard_mockup_overlays: list[Path] | None = None,
+    endcard_hero_overlays: list[Path] | None = None,
     out: Path,
     transition_s: float = 0.6,
     blur_sigma: float = 24,
@@ -541,6 +543,16 @@ def build_compose_argv(
             raise ValueError(
                 f"overlay count mismatch: {n} states vs {len(lst)} {name}"
             )
+    if endcard_mockup_overlays is not None and len(endcard_mockup_overlays) != n:
+        raise ValueError(
+            f"overlay count mismatch: {n} states vs "
+            f"{len(endcard_mockup_overlays)} endcard_mockup_overlays"
+        )
+    if endcard_hero_overlays is not None and len(endcard_hero_overlays) != n:
+        raise ValueError(
+            f"overlay count mismatch: {n} states vs "
+            f"{len(endcard_hero_overlays)} endcard_hero_overlays"
+        )
     sfx_paths = list(sfx_paths) if sfx_paths is not None else []
     if sfx_paths and len(sfx_paths) != n - 1:
         raise ValueError(
@@ -577,6 +589,17 @@ def build_compose_argv(
     models_row_idxs = _emit_layer_inputs(models_row_overlays, skip_for_kind="outro")
     cta_idxs = _emit_layer_inputs(cta_overlays, skip_for_kind="non-outro")
 
+    endcard_mockup_idxs: tuple[int, ...] = ()
+    endcard_hero_idxs: tuple[int, ...] = ()
+    if endcard_mockup_overlays is not None:
+        endcard_mockup_idxs = _emit_layer_inputs(
+            endcard_mockup_overlays, skip_for_kind="non-outro",
+        )
+    if endcard_hero_overlays is not None:
+        endcard_hero_idxs = _emit_layer_inputs(
+            endcard_hero_overlays, skip_for_kind="non-outro",
+        )
+
     sfx_idxs: list[int] = []
     for p in sfx_paths:
         args.extend(["-i", str(p)])
@@ -590,6 +613,8 @@ def build_compose_argv(
         caption_idxs=caption_idxs,
         models_row_idxs=models_row_idxs,
         cta_idxs=cta_idxs,
+        endcard_mockup_idxs=endcard_mockup_idxs,
+        endcard_hero_idxs=endcard_hero_idxs,
         sfx_idxs=tuple(sfx_idxs),
     )
     fc = build_filter_complex(
@@ -623,6 +648,8 @@ def compose(
     caption_overlays: list[Path],
     models_row_overlays: list[Path],
     cta_overlays: list[Path],
+    endcard_mockup_overlays: list[Path] | None = None,
+    endcard_hero_overlays: list[Path] | None = None,
     out: Path,
     transition_s: float = 0.6,
     blur_sigma: float = 24,
@@ -660,6 +687,8 @@ def compose(
         caption_overlays=caption_overlays,
         models_row_overlays=models_row_overlays,
         cta_overlays=cta_overlays,
+        endcard_mockup_overlays=endcard_mockup_overlays,
+        endcard_hero_overlays=endcard_hero_overlays,
         sfx_paths=sfx_paths,
         sfx_volume_db=brief.compositor.sfx.volume_db,
         out=out, transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,

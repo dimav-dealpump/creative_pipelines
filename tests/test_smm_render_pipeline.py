@@ -404,6 +404,8 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
     monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_models_row_state", stub_render_models_row)
     monkeypatch.setattr(rp, "render_cta_state", stub_render_cta)
+    monkeypatch.setattr(rp, "render_endcard_mockup_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_endcard_hero_state", stub_render_layer)
     monkeypatch.setattr(
         "pathlib.Path.glob",
         lambda self, p: [Path(f"c{i}.png") for i in range(10)],
@@ -432,8 +434,8 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
     assert models_row_kinds == ["halfA", "halfB", "halfA", "halfB"]
     # 1 outro state → render_cta_state called 1×
     assert cta_kinds == ["outro"]
-    # Recolor only called 4× (not for outro)
-    assert len(captured_calls) == 4
+    # Recolor called 4× for non-outro states + 1× for the outro hero pool (FB7)
+    assert len(captured_calls) == 5
 
 
 def test_spec_cache_key_includes_row_v2_marker():

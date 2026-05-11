@@ -20,6 +20,8 @@ from smm.overlays.compose_state import (
     StateSpec,
     render_caption_state,
     render_cta_state,
+    render_endcard_hero_state,
+    render_endcard_mockup_state,
     render_left_card_state,
     render_models_row_state,
     render_right_card_state,
@@ -228,6 +230,8 @@ def render_brief(
     caption_paths: list[Path] = []
     models_row_paths: list[Path] = []
     cta_paths: list[Path] = []
+    endcard_mockup_paths: list[Path] = []
+    endcard_hero_paths: list[Path] = []
 
     for i, spec in enumerate(state_specs):
         is_outro = spec.kind == "outro"
@@ -248,6 +252,8 @@ def render_brief(
         cap_p = Path(f"{prefix}_caption.png")
         mr_p = Path(f"{prefix}_models_row.png")
         cta_p = Path(f"{prefix}_cta.png")
+        endcard_mockup_p = Path(f"{prefix}_endcard_mockup.png")
+        endcard_hero_p = Path(f"{prefix}_endcard_hero.png")
 
         cta_title = brief.outro.text if is_outro and brief.outro is not None else None
         cta_subtitle = brief.outro.cta_subtitle if is_outro and brief.outro is not None else None
@@ -297,13 +303,40 @@ def render_brief(
                     spec, canvas_size=canvas_size, cta_y=1380,
                     cta_title=cta_title, cta_subtitle=cta_subtitle,
                 ).save(cta_p)
+            # FB7: endcard layers (mockup + hero) for outro state.
+            if rebuild_overlays or not endcard_mockup_p.exists():
+                render_endcard_mockup_state(
+                    spec,
+                    mockup_path=Path(brief.compositor.endcard.mockup_path),
+                    mockup_box=brief.compositor.endcard.mockup_box,
+                    canvas_size=canvas_size,
+                ).save(endcard_mockup_p)
+            if rebuild_overlays or not endcard_hero_p.exists():
+                # Hero comes from the LAST segment's recolored pool.
+                last_seg = brief.segments[-1]
+                pool_size = brief.compositor.model_pool_size
+                hero_pool = active_recolor_fn(
+                    last_seg.base, last_seg.halves[0].contrast, pool_size,
+                )
+                hero_cutout = _sample_hero_for_outro(
+                    spec, pool=hero_pool, model_row=brief.compositor.model_row,
+                )
+                render_endcard_hero_state(
+                    spec,
+                    hero_cutout=hero_cutout,
+                    hero_box=brief.compositor.endcard.hero_box,
+                    canvas_size=canvas_size,
+                ).save(endcard_hero_p)
 
         left_card_paths.append(lc_p)
         right_card_paths.append(rc_p)
         caption_paths.append(cap_p)
         models_row_paths.append(mr_p)
         cta_paths.append(cta_p)
+        endcard_mockup_paths.append(endcard_mockup_p)
+        endcard_hero_paths.append(endcard_hero_p)
 
+    has_outro = any(spec.kind == "outro" for spec in state_specs)
     try:
         compose(
             brief=brief, srt_cues=cues,
@@ -313,6 +346,8 @@ def render_brief(
             caption_overlays=caption_paths,
             models_row_overlays=models_row_paths,
             cta_overlays=cta_paths,
+            endcard_mockup_overlays=endcard_mockup_paths if has_outro else None,
+            endcard_hero_overlays=endcard_hero_paths if has_outro else None,
             out=out_path, fps=FPS,
             transition_s=brief.compositor.transition_s,
         )
