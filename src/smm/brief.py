@@ -362,3 +362,28 @@ def validate_brief(
                 raise BriefValidationError(
                     f"outro.{label} too long ({len(value)} > {max_len})"
                 )
+
+        # FB7: outro requires a real endcard.mockup_path + valid boxes.
+        endcard = brief.compositor.endcard
+        if endcard.mockup_path is None:
+            raise BriefValidationError(
+                "outro present but compositor.endcard.mockup_path is null; "
+                "supply a path to a real mockup PNG"
+            )
+        if not Path(endcard.mockup_path).is_file():
+            raise BriefValidationError(
+                f"compositor.endcard.mockup_path does not resolve to a file: "
+                f"{endcard.mockup_path}"
+            )
+        for label, box in (("mockup_box", endcard.mockup_box),
+                           ("hero_box", endcard.hero_box)):
+            if not (isinstance(box, tuple) and len(box) == 4 and
+                    all(isinstance(v, int) and not isinstance(v, bool) for v in box)):
+                raise BriefValidationError(
+                    f"endcard.{label} must be a 4-tuple of ints; got {box!r}"
+                )
+            x0, y0, x1, y1 = box
+            if not (0 <= x0 < x1 <= 1080 and 0 <= y0 < y1 <= 1920):
+                raise BriefValidationError(
+                    f"endcard.{label} out of canvas bounds: {box!r}"
+                )

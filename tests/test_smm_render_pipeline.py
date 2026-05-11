@@ -409,12 +409,20 @@ def test_render_brief_outro_state_skips_recolor_fn(monkeypatch, tmp_path):
         lambda self, p: [Path(f"c{i}.png") for i in range(10)],
     )
 
-    # Build brief with outro
+    # Build brief with outro + endcard (FB7: required when outro is present)
+    from PIL import Image
+    from smm.brief import load_brief, save_brief
+    mockup = tmp_path / "m.png"
+    Image.new("RGBA", (10, 10), (255, 255, 255, 255)).save(mockup)
     src = FIX.read_text() + (
         "\noutro:\n  cue_range: [3, 3]\n  text: hi\n  cta_subtitle: bye\n"
     )
+    scratch = tmp_path / "scratch.yaml"
+    scratch.write_text(src)
+    b = load_brief(scratch)
+    b.compositor.endcard.mockup_path = str(mockup)
     brief_path = tmp_path / "with_outro.yaml"
-    brief_path.write_text(src)
+    save_brief(b, brief_path)
 
     rp.render_brief(
         brief_path, tmp_path / "out.mp4",
