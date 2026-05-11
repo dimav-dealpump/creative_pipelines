@@ -560,13 +560,24 @@ def test_build_compose_argv_emits_itsoffset_for_outro_clothes_video(tmp_path):
     )
     # The clothes input must NOT be preceded by -loop 1 (PNG-style)
     assert "-loop" not in nearby, f"clothes clip should not use -loop; nearby={nearby}"
-    # Quiz clip must use -itsoffset 11.500 (outro_start + 1.5 for Phase B)
+    # The clothes input MUST be bounded by -t 1.500 (Phase A duration)
+    assert "-t" in nearby, f"clothes clip should have -t bound; nearby={nearby}"
+    t_idx = nearby.index("-t")
+    assert nearby[t_idx + 1] == "1.500", (
+        f"expected clothes -t 1.500; got {nearby[t_idx + 1]!r}"
+    )
+    # Quiz clip must use -itsoffset 11.500 (outro_start + 1.5 for Phase B) + -t 3.701
     quiz_pos = argv.index(str(quiz))
     quiz_nearby = argv[max(0, quiz_pos - 6):quiz_pos]
     assert "-itsoffset" in quiz_nearby, f"expected -itsoffset before quiz; nearby={quiz_nearby}"
     its_q = quiz_nearby.index("-itsoffset")
     assert quiz_nearby[its_q + 1] == "11.500", (
         f"expected quiz_start=11.500; got {quiz_nearby[its_q + 1]!r}"
+    )
+    assert "-t" in quiz_nearby, f"quiz clip should have -t bound; nearby={quiz_nearby}"
+    t_q = quiz_nearby.index("-t")
+    assert quiz_nearby[t_q + 1] == "3.701", (
+        f"expected quiz -t 3.701; got {quiz_nearby[t_q + 1]!r}"
     )
 
 

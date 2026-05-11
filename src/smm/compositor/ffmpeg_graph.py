@@ -560,16 +560,23 @@ def build_compose_argv(
         overlays: list[Path],
         *,
         phase_offset_s: float,
+        phase_duration_s: float,
     ) -> tuple[int, ...]:
-        """Emit `-itsoffset {start} -i {clip}` for outro-state video clips.
+        """Emit `-itsoffset {start} -t {dur} -i {clip}` for outro-state video clips.
 
         Non-outro states are skipped (sentinel -1). Unlike PNG overlays, video
-        clips must not use `-loop 1 -t {dur}` — they are shifted in the timeline
-        with `-itsoffset` so their first frame lands at the correct output time.
+        clips must not use `-loop 1` — they are shifted in the timeline with
+        `-itsoffset` so their first frame lands at the correct output time, and
+        bounded with `-t` so ffmpeg stops decoding past the phase window.
 
         `phase_offset_s` is added to the state's start_s:
           - 0.0 for clothes (Phase A, starts at outro_start)
           - 1.5 for quiz (Phase B, starts at outro_start + 1.5 s)
+
+        `phase_duration_s` bounds the input decode window:
+          - 1.5 for clothes (clip's natural duration)
+          - 3.701 for quiz (clip's natural duration; the enable= clause in
+            build_filter_complex further clamps to the outro's remaining time)
         """
         nonlocal next_idx
         idxs: list[int] = []
@@ -578,7 +585,11 @@ def build_compose_argv(
                 idxs.append(-1)
                 continue
             offset = st.start_s + phase_offset_s
-            args.extend(["-itsoffset", f"{offset:.3f}", "-i", str(p)])
+            args.extend([
+                "-itsoffset", f"{offset:.3f}",
+                "-t", f"{phase_duration_s:.3f}",
+                "-i", str(p),
+            ])
             idxs.append(next_idx)
             next_idx += 1
         return tuple(idxs)
@@ -592,11 +603,11 @@ def build_compose_argv(
     outro_quiz_idxs: tuple[int, ...] = ()
     if outro_clothes_overlays is not None:
         outro_clothes_idxs = _emit_video_overlay_inputs(
-            outro_clothes_overlays, phase_offset_s=0.0,
+            outro_clothes_overlays, phase_offset_s=0.0, phase_duration_s=1.5,
         )
     if outro_quiz_overlays is not None:
         outro_quiz_idxs = _emit_video_overlay_inputs(
-            outro_quiz_overlays, phase_offset_s=1.5,
+            outro_quiz_overlays, phase_offset_s=1.5, phase_duration_s=3.701,
         )
 
     sfx_idxs: list[int] = []
