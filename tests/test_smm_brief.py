@@ -691,4 +691,55 @@ def test_validate_brief_outro_template_ignored_without_outro():
     )
     palette = load_palette()
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
-    validate_brief(b, palette=palette, srt_cues=cues)  # must not raise
+    with pytest.warns(UserWarning):  # cue-coverage warning still fires; outro_template check skipped
+        validate_brief(b, palette=palette, srt_cues=cues)  # must not raise
+
+
+def test_validate_brief_quiz_clip_path_none_with_clothes_set_raises(tmp_path):
+    """clothes_clip_path set but quiz_clip_path=None → the quiz-specific raise fires."""
+    clothes = tmp_path / "clothes.mp4"
+    clothes.write_bytes(b"x")
+    b = _make_brief_with_outro(cue_range=[7, 8])
+    b.compositor.outro_template = OutroTemplateConfig(
+        clothes_clip_path=str(clothes),
+        quiz_clip_path=None,
+    )
+    palette = load_palette()
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    with pytest.raises(BriefValidationError, match="quiz_clip_path"):
+        with pytest.warns(UserWarning):
+            validate_brief(b, palette=palette, srt_cues=cues)
+
+
+def test_validate_brief_outro_template_rejects_bool_pct(tmp_path):
+    """phase_a_pip_pct=True technically equals 1.0 but is rejected per project convention."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"x")
+    b = _make_brief_with_outro(cue_range=[7, 8])
+    b.compositor.outro_template = OutroTemplateConfig(
+        clothes_clip_path=str(clip),
+        quiz_clip_path=str(clip),
+        phase_a_pip_pct=True,  # type: ignore[arg-type]
+    )
+    palette = load_palette()
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    with pytest.raises(BriefValidationError, match="phase_a_pip_pct"):
+        with pytest.warns(UserWarning):
+            validate_brief(b, palette=palette, srt_cues=cues)
+
+
+def test_validate_brief_outro_template_rejects_bool_corner_margin(tmp_path):
+    """corner_margin_px=True is int (True==1) but rejected per project convention."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"x")
+    b = _make_brief_with_outro(cue_range=[7, 8])
+    b.compositor.outro_template = OutroTemplateConfig(
+        clothes_clip_path=str(clip),
+        quiz_clip_path=str(clip),
+        corner_margin_px=True,  # type: ignore[arg-type]
+    )
+    palette = load_palette()
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    with pytest.raises(BriefValidationError, match="corner_margin_px"):
+        with pytest.warns(UserWarning):
+            validate_brief(b, palette=palette, srt_cues=cues)

@@ -390,11 +390,15 @@ def validate_brief(
                 )
         for label, val in (("phase_a_pip_pct", ot.phase_a_pip_pct),
                            ("phase_b_quiz_pct", ot.phase_b_quiz_pct)):
-            if not (isinstance(val, (int, float)) and 0.0 < float(val) <= 1.0):
+            if isinstance(val, bool) or not (
+                isinstance(val, (int, float)) and 0.0 < float(val) <= 1.0
+            ):
                 raise BriefValidationError(
                     f"compositor.outro_template.{label} must be in (0, 1]; got {val!r}"
                 )
-        if not (isinstance(ot.corner_margin_px, int) and ot.corner_margin_px >= 0):
+        if not (isinstance(ot.corner_margin_px, int)
+                and not isinstance(ot.corner_margin_px, bool)
+                and ot.corner_margin_px >= 0):
             raise BriefValidationError(
                 f"compositor.outro_template.corner_margin_px must be a non-negative int; "
                 f"got {ot.corner_margin_px!r}"
