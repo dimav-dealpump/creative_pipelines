@@ -1163,7 +1163,7 @@ def test_build_filter_complex_phase_b_quiz_overlay_with_chromakey():
 def test_build_filter_complex_speaker_split_and_per_phase_enable():
     """For an outro state at start_s=10.0:
     - Speaker stream is split via `split=2[speaker_main][speaker_to_pip]`
-    - speaker_to_pip is scaled with `scale=W*0.25:-2`
+    - speaker_to_pip is scaled with `scale=iw*0.25:-2` (iw, not W — W is undefined in scale)
     - speaker_main has enable= excluding Phase A: `(1-between(t,10.0,11.5))`
     - speaker_pip has enable= covering Phase A: `between(t,10.0,11.5)`
     - speaker_pip is positioned bottom-right: `x=W-w-32:y=H-h-32`
@@ -1195,8 +1195,9 @@ def test_build_filter_complex_speaker_split_and_per_phase_enable():
     )
     # Split
     assert "split=2" in graph, f"split=2 not found:\n{graph}"
-    # PiP scale
-    assert "scale=W*0.25:-2" in graph, f"PiP scale not found:\n{graph}"
+    # PiP scale — iw (input width), not W (canvas width). ffmpeg's `scale` does
+    # not recognize W/H constants; they only work inside `overlay`.
+    assert "scale=iw*0.25:-2" in graph, f"PiP scale not found:\n{graph}"
     # speaker_main enable excludes Phase A
     assert "1-between(t,10.0,11.5)" in graph, f"speaker_main exclude window not found:\n{graph}"
     # speaker_pip enable covers Phase A

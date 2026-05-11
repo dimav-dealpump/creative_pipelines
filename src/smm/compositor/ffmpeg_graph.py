@@ -513,9 +513,12 @@ def build_filter_complex(
         filters.append(
             f"[{inputs.speaker_idx}:v]split=2[speaker_main][speaker_to_pip]"
         )
-        # Scale the PiP branch to phase_a_pip_pct of canvas width.
+        # Scale the PiP branch to phase_a_pip_pct of canvas width. The speaker
+        # stream is already canvas-sized so `iw` equals canvas width; using `iw`
+        # avoids the "W is undefined in scale" error ffmpeg raises (the W/H
+        # constants are valid inside `overlay` but NOT inside `scale`).
         filters.append(
-            f"[speaker_to_pip]scale=W*{phase_a_pip_pct}:-2[speaker_pip]"
+            f"[speaker_to_pip]scale=iw*{phase_a_pip_pct}:-2[speaker_pip]"
         )
         # speaker_main: full-size overlay, enabled everywhere EXCEPT Phase A windows.
         excludes = "*".join(
