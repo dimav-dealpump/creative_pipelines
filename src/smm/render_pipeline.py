@@ -19,8 +19,6 @@ from smm.heygen.srt import parse_srt
 from smm.overlays.compose_state import (
     StateSpec,
     render_caption_state,
-    render_endcard_hero_state,
-    render_endcard_mockup_state,
     render_left_card_state,
     render_models_row_state,
     render_right_card_state,
