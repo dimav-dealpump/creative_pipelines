@@ -25,3 +25,10 @@ ENDCARD_CLOTHES_CLIP = ASSETS / "smm" / "endcard_clothes.mp4"
 # Cropped quiz clip is the demo default (2026-05-12) — pre-cropped tighter
 # around the quiz card, scales up better than the original endcard_quiz.mp4.
 ENDCARD_QUIZ_CLIP = ASSETS / "smm" / "endcard_quiz_cropped.mp4"
+
+# Format-2 (seasonal-portrait reel) — committed assets.
+# See docs/superpowers/specs/2026-05-12-smm-format-2-seasonal-portrait-design.md.
+REEL2_TEMPLATE = ASSETS / "smm" / "reel_format_2_speaker_template.mp4"
+REEL2_TEMPLATE_SRT = ASSETS / "smm" / "reel_format_2_speaker_template.srt"
+REEL2_TEMPLATE_MATTE = ASSETS / "smm" / "reel_format_2_speaker_template_matte.mov"
+SEASON_PROMPTS_PATH = ASSETS / "smm" / "seasons.json"
