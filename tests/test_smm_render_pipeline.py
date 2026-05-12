@@ -148,10 +148,12 @@ def test_render_brief_calls_recolor_fn_for_each_non_outro_state(
     monkeypatch.setattr(rp, "render_right_card_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
     monkeypatch.setattr(rp, "render_models_row_state", stub_render_models_row)
-    # Force rebuild_overlays so render_models_row_state actually runs
+    # Force rebuild_overlays so render_models_row_state actually runs.
+    # Pool size 20 is intentionally larger than CompositorConfig.model_pool_size
+    # (default 12) so the pool-cap path doesn't interfere with this assertion.
     monkeypatch.setattr(
         "pathlib.Path.glob",
-        lambda self, p: [Path(f"c{i}.png") for i in range(10)],
+        lambda self, p: [Path(f"c{i}.png") for i in range(20)],
     )
 
     rp.render_brief(
@@ -171,6 +173,55 @@ def test_render_brief_calls_recolor_fn_for_each_non_outro_state(
     for cuts in captured_cutouts:
         assert all("recolored_" in p.name for p in cuts)
         assert len(cuts) == 4
+
+
+def test_render_brief_caps_pool_size_to_available_cutouts(
+    monkeypatch, tmp_path,
+):
+    """When CUTOUTS_DIR has fewer images than compositor.model_pool_size, the
+    render pipeline must cap the pool_size passed to recolor_fn — otherwise
+    recolor_for_segment hits 'only N fresh sources available' and aborts.
+    Regression: observed 2026-05-12 with pool of 9 against default pool_size=12."""
+    import smm.render_pipeline as rp
+
+    captured_calls = []
+
+    def stub_recolor(base, contrast, n):
+        captured_calls.append((base, contrast, n))
+        return [Path(f"recolored_{base}_{contrast}_{i}.png") for i in range(n)]
+
+    def stub_render_layer(spec, **kwargs):
+        from PIL import Image
+        return Image.new("RGBA", (10, 10))
+
+    def stub_render_models_row(spec, *, cutouts, **kwargs):
+        from PIL import Image
+        return Image.new("RGBA", (10, 10))
+
+    monkeypatch.setattr(rp, "OVERLAYS_DIR", tmp_path / "overlays")
+    monkeypatch.setattr(rp, "compose", lambda **kw: kw["out"])
+    monkeypatch.setattr(rp, "matte_speaker", lambda **kw: kw["out"])
+    monkeypatch.setattr(rp, "render_left_card_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_right_card_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_caption_state", stub_render_layer)
+    monkeypatch.setattr(rp, "render_models_row_state", stub_render_models_row)
+    # Pool of 9 cutouts (smaller than the default model_pool_size=12)
+    monkeypatch.setattr(
+        "pathlib.Path.glob",
+        lambda self, p: [Path(f"c{i}.png") for i in range(9)],
+    )
+
+    with pytest.warns(UserWarning, match="model_pool_size=12"):
+        rp.render_brief(
+            FIX, tmp_path / "out.mp4",
+            rebuild_overlays=True,
+            recolor_fn=stub_recolor,
+        )
+
+    # Every recolor call must request at most 9 (the pool size), not 12
+    assert captured_calls, "stub_recolor was never called"
+    for (_, _, n) in captured_calls:
+        assert n == 9, f"expected pool_size capped to 9 (cutouts available), got {n}"
 
 
 def test_render_brief_legacy_rng_path_does_not_call_recolor_fn(

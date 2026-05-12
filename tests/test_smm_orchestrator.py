@@ -220,6 +220,136 @@ def test_assemble_brief_aspect_ratio_kw_overrides_default():
     assert brief.source.heygen.aspect_ratio == "16:9"
 
 
+def test_assemble_brief_populates_outro_template_defaults_when_outro_present():
+    """Sub-spec 06: when extraction.outro is present, brief.compositor.outro_template
+    must point at the canonical endcard clips so validate_brief passes — orchestrator
+    can't ship null paths."""
+    from smm.paths import ENDCARD_CLOTHES_CLIP, ENDCARD_QUIZ_CLIP
+    er = _make_extraction_result_with_outro()
+    brief = _assemble_brief(
+        script="x", avatar_id="a", voice_id="b",
+        video_path=Path("/x.mp4"), srt_path=Path("/x.srt"),
+        duration_s=1.0, trim_result=None, extraction=er,
+    )
+    ot = brief.compositor.outro_template
+    assert ot.clothes_clip_path == str(ENDCARD_CLOTHES_CLIP)
+    assert ot.quiz_clip_path == str(ENDCARD_QUIZ_CLIP)
+
+
+def test_assemble_brief_outro_template_kw_overrides_default():
+    """Callers can pass explicit clothes/quiz paths to override the canonical defaults."""
+    er = _make_extraction_result_with_outro()
+    brief = _assemble_brief(
+        script="x", avatar_id="a", voice_id="b",
+        video_path=Path("/x.mp4"), srt_path=Path("/x.srt"),
+        duration_s=1.0, trim_result=None, extraction=er,
+        clothes_clip_path="/custom/clothes.mp4",
+        quiz_clip_path="/custom/quiz.mp4",
+    )
+    ot = brief.compositor.outro_template
+    assert ot.clothes_clip_path == "/custom/clothes.mp4"
+    assert ot.quiz_clip_path == "/custom/quiz.mp4"
+
+
+def test_assemble_brief_defaults_to_demo_slide_transitions():
+    """Sub-spec 06b: orchestrator default is the demo slide pattern, not the
+    schema's conservative all-alpha_fade. Regression: cobalt.mp4 looked
+    transition-less 2026-05-12 because the orchestrator never set slides."""
+    er = _make_extraction_result_with_outro()
+    brief = _assemble_brief(
+        script="x", avatar_id="a", voice_id="b",
+        video_path=Path("/x.mp4"), srt_path=Path("/x.srt"),
+        duration_s=1.0, trim_result=None, extraction=er,
+    )
+    t = brief.compositor.transitions
+    assert t.left_card == "slide_left"
+    assert t.right_card == "slide_right"
+    assert t.model_row == "slide_down"
+    assert t.caption == "alpha_fade"
+
+
+def test_assemble_brief_transitions_kw_overrides_default():
+    """Callers can pass an explicit TransitionsConfig to override the slide default."""
+    from smm.brief import TransitionsConfig
+    er = _make_extraction_result_with_outro()
+    custom = TransitionsConfig(
+        left_card="alpha_fade", right_card="alpha_fade",
+        model_row="alpha_fade", caption="alpha_fade",
+        segment_boundary="alpha_fade",
+    )
+    brief = _assemble_brief(
+        script="x", avatar_id="a", voice_id="b",
+        video_path=Path("/x.mp4"), srt_path=Path("/x.srt"),
+        duration_s=1.0, trim_result=None, extraction=er,
+        transitions=custom,
+    )
+    assert brief.compositor.transitions.left_card == "alpha_fade"
+    assert brief.compositor.transitions.model_row == "alpha_fade"
+
+
+def test_resolve_transition_style_known_names():
+    from smm.orchestrator import _resolve_transition_style
+    slides = _resolve_transition_style("slides")
+    assert slides.left_card == "slide_left"
+    assert slides.right_card == "slide_right"
+    assert slides.model_row == "slide_down"
+    assert slides.caption == "alpha_fade"
+
+    fade = _resolve_transition_style("fade")
+    assert fade.left_card == "alpha_fade"
+    assert fade.model_row == "alpha_fade"
+
+
+def test_assemble_brief_defaults_sfx_enabled():
+    """SFX is ON by default at the orchestrator level so end-to-end runs have
+    boundary whooshes out of the box. The schema default (SfxConfig.enabled=False)
+    is for hand-crafted briefs that opt in explicitly."""
+    er = _make_extraction_result_with_outro()
+    brief = _assemble_brief(
+        script="x", avatar_id="a", voice_id="b",
+        video_path=Path("/x.mp4"), srt_path=Path("/x.srt"),
+        duration_s=1.0, trim_result=None, extraction=er,
+    )
+    assert brief.compositor.sfx.enabled is True
+
+
+def test_assemble_brief_sfx_enabled_false_disables():
+    """sfx_enabled=False threads through to the brief — no whooshes in compose."""
+    er = _make_extraction_result_with_outro()
+    brief = _assemble_brief(
+        script="x", avatar_id="a", voice_id="b",
+        video_path=Path("/x.mp4"), srt_path=Path("/x.srt"),
+        duration_s=1.0, trim_result=None, extraction=er,
+        sfx_enabled=False,
+    )
+    assert brief.compositor.sfx.enabled is False
+
+
+def test_resolve_transition_style_unknown_raises():
+    from smm.orchestrator import _resolve_transition_style
+    with pytest.raises(ValueError, match="unknown transition_style"):
+        _resolve_transition_style("zoom_in")
+
+
+def test_assemble_brief_skips_outro_template_when_no_outro():
+    """No outro → no need to populate template defaults (validator only checks
+    paths when an outro is present)."""
+    er = ExtractionResult(
+        segments=[Segment(cue_range=[1, 1], base="red",
+                          halves=[Half(contrast="black", adj="b"),
+                                  Half(contrast="cream", adj="c")])],
+        outro=None,
+    )
+    brief = _assemble_brief(
+        script="x", avatar_id="a", voice_id="b",
+        video_path=Path("/x.mp4"), srt_path=Path("/x.srt"),
+        duration_s=1.0, trim_result=None, extraction=er,
+    )
+    ot = brief.compositor.outro_template
+    assert ot.clothes_clip_path is None
+    assert ot.quiz_clip_path is None
+
+
 # -- _run_stage -------------------------------------------------------------
 
 def test_run_stage_invokes_callable_when_artifacts_missing(tmp_path):
@@ -449,6 +579,77 @@ def test_reel_skips_stages_with_existing_artifacts(mocked_stages, tmp_path):
     assert mocked_stages["trim"] == 1
     assert mocked_stages["extract"] == 1
     assert mocked_stages["render_brief"] == 1
+
+
+def test_reel_re_composes_when_brief_is_newer_than_out_mp4(mocked_stages, tmp_path):
+    """If brief.yaml mtime > out.mp4 mtime, compose must re-run even though the
+    output already exists. Regression: cobalt run 2026-05-12 silently kept
+    serving the stale alpha_fade mp4 after the brief was regenerated with
+    slide transitions, because compose's cache check was 'does out_path
+    exist?' with no mtime comparison."""
+    import os
+    script = tmp_path / "x.txt"
+    script.write_text("Red and black.")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "source.mp4").write_bytes(b"\x00")
+    (run_dir / "source.srt").write_text(
+        "1\n00:00:00,500 --> 00:00:01,500\nRed and black\n\n"
+        "2\n00:00:02,000 --> 00:00:03,000\nFind your style\n",
+        encoding="utf-8",
+    )
+    (run_dir / "trimmed.mp4").write_bytes(b"\x00")
+    (run_dir / "trimmed.srt").write_text(
+        "1\n00:00:00,500 --> 00:00:01,500\nRed and black\n\n"
+        "2\n00:00:02,000 --> 00:00:03,000\nFind your style\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "reel.mp4"
+    out.write_bytes(b"\x00")  # older mp4
+    brief_path = run_dir / "brief.yaml"
+    # Brief is newer than the cached mp4 by 100 seconds
+    brief_path.write_text("schema_version: 1\n")
+    out_mtime = out.stat().st_mtime
+    os.utime(brief_path, (out_mtime + 100, out_mtime + 100))
+
+    reel(script, out, avatar_id="a", voice_id="b", run_dir=run_dir)
+    # extract may be skipped (brief.yaml predates a touch), but compose MUST re-run
+    assert mocked_stages["render_brief"] == 1, (
+        "compose stage skipped despite brief.yaml being newer than out.mp4"
+    )
+
+
+def test_reel_does_not_recompose_when_out_mp4_is_newer_than_brief(mocked_stages, tmp_path):
+    """Normal cache hit path: if out.mp4 is newer than brief.yaml, compose is
+    skipped (no work to do)."""
+    import os
+    script = tmp_path / "x.txt"
+    script.write_text("Red and black.")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "source.mp4").write_bytes(b"\x00")
+    (run_dir / "source.srt").write_text(
+        "1\n00:00:00,500 --> 00:00:01,500\nRed and black\n\n"
+        "2\n00:00:02,000 --> 00:00:03,000\nFind your style\n",
+        encoding="utf-8",
+    )
+    (run_dir / "trimmed.mp4").write_bytes(b"\x00")
+    (run_dir / "trimmed.srt").write_text(
+        "1\n00:00:00,500 --> 00:00:01,500\nRed and black\n\n"
+        "2\n00:00:02,000 --> 00:00:03,000\nFind your style\n",
+        encoding="utf-8",
+    )
+    brief_path = run_dir / "brief.yaml"
+    brief_path.write_text("schema_version: 1\n")
+    out = tmp_path / "reel.mp4"
+    out.write_bytes(b"\x00")
+    brief_mtime = brief_path.stat().st_mtime
+    os.utime(out, (brief_mtime + 100, brief_mtime + 100))  # out is newer
+
+    reel(script, out, avatar_id="a", voice_id="b", run_dir=run_dir)
+    assert mocked_stages["render_brief"] == 0, (
+        "compose ran unnecessarily — out.mp4 was already newer than brief.yaml"
+    )
 
 
 def test_reel_no_cache_forces_rerun_of_all_stages(mocked_stages, tmp_path):

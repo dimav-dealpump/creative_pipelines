@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,13 @@ from smm.pantone import load_palette
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "smm"
 EXTRACTION_FIX = FIXTURE_DIR / "extraction"
+
+
+@pytest.fixture(autouse=True)
+def _disable_validation_retry_by_default(monkeypatch):
+    """Most tests assert single-attempt behavior. Retry tests opt back in by
+    overriding SMM_EXTRACT_MAX_RETRIES on their own monkeypatch."""
+    monkeypatch.setenv("SMM_EXTRACT_MAX_RETRIES", "0")
 
 
 def test_extraction_module_exports_public_api():
@@ -179,22 +187,51 @@ def test_extract_unknown_color_in_contrast_raises():
         extract("scr", cues, load_palette(), llm=llm)
 
 
-def test_extract_multi_cue_segment_raises():
-    """v1 contract: cue_range[start] == cue_range[end] for every segment."""
-    from smm.extraction import ExtractionError, extract
+def test_extract_accepts_multi_cue_segment():
+    """Multi-cue segments are valid (2026-05-12): a compound statement
+    spanning several SRT cues emits ONE segment with two halves spanning
+    cue_range=[start, end]. Replaced the v1 single-cue test."""
+    from smm.extraction import extract
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
-    bad = _canned_with([
+    # Need full coverage of 8 cues: segment [1,4] with 2 halves + segment [5,8]
+    payload = _canned_with([
         {
-            "cue_range": [1, 2],
+            "cue_range": [1, 4],
             "base": "red",
             "halves": [
                 {"contrast": "black", "adj": "bold"},
                 {"contrast": "cream", "adj": "elegant"},
             ],
+        },
+        {
+            "cue_range": [5, 8],
+            "base": "blue",
+            "halves": [
+                {"contrast": "white", "adj": "crisp"},
+                {"contrast": "navy", "adj": "deep"},
+            ],
+        },
+    ])
+    llm = FakeLLMClient([payload])
+    result = extract("scr", cues, load_palette(), llm=llm)
+    assert len(result.segments) == 2
+    assert result.segments[0].cue_range == [1, 4]
+    assert len(result.segments[0].halves) == 2
+
+
+def test_extract_rejects_inverted_cue_range():
+    """cue_range [end, start] (inverted) is always invalid regardless of span."""
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _canned_with([
+        {
+            "cue_range": [3, 1],
+            "base": "red",
+            "halves": [{"contrast": "black", "adj": "bold"}],
         }
     ])
     llm = FakeLLMClient([bad])
-    with pytest.raises(ExtractionError, match="single|one cue"):
+    with pytest.raises(ExtractionError, match="inverted"):
         extract("scr", cues, load_palette(), llm=llm)
 
 
@@ -534,3 +571,179 @@ def test_extract_adj_must_be_non_empty():
     llm = FakeLLMClient([bad])
     with pytest.raises(ExtractionError, match="adj must be non-empty"):
         extract("scr", cues, load_palette(), llm=llm)
+
+
+# ---- Validation-retry loop (Layer 1, spec 2026-05-12-smm-extractor-robustness) ----
+
+
+def _bad_off_palette_segments() -> str:
+    """Single-segment payload with a chartreuse contrast — fails palette check."""
+    return _canned_with([
+        {"cue_range": [1, 1], "base": "red",
+         "halves": [{"contrast": "chartreuse", "adj": "x"}]}
+    ])
+
+
+def _bad_inverted_cue_segments() -> str:
+    """Inverted cue_range [3, 1] — fails the inversion check."""
+    return _canned_with([
+        {"cue_range": [3, 1], "base": "red",
+         "halves": [{"contrast": "black", "adj": "x"},
+                    {"contrast": "cream", "adj": "y"}]}
+    ])
+
+
+def test_extract_validation_retry_off_palette_then_succeeds(monkeypatch):
+    """First response uses off-palette color; retry response is valid → 2 LLM calls."""
+    monkeypatch.setenv("SMM_EXTRACT_MAX_RETRIES", "2")
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    llm = FakeLLMClient([
+        _bad_off_palette_segments(),
+        _load_canned("canned_response_happy.json"),
+    ])
+    result = extract("scr", cues, load_palette(), llm=llm)
+    assert len(result.segments) == 6
+    assert len(llm.calls) == 2
+    # Retry user prompt must surface the original validation error verbatim
+    _, retry_user = llm.calls[1]
+    assert "failed validation" in retry_user.lower()
+    assert "chartreuse" in retry_user
+
+
+def test_extract_validation_retry_inverted_cue_then_succeeds(monkeypatch):
+    """First response has inverted cue_range; retry succeeds. Replaces the
+    pre-2026-05-12 multi-cue retry test (multi-cue is now legal)."""
+    monkeypatch.setenv("SMM_EXTRACT_MAX_RETRIES", "2")
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    llm = FakeLLMClient([
+        _bad_inverted_cue_segments(),
+        _load_canned("canned_response_happy.json"),
+    ])
+    result = extract("scr", cues, load_palette(), llm=llm)
+    assert len(result.segments) == 6
+    assert len(llm.calls) == 2
+    _, retry_user = llm.calls[1]
+    assert "inverted" in retry_user.lower()
+
+
+def test_extract_multi_cue_segment_does_not_trigger_retry(monkeypatch):
+    """Multi-cue segments are valid first-try — retry must not fire.
+    Regression: when single-cue was enforced, the cobalt run fragmented
+    natural compound statements into duplicate single-cue segments."""
+    monkeypatch.setenv("SMM_EXTRACT_MAX_RETRIES", "2")
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    # Two segments cover all 8 cues with multi-cue spans + 2 halves each.
+    payload = _canned_with([
+        {"cue_range": [1, 4], "base": "red",
+         "halves": [{"contrast": "black", "adj": "bold"},
+                    {"contrast": "cream", "adj": "elegant"}]},
+        {"cue_range": [5, 8], "base": "blue",
+         "halves": [{"contrast": "white", "adj": "crisp"},
+                    {"contrast": "navy", "adj": "deep"}]},
+    ])
+    llm = FakeLLMClient([payload])
+    result = extract("scr", cues, load_palette(), llm=llm)
+    assert len(result.segments) == 2
+    assert len(llm.calls) == 1, "multi-cue must validate first try, no retry"
+
+
+def test_extract_validation_retry_exhausted_raises_last_error(monkeypatch):
+    """All attempts fail validation → raise last ExtractionError after max_retries+1 calls."""
+    monkeypatch.setenv("SMM_EXTRACT_MAX_RETRIES", "2")
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _bad_off_palette_segments()
+    llm = FakeLLMClient([bad, bad, bad])  # max_retries=2 → up to 3 attempts
+    with pytest.raises(ExtractionError, match="chartreuse"):
+        extract("scr", cues, load_palette(), llm=llm)
+    assert len(llm.calls) == 3
+
+
+def test_extract_validation_retry_default_max_is_two(monkeypatch):
+    """With SMM_EXTRACT_MAX_RETRIES unset, default is 2 retries (3 attempts)."""
+    monkeypatch.delenv("SMM_EXTRACT_MAX_RETRIES", raising=False)
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _bad_off_palette_segments()
+    llm = FakeLLMClient([bad, bad, bad])
+    with pytest.raises(ExtractionError, match="chartreuse"):
+        extract("scr", cues, load_palette(), llm=llm)
+    assert len(llm.calls) == 3
+
+
+def test_extract_validation_retry_zero_means_no_retry(monkeypatch):
+    """SMM_EXTRACT_MAX_RETRIES=0 → single call, raise on first validation failure."""
+    monkeypatch.setenv("SMM_EXTRACT_MAX_RETRIES", "0")
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    llm = FakeLLMClient([_bad_off_palette_segments()])
+    with pytest.raises(ExtractionError, match="chartreuse"):
+        extract("scr", cues, load_palette(), llm=llm)
+    assert len(llm.calls) == 1
+
+
+def test_extract_validation_retry_does_not_fire_on_no_color_content(monkeypatch):
+    """NoColorContentError is an operator-meaningful signal — must not retry."""
+    monkeypatch.setenv("SMM_EXTRACT_MAX_RETRIES", "2")
+    from smm.extraction import NoColorContentError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    llm = FakeLLMClient(['{"segments": []}'])
+    with pytest.raises(NoColorContentError):
+        extract("scr", cues, load_palette(), llm=llm)
+    assert len(llm.calls) == 1
+
+
+def test_extract_validation_retry_does_not_fire_on_happy_path(monkeypatch):
+    """Regression: when validation passes the first time, no retry — single LLM call."""
+    monkeypatch.setenv("SMM_EXTRACT_MAX_RETRIES", "2")
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    llm = FakeLLMClient([_load_canned("canned_response_happy.json")])
+    extract("scr", cues, load_palette(), llm=llm)
+    assert len(llm.calls) == 1
+
+
+def test_extract_validation_retry_preserves_original_input(monkeypatch):
+    """Retry user prompt must include the original script + numbered cues."""
+    monkeypatch.setenv("SMM_EXTRACT_MAX_RETRIES", "2")
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    llm = FakeLLMClient([
+        _bad_off_palette_segments(),
+        _load_canned("canned_response_happy.json"),
+    ])
+    extract("my distinctive script", cues, load_palette(), llm=llm)
+    _, retry_user = llm.calls[1]
+    assert "my distinctive script" in retry_user
+    assert "[1]" in retry_user
+
+
+def test_extract_validation_retry_logs_attempts(monkeypatch, caplog):
+    """Retry attempts log at INFO level with attempt count + error message."""
+    monkeypatch.setenv("SMM_EXTRACT_MAX_RETRIES", "2")
+    caplog.set_level(logging.INFO, logger="smm.extraction.extractor")
+    from smm.extraction import extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    llm = FakeLLMClient([
+        _bad_off_palette_segments(),
+        _load_canned("canned_response_happy.json"),
+    ])
+    extract("scr", cues, load_palette(), llm=llm)
+    messages = [r.getMessage() for r in caplog.records
+                if r.name.startswith("smm.extraction")]
+    assert any("validation failed" in m.lower() for m in messages), messages
+
+
+def test_extract_validation_retry_invalid_env_falls_back_to_default(monkeypatch):
+    """SMM_EXTRACT_MAX_RETRIES=garbage → fall back to default (2), don't crash."""
+    monkeypatch.setenv("SMM_EXTRACT_MAX_RETRIES", "not-an-int")
+    from smm.extraction import ExtractionError, extract
+    cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
+    bad = _bad_off_palette_segments()
+    llm = FakeLLMClient([bad, bad, bad])
+    with pytest.raises(ExtractionError, match="chartreuse"):
+        extract("scr", cues, load_palette(), llm=llm)
+    assert len(llm.calls) == 3

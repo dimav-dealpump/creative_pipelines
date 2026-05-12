@@ -188,14 +188,29 @@ def test_validate_brief_outro_overlaps_last_segment_raises():
 # New tests (Task 1: brief schema hardening)
 # ---------------------------------------------------------------------------
 
-def test_validate_brief_rejects_multi_cue_segment():
-    """v1 requires single-cue segments; [1, 2] should raise."""
+def test_validate_brief_accepts_multi_cue_segment():
+    """Multi-cue segments are valid (2026-05-12): a compound statement
+    spanning several SRT cues renders as one image set with two halves.
+    Replaced the v1 single-cue test."""
     b = Brief(
         schema_version=1,
         source=_make_source(),
         segments=[_make_segment([1, 2])],
     )
-    with pytest.raises(BriefValidationError, match="exactly one cue"):
+    # Should not raise; uncovered-cues warning is expected (covers cues 1-2 of 8).
+    with pytest.warns(UserWarning, match="uncovered"):
+        validate_brief(b, palette=load_palette(),
+                       srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
+
+
+def test_validate_brief_rejects_inverted_cue_range():
+    """Inverted cue_range (start > end) is always invalid."""
+    b = Brief(
+        schema_version=1,
+        source=_make_source(),
+        segments=[_make_segment([2, 1])],
+    )
+    with pytest.raises(BriefValidationError, match="inverted"):
         validate_brief(b, palette=load_palette(),
                        srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
 
@@ -550,8 +565,8 @@ compositor: {}
     assert ot is not None  # field has a default factory
     assert ot.clothes_clip_path is None
     assert ot.quiz_clip_path is None
-    assert ot.phase_a_pip_pct == 0.25
-    assert ot.phase_b_quiz_pct == 0.22
+    assert ot.phase_a_pip_pct == 0.50
+    assert ot.phase_b_quiz_pct == 0.44
     assert ot.corner_margin_px == 32
     assert ot.chroma_similarity == 0.10
     assert ot.chroma_blend == 0.06

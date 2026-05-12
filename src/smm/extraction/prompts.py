@@ -1,6 +1,7 @@
 """Prompt-formatting helpers for the SMM extractor. No LLM dependency."""
 from __future__ import annotations
 
+from smm.extraction.palette_synonyms import format_synonyms_section
 from smm.heygen.srt import SrtCue
 from smm.pantone import Palette
 
@@ -33,6 +34,8 @@ contrast looks adj").
 Any color you emit (in `base` or `contrast`) MUST be drawn from this list \
 exactly. Do not paraphrase, lowercase variants only, no near-matches.
 
+{synonyms_section}
+
 # Output JSON shape (emit ONLY this JSON, no prose)
 {{
   "segments": [
@@ -52,10 +55,15 @@ exactly. Do not paraphrase, lowercase variants only, no near-matches.
 }}
 
 # Hard rules
-- Every segment MUST have cue_range[start] == cue_range[end] (v1 single-cue rule). \
-Split source text so each segment maps to one SRT cue.
+- One segment = one logical "color combo" statement. If a single statement \
+("base + contrastA feels X, but with contrastB it feels Y") spans MULTIPLE \
+SRT cues, emit ONE segment with cue_range=[first_cue, last_cue] and TWO \
+halves — do NOT fragment the statement into multiple single-cue segments. \
+The compositor will render one image set covering the full cue range.
+- For a simple single-contrast statement ("base + contrast looks adj") that \
+fits in one cue, emit cue_range=[N, N] with one half.
 - Segments MUST be contiguous and non-overlapping. The first segment starts at cue 1. \
-Each subsequent segment starts at the previous segment's cue index + 1.
+Each subsequent segment's cue_range[start] = previous segment's cue_range[end] + 1.
 - `halves` MUST contain 1 or 2 entries (see Pipeline context above).
 - `adj` is a short evocative word from the script ("bold", "elegant", "soft"). \
 Free-form — not validated against any list.
@@ -83,6 +91,7 @@ def build_system_prompt(palette: Palette) -> str:
     color_list = "\n".join(f"- {name}" for name in sorted(palette))
     return _SYSTEM_PROMPT_TEMPLATE.format(
         color_list=color_list,
+        synonyms_section=format_synonyms_section(palette),
         default_outro_text=DEFAULT_OUTRO_TEXT,
         default_outro_subtitle=DEFAULT_OUTRO_SUBTITLE,
     )

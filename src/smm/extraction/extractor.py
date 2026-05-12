@@ -10,6 +10,8 @@ with Source/HeygenConfig/CompositorConfig to write a full Brief.
 from __future__ import annotations
 
 import json
+import logging
+import os
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -24,12 +26,21 @@ from smm.heygen.srt import SrtCue
 from smm.pantone import Palette
 
 
+logger = logging.getLogger(__name__)
+
 _RETRY_SYSTEM_SUFFIX = (
     "\n\nIMPORTANT: Output MUST be a single valid JSON object. "
     "Do not include any prose, code fences, or commentary."
 )
 _MAX_OUTRO_TEXT = 40
 _MAX_OUTRO_SUBTITLE = 60
+
+# Validation-retry loop (Layer 1, spec 2026-05-12-smm-extractor-robustness):
+# when validation of the LLM output fails, re-issue the request with an
+# error-feedback turn so Gemini can self-correct. Bounded by the env var
+# below (default 2 retries → up to 3 LLM calls per extract).
+_VALIDATION_RETRY_ENV = "SMM_EXTRACT_MAX_RETRIES"
+_DEFAULT_VALIDATION_MAX_RETRIES = 2
 
 
 class ExtractionError(RuntimeError):
@@ -88,28 +99,86 @@ def extract(
         4. Per-segment + cross-segment validation (palette, single-cue, contiguity, no-overlap).
         5. Coverage validation (segments + optional outro fully cover [1, n_cues]).
         6. Outro validation (cue_range types, text/subtitle length).
+        7. If steps 3-6 raise ExtractionError (excluding NoColorContentError),
+           reissue the LLM call with an error-feedback turn and re-validate.
+           Bounded by SMM_EXTRACT_MAX_RETRIES (default 2).
 
     Raises:
-        ExtractionError: LLM JSON is invalid after one retry, or the result
-            fails schema/color/cue/outro validation.
+        ExtractionError: LLM JSON is invalid after one parse-retry, or the
+            result fails validation on every retry attempt (last error verbatim).
         NoColorContentError: extractor parsed valid JSON but found zero segments.
+            Never retried — the LLM's "no colors here" is operator-meaningful.
     """
     system = build_system_prompt(palette)
     user = format_user_prompt(script, srt_cues)
+    max_retries = _max_validation_retries()
+    n_cues = len(srt_cues)
 
+    current_user = user
+    for attempt in range(max_retries + 1):
+        data = _call_and_parse(llm, system=system, user=current_user)
+        try:
+            return _build_result(data, palette=palette, n_cues=n_cues)
+        except NoColorContentError:
+            raise
+        except ExtractionError as e:
+            if attempt < max_retries:
+                logger.info(
+                    "extractor validation failed on attempt %d/%d (%s); "
+                    "retrying with error-feedback turn",
+                    attempt + 1, max_retries + 1, e,
+                )
+                current_user = _build_retry_user_prompt(user, str(e))
+                continue
+            logger.info(
+                "extractor validation exhausted after %d attempt(s); "
+                "raising last error: %s",
+                max_retries + 1, e,
+            )
+            raise
+
+    # Unreachable: the loop either returns or raises on the final attempt.
+    raise AssertionError("extract: retry loop exited without returning or raising")
+
+
+def _call_and_parse(llm: LLMClient, *, system: str, user: str) -> Any:
+    """One LLM call + JSON parse, with the existing one-shot suffix retry on parse failure."""
     raw = llm.complete(system=system, user=user)
     try:
-        data = _parse_json(raw)
+        return _parse_json(raw)
     except ValueError:
         raw = llm.complete(system=system + _RETRY_SYSTEM_SUFFIX, user=user)
         try:
-            data = _parse_json(raw)
+            return _parse_json(raw)
         except ValueError as e:
             raise ExtractionError(
                 f"LLM returned invalid JSON twice. Last attempt:\n{raw[:500]}"
             ) from e
 
-    return _build_result(data, palette=palette, n_cues=len(srt_cues))
+
+def _build_retry_user_prompt(original_user: str, error_msg: str) -> str:
+    """Append a 'fix-up' turn to the original user prompt with the validation error."""
+    return (
+        f"{original_user}\n\n---\n\n"
+        f"Your previous output failed validation:\n  {error_msg}\n\n"
+        f"Re-emit the JSON with this fixed. Same input, same rules. "
+        f"Output only JSON."
+    )
+
+
+def _max_validation_retries() -> int:
+    raw = os.environ.get(_VALIDATION_RETRY_ENV)
+    if raw is None:
+        return _DEFAULT_VALIDATION_MAX_RETRIES
+    try:
+        n = int(raw)
+    except ValueError:
+        logger.warning(
+            "ignoring non-integer %s=%r; falling back to default %d",
+            _VALIDATION_RETRY_ENV, raw, _DEFAULT_VALIDATION_MAX_RETRIES,
+        )
+        return _DEFAULT_VALIDATION_MAX_RETRIES
+    return max(0, n)
 
 
 def _strip_json_fences(s: str) -> str:
@@ -216,11 +285,10 @@ def _validate_segments(
                 f"segment {i}: cue_range {seg.cue_range} out of bounds "
                 f"(valid range is [1, {n_cues}])"
             )
-        # single-cue v1 contract
-        if a != b:
+        # Inverted range (start > end) is always invalid.
+        if a > b:
             raise ExtractionError(
-                f"segment {i}: cue_range {seg.cue_range} spans multiple cues; "
-                f"v1 requires every segment to be exactly one cue (start == end)"
+                f"segment {i}: cue_range {seg.cue_range} is inverted (start > end)"
             )
         # ordering / overlap
         if a <= prev_end:

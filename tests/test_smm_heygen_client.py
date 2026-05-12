@@ -145,6 +145,70 @@ def test_poll_until_ready_raises_on_failed():
     assert "audio synthesis failed" in str(ei.value)
 
 
+def test_poll_until_ready_surfaces_failure_message_field():
+    """Real HeyGen v3 failure payload uses `failure_message` + `failure_code`
+    at the top level (NOT nested under `error`). Observed 2026-05-12 with
+    MOVIO_PAYMENT_INSUFFICIENT_CREDIT; previously surfaced as 'no error message'."""
+    from smm.heygen._http import make_client
+    from smm.heygen.client import _poll_until_ready
+    from smm.heygen.errors import HeygenRenderFailedError
+
+    payload = {
+        "data": {
+            "id": "vid_credit",
+            "status": "failed",
+            "failure_code": "MOVIO_PAYMENT_INSUFFICIENT_CREDIT",
+            "failure_message": "Insufficient credit. This operation requires 'api' credits.",
+        }
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    transport = httpx.MockTransport(handler)
+    with make_client(api_key="test", transport=transport) as client:
+        with pytest.raises(HeygenRenderFailedError) as ei:
+            _poll_until_ready(
+                client, "vid_credit",
+                interval_s=0.0, timeout_s=10.0, sleep_fn=lambda _: None,
+            )
+    msg = str(ei.value)
+    assert "Insufficient credit" in msg
+    assert "MOVIO_PAYMENT_INSUFFICIENT_CREDIT" in msg
+
+
+def test_poll_until_ready_dumps_payload_when_no_known_error_field():
+    """If HeyGen returns status=failed with neither error.message nor
+    failure_message, dump the payload verbatim so the operator sees what
+    actually came back — never silently report 'no error message'."""
+    from smm.heygen._http import make_client
+    from smm.heygen.client import _poll_until_ready
+    from smm.heygen.errors import HeygenRenderFailedError
+
+    payload = {
+        "data": {
+            "id": "vid_weird",
+            "status": "failed",
+            "unexpected_field": "something happened",
+        }
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    transport = httpx.MockTransport(handler)
+    with make_client(api_key="test", transport=transport) as client:
+        with pytest.raises(HeygenRenderFailedError) as ei:
+            _poll_until_ready(
+                client, "vid_weird",
+                interval_s=0.0, timeout_s=10.0, sleep_fn=lambda _: None,
+            )
+    msg = str(ei.value)
+    # Either the payload is rendered, or at minimum the unexpected field surfaces.
+    assert "unexpected_field" in msg or "something happened" in msg
+    assert "no error message" not in msg
+
+
 def test_poll_until_ready_raises_on_timeout():
     from smm.heygen._http import make_client
     from smm.heygen.client import _poll_until_ready

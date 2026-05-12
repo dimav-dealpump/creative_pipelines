@@ -118,8 +118,11 @@ class OutroTemplateConfig:
     """
     clothes_clip_path: Optional[str] = None
     quiz_clip_path: Optional[str] = None
-    phase_a_pip_pct: float = 0.25
-    phase_b_quiz_pct: float = 0.22
+    # Demo-iteration defaults (2026-05-12): larger speaker PiP during Phase A
+    # and a larger quiz card in Phase B, per operator feedback. Both must stay
+    # in (0, 1] — validate_brief enforces this.
+    phase_a_pip_pct: float = 0.50
+    phase_b_quiz_pct: float = 0.44
     corner_margin_px: int = 32
     chroma_similarity: float = 0.10
     chroma_blend: float = 0.06
@@ -281,13 +284,12 @@ def validate_brief(
                 f"segment {i}: cue_range {seg.cue_range} is inverted "
                 f"(start > end)"
             )
-        # 1.3 Enforce v1 single-cue contract
-        if start != end:
-            raise BriefValidationError(
-                f"segment {i}: cue_range {seg.cue_range} spans multiple cues; "
-                f"v1 schema requires segments to be exactly one cue. "
-                f"For multi-cue segments use schema_version >= 2 (not yet defined)."
-            )
+        # Multi-cue segments are supported (2026-05-12): a logical "color combo"
+        # statement may span multiple SRT cues, e.g. "Cobalt with black feels
+        # sharp, but with silver, it feels futuristic" gets split into 3 SRT
+        # cues but renders as ONE segment with two halves. cue_range_to_seconds
+        # uses the first cue's start and the last cue's end to define the
+        # rendered state's duration.
 
     # Cross-segment: no overlap, ordering monotonic
     prev_end = 0

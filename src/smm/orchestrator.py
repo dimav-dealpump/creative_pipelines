@@ -21,8 +21,11 @@ from smm.brief import (
     Brief,
     CompositorConfig,
     HeygenConfig,
+    OutroTemplateConfig,
+    SfxConfig,
     Source,
     SourceArtifacts,
+    TransitionsConfig,
     TrimConfig,
     save_brief,
 )
@@ -35,7 +38,7 @@ from smm.heygen.defaults import (
 )
 from smm.heygen.srt import parse_srt
 from smm.pantone import load_palette
-from smm.paths import HEYGEN_RUNS_DIR
+from smm.paths import ENDCARD_CLOTHES_CLIP, ENDCARD_QUIZ_CLIP, HEYGEN_RUNS_DIR
 from smm.render_pipeline import render_brief as _render_brief
 from smm.source_prep import TrimResult
 from smm.source_prep.silence_trim import trim_silence as _trim_silence
@@ -43,6 +46,44 @@ from smm.source_prep.silence_trim import trim_silence as _trim_silence
 _log = logging.getLogger("smm.orchestrator")
 
 _T = TypeVar("_T")
+
+
+# Demo-pattern transitions (sub-spec 06b "FB6 per-element directional").
+# Each non-caption layer slides off in its own direction at the end of its
+# state — visible movement, not just a subtle alpha cross-fade. Caption keeps
+# alpha_fade so text doesn't slide independently of the card it captions.
+_DEMO_TRANSITIONS = TransitionsConfig(
+    left_card="slide_left",
+    right_card="slide_right",
+    model_row="slide_down",
+    caption="alpha_fade",
+    segment_boundary="alpha_fade",
+)
+
+# Conservative all-alpha_fade fallback for users who want the pre-FB6 look
+# (cross-fade with no slide movement).
+_FADE_TRANSITIONS = TransitionsConfig()  # all-alpha_fade defaults from the schema
+
+_TRANSITION_STYLES: dict[str, TransitionsConfig] = {
+    "slides": _DEMO_TRANSITIONS,
+    "fade": _FADE_TRANSITIONS,
+}
+DEFAULT_TRANSITION_STYLE = "slides"
+
+
+def _resolve_transition_style(name: str) -> TransitionsConfig:
+    """Map a public style name to a TransitionsConfig.
+
+    Raises ValueError on unknown names so the orchestrator fails loud rather
+    than silently falling back to alpha_fade.
+    """
+    try:
+        return _TRANSITION_STYLES[name]
+    except KeyError as e:
+        valid = sorted(_TRANSITION_STYLES)
+        raise ValueError(
+            f"unknown transition_style {name!r}; valid options: {valid}"
+        ) from e
 
 
 class OrchestratorError(RuntimeError):
@@ -101,6 +142,10 @@ def _assemble_brief(
     audio_speedup: float = 1.0,
     applied_threshold_db: float = -30.0,
     applied_min_silence_s: float = 0.2,
+    clothes_clip_path: str | None = None,
+    quiz_clip_path: str | None = None,
+    transitions: TransitionsConfig | None = None,
+    sfx_enabled: bool = True,
 ) -> Brief:
     """Combine extraction output + source metadata into a final Brief.
 
@@ -137,6 +182,22 @@ def _assemble_brief(
         )
         trim = None
 
+    # Sub-spec 06 OUTRO template: clothes + quiz clips are required when an
+    # outro is present. Wire repo-default endcard clips so the CLI works out
+    # of the box; callers can override via the kwargs above.
+    if extraction.outro is not None:
+        outro_template = OutroTemplateConfig(
+            clothes_clip_path=clothes_clip_path or str(ENDCARD_CLOTHES_CLIP),
+            quiz_clip_path=quiz_clip_path or str(ENDCARD_QUIZ_CLIP),
+        )
+    else:
+        outro_template = OutroTemplateConfig()
+
+    # Sub-spec 06b transitions: orchestrator defaults to the demo slide pattern
+    # (left_card=slide_left, right_card=slide_right, model_row=slide_down,
+    # caption=alpha_fade) so each element exits in its own direction. The bare
+    # TransitionsConfig() defaults are conservative (all alpha_fade) — fine
+    # for hand-crafted briefs, but visually flat for end-to-end runs.
     return Brief(
         schema_version=1,
         source=Source(
@@ -148,7 +209,11 @@ def _assemble_brief(
             artifacts=artifacts,
         ),
         segments=list(extraction.segments),
-        compositor=CompositorConfig(),
+        compositor=CompositorConfig(
+            outro_template=outro_template,
+            transitions=transitions if transitions is not None else _DEMO_TRANSITIONS,
+            sfx=SfxConfig(enabled=sfx_enabled),
+        ),
         trim=trim,
         outro=extraction.outro,
     )
@@ -276,6 +341,10 @@ def reel(
     no_cache: bool = False,
     speed: float = 1.0,
     audio_speedup: float = 1.0,
+    clothes_clip_path: str | None = None,
+    quiz_clip_path: str | None = None,
+    transition_style: str = DEFAULT_TRANSITION_STYLE,
+    sfx_enabled: bool = True,
 ) -> Path:
     """End-to-end: text → reel.mp4.
 
@@ -475,6 +544,10 @@ def reel(
                     if effective_min_silence_s is not None
                     else 0.2
                 ),
+                clothes_clip_path=clothes_clip_path,
+                quiz_clip_path=quiz_clip_path,
+                transitions=_resolve_transition_style(transition_style),
+                sfx_enabled=sfx_enabled,
             )
             save_brief(brief, brief_path)
             return brief
@@ -489,9 +562,22 @@ def reel(
         def stage_compose():
             return _render_brief(brief_path, out_path)
 
+        # Re-compose if brief.yaml is newer than out_path (mirror of the
+        # extract-stage check that re-extracts when trimmed.srt is newer than
+        # brief.yaml). Without this, hand-edits or auto-regenerations of
+        # brief.yaml after a successful compose silently serve the stale mp4.
+        compose_artifacts: list[Path] = [out_path]
+        if (
+            not no_cache
+            and out_path.exists()
+            and brief_path.exists()
+            and brief_path.stat().st_mtime > out_path.stat().st_mtime
+        ):
+            compose_artifacts = [out_path, run_dir / "_force_recompose"]
+
         _run_stage(
             name="compose",
-            artifacts=[out_path],
+            artifacts=compose_artifacts,
             run_dir=run_dir, no_cache=no_cache, fn=stage_compose,
         )
         return out_path

@@ -75,6 +75,34 @@ def _unwrap(body: Any) -> Any:
     return body
 
 
+def _format_failure_reason(payload: dict) -> str:
+    """Extract a human-readable reason from a status=failed payload.
+
+    HeyGen v3 has two shapes in the wild:
+        {"failure_code": "X", "failure_message": "Y"}  (observed 2026-05-12)
+        {"error": {"message": "Y"}}                    (legacy fixture)
+
+    If neither matches, dump the payload verbatim so the operator sees what
+    HeyGen actually returned — never report "no error message".
+    """
+    failure_message = payload.get("failure_message")
+    failure_code = payload.get("failure_code")
+    if failure_message or failure_code:
+        if failure_code and failure_message:
+            return f"{failure_message} (code={failure_code})"
+        return failure_message or f"failure_code={failure_code}"
+
+    err = payload.get("error")
+    if isinstance(err, dict) and err.get("message"):
+        return str(err["message"])
+    if isinstance(err, str) and err:
+        return err
+
+    # Strip the status field; everything else is operator-useful context.
+    rest = {k: v for k, v in payload.items() if k != "status"}
+    return f"no recognized error field; payload={rest!r}"
+
+
 def _poll_until_ready(
     client: httpx.Client,
     video_id: str,
@@ -126,9 +154,7 @@ def _poll_until_ready(
             return payload
 
         if status == "failed":
-            err = payload.get("error") or {}
-            msg = err.get("message") if isinstance(err, dict) else str(err)
-            raise HeygenRenderFailedError(video_id, msg or "no error message")
+            raise HeygenRenderFailedError(video_id, _format_failure_reason(payload))
 
         # processing / pending / queued — keep polling
         sleep_fn(interval_s)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import random
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Callable
 
@@ -224,6 +225,20 @@ def render_brief(
             f"need at least 4 cutouts in {CUTOUTS_DIR}; got {len(cutouts)}"
         )
 
+    # Cap pool_size by the source cutout pool — recolor_for_segment can't
+    # produce more unique recolored cutouts than there are source images
+    # (one Gemini call per source). The brief default is 12; small repos may
+    # have fewer source models (this repo currently has 9).
+    effective_pool_size = min(brief.compositor.model_pool_size, len(cutouts))
+    if effective_pool_size < brief.compositor.model_pool_size:
+        warnings.warn(
+            f"compositor.model_pool_size={brief.compositor.model_pool_size} exceeds "
+            f"available source cutouts ({len(cutouts)} in {CUTOUTS_DIR}); "
+            f"capping to {effective_pool_size}. Add more cutouts to grow the pool.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     legacy_rng_state: random.Random | None = random.Random(42) if legacy_rng else None
     active_recolor_fn: RecolorFn = recolor_fn if recolor_fn is not None else recolor_for_segment
 
@@ -275,8 +290,7 @@ def render_brief(
                 if legacy_rng_state is not None:
                     seg_models: list[Path] = legacy_rng_state.sample(cutouts, k=4)
                 else:
-                    pool_size = brief.compositor.model_pool_size
-                    pool = active_recolor_fn(spec.base, spec.contrast, pool_size)
+                    pool = active_recolor_fn(spec.base, spec.contrast, effective_pool_size)
                     seg_models = _sample_models_for_state(
                         spec, pool=pool, model_row=brief.compositor.model_row,
                     )

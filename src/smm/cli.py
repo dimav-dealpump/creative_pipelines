@@ -67,6 +67,21 @@ def main(argv: list[str] | None = None) -> int:
                              "HeyGen --speed is ignored. Stacks multiplicatively "
                              "with --speed. Changing this against an existing "
                              "--run-dir needs --no-cache to take effect.")
+    p_reel.add_argument("--clothes-clip", default=None,
+                        help="Outro Phase A clothes-flatlay clip "
+                             "(default: assets/smm/endcard_clothes.mp4).")
+    p_reel.add_argument("--quiz-clip", default=None,
+                        help="Outro Phase B chroma'd quiz-card clip "
+                             "(default: assets/smm/endcard_quiz.mp4).")
+    p_reel.add_argument("--transition-style", default="slides",
+                        choices=("slides", "fade"),
+                        help="Per-element transition pattern. 'slides' (default, "
+                             "matches the FB6 demo): left_card slides left, "
+                             "right_card slides right, model_row slides down, "
+                             "caption cross-fades. 'fade': all elements cross-fade.")
+    p_reel.add_argument("--no-sfx", action="store_true",
+                        help="Disable boundary SFX (whoosh) overlay. "
+                             "By default SFX is ON and cycles through assets/smm/sfx/whoosh_*.mp3.")
 
     p_prebake = sub.add_parser("prebake",
                                help="Pre-fill the recolor cache (sub-spec 05; not implemented in v1)")

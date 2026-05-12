@@ -93,3 +93,97 @@ def test_format_user_prompt_collapses_multiline_cue_text():
         raise AssertionError("no [1] line found in user prompt")
 
 
+# ---- Palette synonyms (TODO-smm-palette-coverage Option A) ----
+
+
+def test_palette_synonyms_module_exports_dict():
+    from smm.extraction.palette_synonyms import SYNONYMS
+    assert isinstance(SYNONYMS, dict)
+    assert len(SYNONYMS) >= 10
+    # Keys are off-palette, lowercase script-friendly words
+    for k, v in SYNONYMS.items():
+        assert isinstance(k, str) and k == k.lower()
+        assert isinstance(v, str) and v == v.lower()
+
+
+def test_palette_synonyms_targets_are_canonical():
+    """Every synonym must map to an entry actually present in the palette."""
+    from smm.extraction.palette_synonyms import SYNONYMS
+    palette = load_palette()
+    for src, dst in SYNONYMS.items():
+        assert dst in palette, f"synonym {src!r} → {dst!r}: target not in palette"
+
+
+def test_palette_synonyms_sources_are_off_palette():
+    """Synonym sources must NOT be canonical names (those don't need a mapping)."""
+    from smm.extraction.palette_synonyms import SYNONYMS
+    palette = load_palette()
+    for src in SYNONYMS:
+        assert src not in palette, (
+            f"synonym source {src!r} is already canonical — drop the mapping"
+        )
+
+
+def test_palette_synonyms_includes_known_offenders():
+    """Specific mappings the operator expects (from the 2026-05-12 cobalt.txt incident)."""
+    from smm.extraction.palette_synonyms import SYNONYMS
+    expected_subset = {
+        "cobalt": "blue",
+        "emerald": "sage",
+        "lilac": "lavender",
+        "silver": "gray",
+    }
+    for k, v in expected_subset.items():
+        assert SYNONYMS.get(k) == v, f"expected {k!r} → {v!r}, got {SYNONYMS.get(k)!r}"
+
+
+def test_format_synonyms_section_renders_pairs():
+    """format_synonyms_section emits a labeled block with arrow-formatted pairs."""
+    from smm.extraction.palette_synonyms import format_synonyms_section
+    palette = load_palette()
+    section = format_synonyms_section(palette)
+    # Heading present
+    assert "synonym" in section.lower()
+    # At least the four signature mappings rendered as "src → dst"
+    for src, dst in [("cobalt", "blue"), ("emerald", "sage")]:
+        assert f"{src} → {dst}" in section, f"missing rendered pair {src!r} → {dst!r}"
+
+
+def test_format_synonyms_section_skips_or_raises_on_invalid_palette():
+    """If a synonym target isn't in the supplied palette, format_synonyms_section
+    must raise — silently dropping pairs would hide registry typos."""
+    import pytest
+    from smm.extraction.palette_synonyms import format_synonyms_section
+    from smm.pantone import Palette
+    # Palette missing the canonical 'sage' (target of 'emerald')
+    minimal = Palette({"red": "#ff0000", "blue": "#0000ff", "gray": "#808080"})
+    with pytest.raises(ValueError, match="sage"):
+        format_synonyms_section(minimal)
+
+
+def test_build_system_prompt_includes_synonyms_section():
+    """The system prompt must teach Gemini the off-palette → canonical mapping."""
+    from smm.extraction.prompts import build_system_prompt
+    palette = load_palette()
+    prompt = build_system_prompt(palette)
+    assert "synonym" in prompt.lower()
+    # Canonical color list still present (regression on the existing test surface)
+    for color in palette:
+        assert f"- {color}" in prompt
+    # A few rendered pairs land in the prompt body
+    assert "cobalt → blue" in prompt
+    assert "emerald → sage" in prompt
+
+
+def test_build_system_prompt_synonyms_section_after_canonical_list():
+    """Pedagogical ordering: canonical colors first, then synonym shortcuts."""
+    from smm.extraction.prompts import build_system_prompt
+    palette = load_palette()
+    prompt = build_system_prompt(palette)
+    canonical_idx = prompt.index("Canonical color list")
+    synonym_idx = prompt.lower().index("synonym")
+    assert canonical_idx < synonym_idx, (
+        "synonyms section must follow the canonical color list"
+    )
+
+

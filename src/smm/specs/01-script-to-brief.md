@@ -72,9 +72,11 @@ Caller: orchestrator. The orchestrator combines `ExtractionResult` with `source`
 
 `outro` is optional. When present, it covers cues *after* the last segment's `cue_range` and represents a closing line with no color content (e.g., a CTA). If absent, the last segment runs to the end of the timeline.
 
-**Extractor v1 contract:**
+**Extractor contract (multi-cue, post 2026-05-12):**
 
-- Every segment MUST have `cue_range[start] == cue_range[end]` in v1. The extractor must split source text such that each segment maps to a single SRT cue.
+- One segment = one logical "color combo" statement. If a single compound statement ("base + contrastA feels X, but with contrastB it feels Y") naturally spans multiple SRT cues, the extractor emits ONE segment with `cue_range=[first_cue, last_cue]` and TWO halves. Previously v1 required single-cue segments; that constraint was relaxed because real scripts produce 2-3 SRT cues per compound statement, and forcing single-cue caused the LLM to fragment one logical pair into duplicate segments.
+- Simple single-contrast statements still map to `cue_range=[N, N]` with one half.
+- Inverted ranges (`start > end`) are always invalid.
 - Always emit `outro.text` and `outro.cta_subtitle` when an outro is present. Defaults if the script doesn't specify: `text: "FIND YOUR STYLE"`, `cta_subtitle: 'COMMENT  "QUIZ"  →  BIO'`.
 
 ## Validation pipeline
@@ -87,17 +89,38 @@ After LLM response:
 4. Cue ranges must be (a) start at cue 1 and be contiguous (no gaps between consecutive segments), (b) within `[1, len(srt_cues)]`, (c) non-overlapping, (d) when an outro is present, the outro's cue_range must be exactly `[last_segment_end + 1, len(srt_cues)]`; when no outro is present, the final segment must end at `len(srt_cues)`. The extractor enforces these as `ExtractionError`. The render-time `validate_brief()` is intentionally laxer (gap → `UserWarning`) to allow hand-edited briefs; do not rely on that laxness — extracted briefs must be strict.
 5. If no segments emitted → `NoColorContentError`.
 
-No silent retries with different prompts. Failure is loud and points at the offending input.
+### Validation-retry loop (Layer 1, added 2026-05-12)
+
+When step 2-4 raises `ExtractionError` (but NOT `NoColorContentError`), the extractor re-issues the LLM call with an appended "fix-up" turn that quotes the validation error verbatim:
+
+```
+{original_user}
+
+---
+
+Your previous output failed validation:
+  {error message verbatim}
+
+Re-emit the JSON with this fixed. Same input, same rules. Output only JSON.
+```
+
+Bounded by `SMM_EXTRACT_MAX_RETRIES` (default 2 → up to 3 LLM calls per extract). Each retry's user prompt is rebuilt from the original input plus the *current* validation error (not stacked). After exhaustion, the *last* `ExtractionError` is raised verbatim so the operator sees what Gemini was unable to fix.
+
+`NoColorContentError` is never retried — operator-meaningful signal that the script lacks color content.
+
+Paired with the palette-synonym section in the system prompt (`palette_synonyms.py`) — synonyms eliminate most retries by teaching Gemini the canonical name up front; retries catch the long tail.
 
 ## Failure modes table
 
 | Failure | Behavior |
 |---|---|
 | LLM returns invalid JSON | One retry with stricter system prompt; second failure → raise |
-| Color not in canonical list | Raise immediately, surface which color was rejected |
-| Cue range gap or overlap | Raise, list offending segments |
+| Color not in canonical list | Retry up to `SMM_EXTRACT_MAX_RETRIES` times with verbatim error-feedback; surface offending color on exhaustion |
+| Cue range gap or overlap | Retry up to `SMM_EXTRACT_MAX_RETRIES` times with verbatim error-feedback; raise on exhaustion |
+| Multi-cue segment (`start <= end`) | ALLOWED — compositor renders one image set spanning the full cue range |
+| Inverted cue_range (`start > end`) | Retry up to `SMM_EXTRACT_MAX_RETRIES` times with verbatim error-feedback; raise on exhaustion |
 | LLM emits fewer segments than cues | Allowed — last segment can span to end |
-| Script has no color mentions | Raise `NoColorContentError`, suggest user check the script |
+| Script has no color mentions | Raise `NoColorContentError` immediately, no retry |
 
 ## What the extractor is NOT responsible for
 
