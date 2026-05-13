@@ -14,11 +14,27 @@ from smm.format2.brief import (
     save_brief,
     validate_brief,
 )
+from smm.format2.seasons import (
+    SEASON_ORDER,
+    Season,
+    SeasonsConfigError,
+    get_seasons,
+    load_seasons,
+    prompt_version,
+)
 
 __all__ = [
+    # Brief schema
     "Format2Brief",
     "Format2BriefError",
     "load_brief",
     "save_brief",
     "validate_brief",
+    # Seasons
+    "SEASON_ORDER",
+    "Season",
+    "SeasonsConfigError",
+    "get_seasons",
+    "load_seasons",
+    "prompt_version",
 ]

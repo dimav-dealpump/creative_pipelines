@@ -32,5 +32,20 @@ def test_seasons_json_path_under_assets_smm():
 
 
 def test_existing_template_video_present_on_disk():
-    """The .mp4 was committed previously; this guards against accidental deletion."""
-    assert REEL2_TEMPLATE.is_file(), f"missing committed asset: {REEL2_TEMPLATE}"
+    """Guard against accidental deletion when the asset is locally present.
+
+    The .mp4 is gitignored (22 MB local-only asset; see design spec
+    docs/superpowers/specs/2026-05-12-smm-format-2-seasonal-portrait-design.md
+    for fetch instructions). On fresh clones this test is skipped — the file
+    must be manually placed at the canonical path before workstream-3+
+    rendering tests can run.
+    """
+    import pytest
+    if not REEL2_TEMPLATE.is_file():
+        pytest.skip(
+            f"manual asset missing: {REEL2_TEMPLATE} — "
+            f"copy from a source checkout or re-record the template; "
+            f"see design spec for details"
+        )
+    # File exists; spot-check it is a real, non-empty video file.
+    assert REEL2_TEMPLATE.stat().st_size > 0
