@@ -135,7 +135,9 @@ def generate_seasonal_portraits(
         if _gemini is None:
             from smm.recolor.gemini import GeminiImageGenAIClient
             _gemini = GeminiImageGenAIClient()
-            # Refresh model_name in case lazy ctor uses a different default.
+            # `_default_model_name()` returns the same `DEFAULT_MODEL` constant
+            # that the ctor reads, so the refresh is a no-op today. Kept as a
+            # safety net in case a future ctor accepts a model override.
             model_name = _gemini.model
         if _png_bytes_cache is None:
             _png_bytes_cache = _load_photo_as_png_bytes(photo_p)

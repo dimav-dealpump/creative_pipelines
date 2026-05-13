@@ -227,7 +227,8 @@ def test_partial_cache_miss_only_calls_gemini_for_missing(tmp_path):
     # Two cache hits, two Gemini calls
     assert len(gemini.calls) == 2
     # Calls should be for autumn + winter, in SEASON_ORDER
-    _, seasons_map = __import__("smm.format2.seasons", fromlist=["get_seasons"]).get_seasons()
+    from smm.format2.seasons import get_seasons
+    _, seasons_map = get_seasons()
     expected_prompts = [seasons_map["autumn"].prompt, seasons_map["winter"].prompt]
     assert [c["prompt"] for c in gemini.calls] == expected_prompts
     assert tuple(paths.keys()) == SEASON_ORDER
