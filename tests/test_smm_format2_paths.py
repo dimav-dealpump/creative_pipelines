@@ -49,3 +49,18 @@ def test_existing_template_video_present_on_disk():
         )
     # File exists; spot-check it is a real, non-empty video file.
     assert REEL2_TEMPLATE.stat().st_size > 0
+
+
+def test_format2_matte_cache_dir_under_assets_smm():
+    from smm.paths import FORMAT2_MATTE_CACHE_DIR
+    assert FORMAT2_MATTE_CACHE_DIR.is_absolute()
+    assert FORMAT2_MATTE_CACHE_DIR.name == "format2_matte_cache"
+    assert FORMAT2_MATTE_CACHE_DIR.parent.name == "smm"
+    assert PROJECT_ROOT in FORMAT2_MATTE_CACHE_DIR.parents
+
+
+def test_format2_splice_tmp_dir_under_assets_smm():
+    from smm.paths import FORMAT2_SPLICE_TMP_DIR
+    assert FORMAT2_SPLICE_TMP_DIR.is_absolute()
+    assert FORMAT2_SPLICE_TMP_DIR.name == "format2_splice_tmp"
+    assert FORMAT2_SPLICE_TMP_DIR.parent.name == "smm"

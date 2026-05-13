@@ -37,3 +37,17 @@ SEASON_PROMPTS_PATH = ASSETS / "smm" / "seasons.json"
 # (photo_sha[:12], season). Keyed in the manifest by full sha + season +
 # prompt_version + gemini_model. Gitignored on disk; rebuilds on first run.
 FORMAT2_PORTRAITS_CACHE_DIR = ASSETS / "smm" / "format2_portraits_cache"
+
+# Format-2 matte cache (workstream 3). One ProRes 4444 MOV with alpha per
+# template, keyed by sha256(template_bytes)[:12]. Gitignored on disk;
+# rebuilds on first run via RVM mobilenetv3 (slow — multiple minutes for
+# a 22 MB template on CPU). Lives separately from REEL2_TEMPLATE_MATTE
+# (the brief default) so callers can opt into content-hash invalidation
+# without touching the brief default path.
+FORMAT2_MATTE_CACHE_DIR = ASSETS / "smm" / "format2_matte_cache"
+
+# Format-2 splice tmp dir (workstream 3). Default parent for orchestrator-
+# supplied run_dirs when the caller does not provide one. The splice
+# itself writes to the caller-supplied output_path; this constant is the
+# documented default landing pad. Gitignored.
+FORMAT2_SPLICE_TMP_DIR = ASSETS / "smm" / "format2_splice_tmp"
