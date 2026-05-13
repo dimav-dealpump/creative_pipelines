@@ -37,3 +37,9 @@ SEASON_PROMPTS_PATH = ASSETS / "smm" / "seasons.json"
 # (photo_sha[:12], season). Keyed in the manifest by full sha + season +
 # prompt_version + gemini_model. Gitignored on disk; rebuilds on first run.
 FORMAT2_PORTRAITS_CACHE_DIR = ASSETS / "smm" / "format2_portraits_cache"
+
+# Format-2 overlays (workstream 4). Renderers write five PNGs into
+# <run_dir>/<FORMAT2_OVERLAYS_RUN_SUBDIR>/{collage,reveal_<season>}.png.
+# Not a Path because run_dir is constructed by WS5's orchestrator at runtime;
+# this is just the conventional sub-dir name.
+FORMAT2_OVERLAYS_RUN_SUBDIR: str = "overlays"
