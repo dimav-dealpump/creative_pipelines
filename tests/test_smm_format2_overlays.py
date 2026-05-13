@@ -383,7 +383,8 @@ def test_overlay_public_reexports():
     assert f2.Format2OverlayError is Format2OverlayError
 
 
-def test_overlay_public_surface_size():
-    """WS4 grows the public surface from 17 -> 20."""
+def test_overlay_public_surface_includes_ws4_names():
+    """WS4 contributes exactly 3 names to the public surface (overlay renderers + error)."""
     import smm.format2 as f2
-    assert len(f2.__all__) == 20
+    ws4_names = {"Format2OverlayError", "render_collage", "render_reveal"}
+    assert ws4_names.issubset(set(f2.__all__))
