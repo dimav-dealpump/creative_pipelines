@@ -1,0 +1,117 @@
+"""CLI handler for `smm format2 <name> <photo>` (or `--inputs YAML`).
+
+Workstream 1 (bootstrap): validates the brief and prints a "not yet
+implemented" stub. Workstreams 2-5 replace the stub with the actual
+orchestrator dispatch.
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+
+from smm.format2.brief import (
+    CelebrityConfig,
+    Format2Brief,
+    Format2BriefError,
+    load_brief,
+    validate_brief,
+)
+
+_log = logging.getLogger("smm.format2.cli")
+
+
+def add_subparser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentParser:
+    """Register the `format2` subcommand on the given subparsers action."""
+    p = subparsers.add_parser(
+        "format2",
+        help="Render a per-celebrity seasonal-portrait reel",
+        description=(
+            "Format-2 reel: 2x2 seasonal collage hook + 4 portrait reveals + "
+            "CTA, composited on top of reel_format_2_speaker_template.mp4."
+        ),
+    )
+    p.add_argument("name", nargs="?", help="Celebrity name (positional; mutually exclusive with --inputs)")
+    p.add_argument("photo", nargs="?", help="Path to reference photo (positional)")
+    p.add_argument("--inputs", help="Path to inputs.yaml (mutually exclusive with positional)")
+    p.add_argument("-o", "--out", required=True, help="Output reel.mp4 path")
+    p.add_argument("--run-dir", default=None, help="Per-run artifact dir")
+    p.add_argument("--no-cache", action="store_true", help="Re-run every stage even if artifacts exist")
+    p.add_argument(
+        "--rebuild-matte", action="store_true",
+        help="Force template-matte rebuild (skips matte-existence check at validate-time)",
+    )
+    p.add_argument("--look-id", default=None, help="HeyGen look_id override")
+    p.add_argument("--voice-id", default=None, help="HeyGen voice_id override")
+    p.add_argument(
+        "--heygen-speed", type=float, default=None,
+        help="HeyGen speech-rate multiplier (1.0 = no change)",
+    )
+    p.add_argument(
+        "--burn-captions", choices=("on", "off"), default=None,
+        help="Burn TikTok-style captions on cues 4-7 (default: on)",
+    )
+    return p
+
+
+def format2_cmd(args: argparse.Namespace) -> int:
+    """Entry point dispatched from smm.cli.main when args.cmd == 'format2'.
+
+    Workstream 1 contract: build a Format2Brief, validate it, print a
+    'not yet implemented' message, return 0 on success / 1 on
+    validation failure / 2 on argparse misuse.
+    """
+    # Mutual exclusion of positional args and --inputs
+    has_positional = bool(args.name) or bool(args.photo)
+    if args.inputs and has_positional:
+        print(
+            "error: --inputs is mutually exclusive with positional <name> <photo>",
+            file=sys.stderr,
+        )
+        return 2
+    if args.inputs is None and not (args.name and args.photo):
+        print(
+            "error: provide both <name> and <photo> positionally, or use --inputs <yaml>",
+            file=sys.stderr,
+        )
+        return 2
+
+    # Build brief
+    try:
+        if args.inputs:
+            brief = load_brief(Path(args.inputs))
+        else:
+            brief = Format2Brief(
+                schema_version=1,
+                celebrity=CelebrityConfig(name=args.name, photo=args.photo),
+            )
+    except Format2BriefError as e:
+        print(f"brief load failed: {e}", file=sys.stderr)
+        return 1
+
+    # Apply CLI overrides
+    if args.look_id is not None:
+        brief.heygen.look_id = args.look_id
+    if args.voice_id is not None:
+        brief.heygen.voice_id = args.voice_id
+    if args.heygen_speed is not None:
+        brief.heygen.speed = args.heygen_speed
+    if args.burn_captions is not None:
+        brief.compositor.burned_captions.enabled = (args.burn_captions == "on")
+    if args.run_dir is not None:
+        brief.run_dir = args.run_dir
+
+    # Validate
+    try:
+        validate_brief(brief, require_matte=not args.rebuild_matte)
+    except Format2BriefError as e:
+        print(f"brief validation failed: {e}", file=sys.stderr)
+        return 1
+
+    # Stub — workstreams 2-5 will replace this with orchestrator.reel(brief, args.out)
+    print(
+        f"format2: brief validated for {brief.celebrity.name!r}; "
+        f"render pipeline not yet implemented (workstream 1 of 5)."
+    )
+    return 0
