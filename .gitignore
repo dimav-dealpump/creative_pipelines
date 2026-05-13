@@ -46,6 +46,7 @@ output/
 !assets/music/
 !assets/music/.gitkeep
 !assets/smm/reel_format_2_speaker_template.srt
+!assets/smm/seasons.json
 !output/.gitkeep
 !src/assets/
 
