@@ -323,3 +323,10 @@ def test_splice_name_clip_real_ffmpeg_smoke(tmp_path):
     out_dur = _probe_clip_duration(output)
     # Tolerance 100ms — libx264 + aac round to GOP boundaries.
     assert abs(out_dur - 23.42) < 0.15, f"out_dur={out_dur}"
+
+
+def test_splice_public_reexports():
+    import smm.format2 as f2
+    assert f2.splice_name_clip is splice_name_clip
+    assert f2.SpliceBudget is SpliceBudget
+    assert f2.Format2SpliceError is Format2SpliceError

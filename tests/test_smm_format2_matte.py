@@ -200,3 +200,57 @@ def test_matte_template_wraps_matte_speaker_error(monkeypatch, tmp_path):
 
     with pytest.raises(Format2MatteError, match="simulated RVM failure"):
         matte_template(template, cache_dir=cache_dir)
+
+
+# ---------------------------------------------------------------------------
+# Real RVM smoke (RUN_FFMPEG=1 gated)
+# ---------------------------------------------------------------------------
+
+import subprocess
+import os as _os
+import shutil as _shutil
+
+
+requires_rvm_smoke = pytest.mark.skipif(
+    _os.environ.get("RUN_FFMPEG") != "1"
+    or _shutil.which("ffmpeg") is None
+    or _shutil.which("ffprobe") is None,
+    reason="set RUN_FFMPEG=1 and ensure ffmpeg+ffprobe on PATH",
+)
+
+
+@requires_rvm_smoke
+def test_matte_template_real_rvm_smoke(tmp_path):
+    """Run a real RVM pass on a tiny synthetic source. Slow (10-30s) — RUN_FFMPEG only.
+
+    Note: RVM on a synthetic color block typically yields a low-confidence
+    matte (peak alpha well below the empty-mask threshold). matte_speaker
+    LOGS a warning but does NOT raise for low-confidence on the video path,
+    so the call should succeed and produce a non-empty MOV. We only assert
+    the MOV exists and is non-empty — content correctness is out of scope
+    for a smoke test.
+    """
+    src = tmp_path / "tiny.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=blue:s=1080x1920:r=25:d=1",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src),
+        ],
+        check=True, capture_output=True, text=True, timeout=60,
+    )
+    cache_dir = tmp_path / "cache"
+    result = matte_template(src, cache_dir=cache_dir)
+    assert result.is_file()
+    assert result.stat().st_size > 0
+
+
+# ---------------------------------------------------------------------------
+# Public re-exports
+# ---------------------------------------------------------------------------
+
+def test_matte_public_reexports():
+    import smm.format2 as f2
+    assert f2.matte_template is matte_template
+    assert f2.template_sha is template_sha
+    assert f2.Format2MatteError is Format2MatteError
