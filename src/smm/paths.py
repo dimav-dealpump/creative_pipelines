@@ -32,3 +32,8 @@ REEL2_TEMPLATE = ASSETS / "smm" / "reel_format_2_speaker_template.mp4"
 REEL2_TEMPLATE_SRT = ASSETS / "smm" / "reel_format_2_speaker_template.srt"
 REEL2_TEMPLATE_MATTE = ASSETS / "smm" / "reel_format_2_speaker_template_matte.mov"
 SEASON_PROMPTS_PATH = ASSETS / "smm" / "seasons.json"
+
+# Format-2 portrait cache (workstream 2). One Gemini-stylized PNG per
+# (photo_sha[:12], season). Keyed in the manifest by full sha + season +
+# prompt_version + gemini_model. Gitignored on disk; rebuilds on first run.
+FORMAT2_PORTRAITS_CACHE_DIR = ASSETS / "smm" / "format2_portraits_cache"
