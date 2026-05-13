@@ -59,27 +59,6 @@ def test_photo_hash_raises_on_missing_file(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# generate_seasonal_portraits — signature smoke
-# ---------------------------------------------------------------------------
-
-def test_generate_seasonal_portraits_signature_accepts_kwargs(tmp_path):
-    """Stub: function should be callable with the documented signature.
-
-    Body is implemented in Task 3 (all-cache-hit) + Task 4 (cache-miss);
-    this test guards the contract.
-    """
-    # We expect NotImplementedError until Task 3 lands; raise type guards
-    # against accidental renames in subsequent tasks.
-    with pytest.raises(NotImplementedError):
-        generate_seasonal_portraits(
-            photo=REF_PHOTO,
-            cache_dir=tmp_path / "cache",
-            gemini=None,
-            prompt_version=None,
-        )
-
-
-# ---------------------------------------------------------------------------
 # Task 3 — all-cache-hit path
 # ---------------------------------------------------------------------------
 
@@ -143,4 +122,112 @@ def test_all_cache_hit_returns_dict_keyed_by_season_in_order(tmp_path):
         prompt_version=1,
     )
     # Python dicts are insertion-ordered (3.7+). Verify season order.
+    assert tuple(paths.keys()) == SEASON_ORDER
+
+
+# ---------------------------------------------------------------------------
+# Task 4 — cache-miss path
+# ---------------------------------------------------------------------------
+
+def test_cache_miss_invokes_gemini_per_missing_season(tmp_path):
+    cache_dir = tmp_path / "cache"
+    gemini = _RecordingGeminiClient(model="fake-gemini-1")
+
+    paths = generate_seasonal_portraits(
+        photo=REF_PHOTO,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        prompt_version=1,
+    )
+    assert len(gemini.calls) == 4
+    assert set(paths.keys()) == set(SEASON_ORDER)
+    # Each output PNG written to disk and is RGBA
+    for p in paths.values():
+        assert p.is_file()
+        from PIL import Image as _Img
+        with _Img.open(p) as im:
+            assert im.mode == "RGBA"
+
+
+def test_cache_miss_writes_to_cache_with_correct_key(tmp_path):
+    from smm.format2.portrait_cache import Format2PortraitCache
+    cache_dir = tmp_path / "cache"
+    gemini = _RecordingGeminiClient(model="fake-gemini-1")
+
+    generate_seasonal_portraits(
+        photo=REF_PHOTO,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        prompt_version=7,
+    )
+    cache = Format2PortraitCache(cache_dir)
+    rows = cache.load()
+    assert len(rows) == 4
+    seasons = {r.season for r in rows}
+    assert seasons == set(SEASON_ORDER)
+    for r in rows:
+        assert r.gemini_model == "fake-gemini-1"
+        assert r.prompt_version == 7
+        assert r.photo_sha == photo_hash(REF_PHOTO)
+
+
+def test_cache_miss_passes_correct_prompt_per_season(tmp_path):
+    from smm.format2.seasons import get_seasons
+    cache_dir = tmp_path / "cache"
+    gemini = _RecordingGeminiClient(model="fake-gemini-1")
+
+    generate_seasonal_portraits(
+        photo=REF_PHOTO,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        prompt_version=1,
+    )
+    _, seasons_map = get_seasons()
+    sent_prompts = [c["prompt"] for c in gemini.calls]
+    # Calls happen in SEASON_ORDER; prompts must match.
+    expected = [seasons_map[s].prompt for s in SEASON_ORDER]
+    assert sent_prompts == expected
+
+
+def test_cache_miss_sends_png_bytes_to_gemini(tmp_path):
+    cache_dir = tmp_path / "cache"
+    gemini = _RecordingGeminiClient(model="fake-gemini-1")
+
+    generate_seasonal_portraits(
+        photo=REF_PHOTO,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        prompt_version=1,
+    )
+    # Each call should have non-empty source_png bytes
+    for call in gemini.calls:
+        assert call["src_len"] > 0
+
+
+def test_partial_cache_miss_only_calls_gemini_for_missing(tmp_path):
+    """Pre-seed 2 of 4 seasons; expect Gemini called twice for the rest."""
+    cache_dir = tmp_path / "cache"
+    from smm.format2.portrait_cache import Format2PortraitCache
+    sha = photo_hash(REF_PHOTO)
+    cache = Format2PortraitCache(cache_dir)
+    for s in ("summer", "spring"):
+        cache.write_entry(
+            rgba=Image.new("RGBA", (16, 16), (1, 2, 3, 255)),
+            photo_sha=sha, season=s,
+            gemini_model="fake-gemini-1", prompt_version=1,
+        )
+    gemini = _RecordingGeminiClient(model="fake-gemini-1")
+
+    paths = generate_seasonal_portraits(
+        photo=REF_PHOTO,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        prompt_version=1,
+    )
+    # Two cache hits, two Gemini calls
+    assert len(gemini.calls) == 2
+    # Calls should be for autumn + winter, in SEASON_ORDER
+    _, seasons_map = __import__("smm.format2.seasons", fromlist=["get_seasons"]).get_seasons()
+    expected_prompts = [seasons_map["autumn"].prompt, seasons_map["winter"].prompt]
+    assert [c["prompt"] for c in gemini.calls] == expected_prompts
     assert tuple(paths.keys()) == SEASON_ORDER

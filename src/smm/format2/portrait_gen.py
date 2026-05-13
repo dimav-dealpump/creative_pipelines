@@ -12,11 +12,14 @@ overlay rendering.
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 from pathlib import Path
 from typing import Optional
 
-from smm.format2.portrait_cache import Format2PortraitCache
+from PIL import Image, UnidentifiedImageError
+
+from smm.format2.portrait_cache import Format2PortraitCache, PortraitCacheError
 from smm.format2.seasons import SEASON_ORDER
 from smm.paths import FORMAT2_PORTRAITS_CACHE_DIR
 from smm.recolor.gemini import GeminiImageClient
@@ -33,12 +36,7 @@ class Format2PortraitError(RuntimeError):
 
 
 def photo_hash(photo: Path) -> str:
-    """Return the SHA-256 hex digest of `photo`'s raw bytes.
-
-    Hashes file bytes (not decoded pixel data) so re-encoding the same
-    image — even losslessly — produces a different identity, which is
-    the desired cache-invalidation behavior.
-    """
+    """Return the SHA-256 hex digest of `photo`'s raw bytes."""
     p = Path(photo)
     try:
         data = p.read_bytes()
@@ -47,6 +45,33 @@ def photo_hash(photo: Path) -> str:
     except OSError as e:
         raise Format2PortraitError(f"cannot read photo {p}: {e}") from e
     return hashlib.sha256(data).hexdigest()
+
+
+def _load_photo_as_png_bytes(photo: Path) -> bytes:
+    """Open `photo` via PIL and re-encode as PNG bytes.
+
+    The Gemini image-edit API expects PNG bytes (see
+    smm.recolor.gemini.GeminiImageClient.recolor signature). Re-encoding via
+    PIL also normalizes EXIF orientation and strips metadata, so the bytes
+    sent to Gemini are deterministic w.r.t. pixel content.
+    """
+    try:
+        with Image.open(photo) as im:
+            im.load()
+            rgb = im.convert("RGB")
+            buf = io.BytesIO()
+            rgb.save(buf, format="PNG")
+            return buf.getvalue()
+    except (OSError, UnidentifiedImageError) as e:
+        raise Format2PortraitError(
+            f"cannot decode photo as image: {photo}: {e}"
+        ) from e
+
+
+def _default_model_name() -> str:
+    """Return the model name that GeminiImageGenAIClient() would use by default."""
+    from smm.recolor.gemini import GeminiImageGenAIClient
+    return GeminiImageGenAIClient.DEFAULT_MODEL
 
 
 def generate_seasonal_portraits(
@@ -69,12 +94,13 @@ def generate_seasonal_portraits(
             `smm.format2.seasons.prompt_version()`.
 
     Returns:
-        dict mapping season name → absolute Path to RGBA PNG.
+        dict mapping season name → absolute Path to RGBA PNG, with keys in
+        SEASON_ORDER.
 
     Raises:
-        Format2PortraitError on photo read failure, Gemini failure,
-            or cache write failure. Partial cache state may persist
-            (next call resumes from where the failure occurred).
+        Format2PortraitError on photo read failure, Gemini failure, or cache
+            write failure. Partial cache state may persist (next call resumes
+            from where the failure occurred).
     """
     cache_dir_p = Path(cache_dir) if cache_dir is not None else FORMAT2_PORTRAITS_CACHE_DIR
     cache = Format2PortraitCache(cache_dir_p)
@@ -83,15 +109,15 @@ def generate_seasonal_portraits(
     sha = photo_hash(photo_p)
 
     if prompt_version is None:
-        # Local import keeps the module importable in environments where
-        # seasons.json is absent (test isolation).
         from smm.format2.seasons import prompt_version as _pv
         prompt_version = _pv()
 
-    # We need the gemini model name for cache key construction even on cache hits
-    # (we filter by model in lookup). Lazy-instantiate only when first needed.
+    # Lazy: avoid both (a) Gemini SDK instantiation when every season is cached
+    # and (b) reading the photo bytes off disk when no Gemini call is needed.
     _gemini: Optional[GeminiImageClient] = gemini
     model_name = _gemini.model if _gemini is not None else _default_model_name()
+    _png_bytes_cache: Optional[bytes] = None
+    _seasons_map: Optional[dict] = None
 
     results: dict[str, Path] = {}
     for season in SEASON_ORDER:
@@ -104,17 +130,42 @@ def generate_seasonal_portraits(
         if hits:
             results[season] = (cache.cache_dir / hits[0].output_path).resolve()
             continue
-        # Cache-miss path filled in by Task 4.
-        raise NotImplementedError("cache-miss path filled in by Task 4")
+
+        # Cache miss — lazily load deps on first miss.
+        if _gemini is None:
+            from smm.recolor.gemini import GeminiImageGenAIClient
+            _gemini = GeminiImageGenAIClient()
+            # Refresh model_name in case lazy ctor uses a different default.
+            model_name = _gemini.model
+        if _png_bytes_cache is None:
+            _png_bytes_cache = _load_photo_as_png_bytes(photo_p)
+        if _seasons_map is None:
+            from smm.format2.seasons import get_seasons
+            _, _seasons_map = get_seasons()
+
+        prompt = _seasons_map[season].prompt
+        _log.info("portrait_gen: cache miss season=%s; calling Gemini", season)
+        try:
+            edited = _gemini.recolor(source_png=_png_bytes_cache, prompt=prompt)
+        except Exception as e:
+            raise Format2PortraitError(
+                f"Gemini stylize failed for season {season!r}: {e}"
+            ) from e
+
+        # Gemini returns RGB (no alpha); convert to RGBA for the cache invariant.
+        rgba = edited.convert("RGBA")
+        try:
+            entry = cache.write_entry(
+                rgba=rgba,
+                photo_sha=sha,
+                season=season,
+                gemini_model=model_name,
+                prompt_version=prompt_version,
+            )
+        except PortraitCacheError as e:
+            raise Format2PortraitError(
+                f"cache write failed for season {season!r}: {e}"
+            ) from e
+        results[season] = (cache.cache_dir / entry.output_path).resolve()
 
     return results
-
-
-def _default_model_name() -> str:
-    """Return the model name that GeminiImageGenAIClient() would use by default.
-
-    Pulled out so cache lookups can compute the same model string before
-    a Gemini client is instantiated (lazy-init on first cache miss).
-    """
-    from smm.recolor.gemini import GeminiImageGenAIClient
-    return GeminiImageGenAIClient.DEFAULT_MODEL
