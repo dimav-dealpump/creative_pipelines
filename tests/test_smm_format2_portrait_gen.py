@@ -77,3 +77,70 @@ def test_generate_seasonal_portraits_signature_accepts_kwargs(tmp_path):
             gemini=None,
             prompt_version=None,
         )
+
+
+# ---------------------------------------------------------------------------
+# Task 3 — all-cache-hit path
+# ---------------------------------------------------------------------------
+
+class _RecordingGeminiClient:
+    """GeminiImageClient stub. Tracks every call and returns a canned RGB.
+
+    Lives at module scope (not inside a single test) so multiple tests can
+    share the stub setup without copy-paste.
+    """
+
+    def __init__(self, *, model: str = "fake-gemini-1") -> None:
+        self.model = model
+        self.calls: list[dict] = []
+
+    def recolor(self, *, source_png: bytes, prompt: str):
+        self.calls.append({"prompt": prompt, "src_len": len(source_png)})
+        return Image.new("RGB", (16, 16), (50, 80, 110))
+
+
+def _seed_full_cache(cache_dir: Path, photo: Path, *, model: str, version: int) -> None:
+    """Pre-populate the cache with all 4 seasons for `photo`."""
+    from smm.format2.portrait_cache import Format2PortraitCache
+    cache = Format2PortraitCache(cache_dir)
+    sha = photo_hash(photo)
+    for season in SEASON_ORDER:
+        cache.write_entry(
+            rgba=Image.new("RGBA", (16, 16), (10, 10, 10, 255)),
+            photo_sha=sha,
+            season=season,
+            gemini_model=model,
+            prompt_version=version,
+        )
+
+
+def test_all_cache_hit_skips_gemini(tmp_path):
+    cache_dir = tmp_path / "cache"
+    _seed_full_cache(cache_dir, REF_PHOTO, model="fake-gemini-1", version=1)
+    gemini = _RecordingGeminiClient(model="fake-gemini-1")
+
+    paths = generate_seasonal_portraits(
+        photo=REF_PHOTO,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        prompt_version=1,
+    )
+    assert gemini.calls == []
+    assert set(paths.keys()) == set(SEASON_ORDER)
+    for p in paths.values():
+        assert p.is_file()
+
+
+def test_all_cache_hit_returns_dict_keyed_by_season_in_order(tmp_path):
+    cache_dir = tmp_path / "cache"
+    _seed_full_cache(cache_dir, REF_PHOTO, model="fake-gemini-1", version=1)
+    gemini = _RecordingGeminiClient(model="fake-gemini-1")
+
+    paths = generate_seasonal_portraits(
+        photo=REF_PHOTO,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        prompt_version=1,
+    )
+    # Python dicts are insertion-ordered (3.7+). Verify season order.
+    assert tuple(paths.keys()) == SEASON_ORDER

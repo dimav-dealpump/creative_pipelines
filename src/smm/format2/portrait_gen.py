@@ -76,4 +76,45 @@ def generate_seasonal_portraits(
             or cache write failure. Partial cache state may persist
             (next call resumes from where the failure occurred).
     """
-    raise NotImplementedError("filled in by Task 3 + Task 4")
+    cache_dir_p = Path(cache_dir) if cache_dir is not None else FORMAT2_PORTRAITS_CACHE_DIR
+    cache = Format2PortraitCache(cache_dir_p)
+
+    photo_p = Path(photo)
+    sha = photo_hash(photo_p)
+
+    if prompt_version is None:
+        # Local import keeps the module importable in environments where
+        # seasons.json is absent (test isolation).
+        from smm.format2.seasons import prompt_version as _pv
+        prompt_version = _pv()
+
+    # We need the gemini model name for cache key construction even on cache hits
+    # (we filter by model in lookup). Lazy-instantiate only when first needed.
+    _gemini: Optional[GeminiImageClient] = gemini
+    model_name = _gemini.model if _gemini is not None else _default_model_name()
+
+    results: dict[str, Path] = {}
+    for season in SEASON_ORDER:
+        hits = cache.lookup(
+            photo_sha=sha,
+            season=season,
+            prompt_version=prompt_version,
+            gemini_model=model_name,
+        )
+        if hits:
+            results[season] = (cache.cache_dir / hits[0].output_path).resolve()
+            continue
+        # Cache-miss path filled in by Task 4.
+        raise NotImplementedError("cache-miss path filled in by Task 4")
+
+    return results
+
+
+def _default_model_name() -> str:
+    """Return the model name that GeminiImageGenAIClient() would use by default.
+
+    Pulled out so cache lookups can compute the same model string before
+    a Gemini client is instantiated (lazy-init on first cache miss).
+    """
+    from smm.recolor.gemini import GeminiImageGenAIClient
+    return GeminiImageGenAIClient.DEFAULT_MODEL
