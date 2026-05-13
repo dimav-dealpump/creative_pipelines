@@ -193,5 +193,66 @@ def render_collage(
     name: str,
     output_path: Path,
 ) -> Path:
-    """Render the 1080×1920 collage hook PNG. See module docstring."""
-    raise NotImplementedError("filled in by Task 3")
+    """Render the 1080×1920 collage hook PNG."""
+    if not isinstance(name, str) or not name.strip():
+        raise Format2OverlayError(f"name must be non-empty string; got {name!r}")
+    got = set(portraits.keys())
+    expected = set(SEASON_ORDER)
+    missing = expected - got
+    extra = got - expected
+    if missing:
+        raise Format2OverlayError(
+            f"portraits missing required season(s): {sorted(missing)}"
+        )
+    if extra:
+        raise Format2OverlayError(
+            f"portraits has unknown season(s): {sorted(extra)}"
+        )
+
+    canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
+    cell_w = CANVAS_W // 2     # 540
+    cell_h = CANVAS_H // 2     # 960
+    positions = [
+        (0, 0),
+        (cell_w, 0),
+        (0, cell_h),
+        (cell_w, cell_h),
+    ]
+    for season, (x, y) in zip(SEASON_ORDER, positions):
+        portrait = _load_portrait_rgba(Path(portraits[season]))
+        cell_img = _cover_resize(portrait, cell_w, cell_h)
+        canvas.paste(cell_img, (x, y))
+
+    # Red banner "WHAT SEASON IS {NAME}?"
+    draw = ImageDraw.Draw(canvas)
+    banner_text = f"WHAT SEASON IS {name.upper()}?"
+    font = _font(_COLLAGE_BANNER_FONT_SIZE)
+    bbox = draw.textbbox((0, 0), banner_text, font=font)
+    text_w = bbox[2] - bbox[0]
+    text_h = bbox[3] - bbox[1]
+    pill_w = text_w + 2 * _COLLAGE_BANNER_PAD_X
+    pill_h = text_h + 2 * _COLLAGE_BANNER_PAD_Y
+    pill_x = (CANVAS_W - pill_w) // 2
+    pill_y = _COLLAGE_BANNER_Y
+    draw.rounded_rectangle(
+        (pill_x, pill_y, pill_x + pill_w, pill_y + pill_h),
+        radius=24,
+        fill=_COLLAGE_BANNER_COLOR + (255,),
+    )
+    draw.text(
+        (pill_x + _COLLAGE_BANNER_PAD_X, pill_y + _COLLAGE_BANNER_PAD_Y - bbox[1]),
+        banner_text,
+        font=font,
+        fill=_COLLAGE_BANNER_TEXT + (255,),
+    )
+
+    _punch_hole(
+        canvas,
+        PIP_HOLE_COLLAGE_X,
+        PIP_HOLE_COLLAGE_Y,
+        PIP_HOLE_COLLAGE_W,
+        PIP_HOLE_COLLAGE_H,
+    )
+
+    _atomic_save_png(canvas, output_path)
+    return Path(output_path)

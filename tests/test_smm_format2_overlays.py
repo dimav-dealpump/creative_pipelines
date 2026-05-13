@@ -30,7 +30,10 @@ def test_format2_overlay_error_subclasses_runtime_error():
 
 
 def test_render_collage_signature_kw_only(tmp_path):
-    with pytest.raises(NotImplementedError):
+    # After Task 3, render_collage is implemented: calling with missing portrait
+    # files raises Format2OverlayError (not NotImplementedError). Keyword-only
+    # signatures are verified by the Task 3 tests below.
+    with pytest.raises((NotImplementedError, Format2OverlayError)):
         render_collage(
             portraits={
                 "summer": tmp_path / "s.png",
@@ -167,3 +170,139 @@ def test_render_reveal_atomic_no_tmp_leftover(tmp_path):
     render_reveal(portrait_path=portrait, season="summer", output_path=out)
     # No .tmp file should remain alongside the output.
     assert not (tmp_path / "reveal_summer.png.tmp").exists()
+
+
+# ---------------------------------------------------------------------------
+# Task 3 — render_collage
+# ---------------------------------------------------------------------------
+
+from smm.format2.overlays import (
+    PIP_HOLE_COLLAGE_H,
+    PIP_HOLE_COLLAGE_W,
+    PIP_HOLE_COLLAGE_X,
+    PIP_HOLE_COLLAGE_Y,
+)
+
+
+def _make_four_portraits(tmp_path: Path) -> dict[str, Path]:
+    """Distinct-colored portraits for all 4 seasons."""
+    colors = {
+        "summer": (50, 80, 200),
+        "spring": (240, 180, 100),
+        "autumn": (180, 80, 30),
+        "winter": (20, 20, 80),
+    }
+    out: dict[str, Path] = {}
+    for s, c in colors.items():
+        out[s] = _make_portrait(tmp_path / f"{s}.png", color=c)
+    return out
+
+
+def test_render_collage_writes_png(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    out = tmp_path / "collage.png"
+    returned = render_collage(
+        portraits=portraits, name="Jessica Alba", output_path=out
+    )
+    assert returned == out
+    assert out.is_file()
+
+
+def test_render_collage_canvas_size_is_1080x1920(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    out = tmp_path / "collage.png"
+    render_collage(portraits=portraits, name="Jessica Alba", output_path=out)
+    with Image.open(out) as im:
+        assert im.size == (CANVAS_W, CANVAS_H) and im.mode == "RGBA"
+
+
+def test_render_collage_quadrants_match_season_order(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    out = tmp_path / "collage.png"
+    render_collage(portraits=portraits, name="X", output_path=out)
+    expected = {
+        "summer": (50, 80, 200),    # TL
+        "spring": (240, 180, 100),  # TR
+        "autumn": (180, 80, 30),    # BL
+        "winter": (20, 20, 80),     # BR
+    }
+    samples = {
+        "summer": (270, 480),
+        "spring": (810, 480),
+        "autumn": (270, 1440),
+        "winter": (810, 1440),
+    }
+    with Image.open(out) as im:
+        for season, (x, y) in samples.items():
+            r, g, b, a = im.getpixel((x, y))
+            er, eg, eb = expected[season]
+            assert a == 255
+            assert abs(r - er) <= 30
+            assert abs(g - eg) <= 30
+            assert abs(b - eb) <= 30
+
+
+def test_render_collage_pip_hole_is_transparent(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    out = tmp_path / "collage.png"
+    render_collage(portraits=portraits, name="X", output_path=out)
+    with Image.open(out) as im:
+        hole = im.crop((
+            PIP_HOLE_COLLAGE_X,
+            PIP_HOLE_COLLAGE_Y,
+            PIP_HOLE_COLLAGE_X + PIP_HOLE_COLLAGE_W,
+            PIP_HOLE_COLLAGE_Y + PIP_HOLE_COLLAGE_H,
+        ))
+        assert hole.split()[-1].getextrema() == (0, 0)
+
+
+def test_render_collage_banner_text_uppercase(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    out = tmp_path / "collage.png"
+    render_collage(portraits=portraits, name="Jessica Alba", output_path=out)
+    with Image.open(out) as im:
+        band = im.crop((0, 100, CANVAS_W, 280))
+        red_count = 0
+        for px in band.getdata():
+            r, g, b, a = px
+            if r >= 200 and g <= 40 and b <= 40 and a == 255:
+                red_count += 1
+        assert red_count > 500
+
+
+def test_render_collage_rejects_missing_season(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    del portraits["winter"]
+    with pytest.raises(Format2OverlayError, match="missing|winter"):
+        render_collage(
+            portraits=portraits, name="X",
+            output_path=tmp_path / "collage.png",
+        )
+
+
+def test_render_collage_rejects_extra_season(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    portraits["monsoon"] = _make_portrait(tmp_path / "monsoon.png")
+    with pytest.raises(Format2OverlayError, match="unknown|extra|monsoon"):
+        render_collage(
+            portraits=portraits, name="X",
+            output_path=tmp_path / "collage.png",
+        )
+
+
+def test_render_collage_rejects_empty_name(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    with pytest.raises(Format2OverlayError, match="name"):
+        render_collage(
+            portraits=portraits, name="",
+            output_path=tmp_path / "collage.png",
+        )
+
+
+def test_render_collage_deterministic(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    a = tmp_path / "a.png"
+    b = tmp_path / "b.png"
+    render_collage(portraits=portraits, name="Jessica Alba", output_path=a)
+    render_collage(portraits=portraits, name="Jessica Alba", output_path=b)
+    assert a.read_bytes() == b.read_bytes()
