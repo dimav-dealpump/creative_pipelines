@@ -306,3 +306,75 @@ def test_render_collage_deterministic(tmp_path):
     render_collage(portraits=portraits, name="Jessica Alba", output_path=a)
     render_collage(portraits=portraits, name="Jessica Alba", output_path=b)
     assert a.read_bytes() == b.read_bytes()
+
+
+# ---------------------------------------------------------------------------
+# Task 4 — pipeline-shape tests
+# ---------------------------------------------------------------------------
+
+import hashlib
+
+from smm.format2.seasons import SEASON_ORDER as _SEASON_ORDER
+
+
+def test_render_reveal_all_four_seasons_produces_distinct_pngs(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    outputs: dict[str, Path] = {}
+    for season in _SEASON_ORDER:
+        out = tmp_path / f"reveal_{season}.png"
+        render_reveal(
+            portrait_path=portraits[season], season=season, output_path=out
+        )
+        outputs[season] = out
+    assert len(outputs) == 4
+    digests = {
+        s: hashlib.md5(p.read_bytes()).hexdigest()
+        for s, p in outputs.items()
+    }
+    assert len(set(digests.values())) == 4
+
+
+def test_render_reveal_label_differs_across_seasons(tmp_path):
+    portrait = _make_portrait(tmp_path / "shared.png", color=(100, 100, 100))
+    a = tmp_path / "a.png"
+    b = tmp_path / "b.png"
+    render_reveal(portrait_path=portrait, season="summer", output_path=a)
+    render_reveal(portrait_path=portrait, season="winter", output_path=b)
+    assert a.read_bytes() != b.read_bytes()
+
+
+def test_collage_and_reveal_share_canvas_geometry(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    collage_out = tmp_path / "collage.png"
+    render_collage(portraits=portraits, name="X", output_path=collage_out)
+    reveal_out = tmp_path / "reveal_summer.png"
+    render_reveal(
+        portrait_path=portraits["summer"], season="summer",
+        output_path=reveal_out,
+    )
+    with Image.open(collage_out) as c, Image.open(reveal_out) as r:
+        assert c.size == r.size == (CANVAS_W, CANVAS_H)
+        assert c.mode == r.mode == "RGBA"
+
+
+def test_full_pipeline_call_shape(tmp_path):
+    portraits = _make_four_portraits(tmp_path)
+    overlays_dir = tmp_path / "overlays"
+    overlays_dir.mkdir()
+
+    collage = overlays_dir / "collage.png"
+    render_collage(
+        portraits=portraits, name="Jessica Alba", output_path=collage
+    )
+
+    reveals: dict[str, Path] = {}
+    for season in _SEASON_ORDER:
+        out = overlays_dir / f"reveal_{season}.png"
+        render_reveal(
+            portrait_path=portraits[season], season=season, output_path=out
+        )
+        reveals[season] = out
+
+    assert collage.is_file()
+    assert all(p.is_file() for p in reveals.values())
+    assert tuple(reveals.keys()) == _SEASON_ORDER
