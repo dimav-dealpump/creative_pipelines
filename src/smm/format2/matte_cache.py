@@ -11,6 +11,7 @@ milliseconds. WS5 (orchestrator) calls this during stage C.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 from typing import Optional
@@ -27,8 +28,21 @@ class Format2MatteError(RuntimeError):
 
 
 def template_sha(template: Path) -> str:
-    """Return the SHA-256 hex digest of `template`'s raw bytes (64 chars)."""
-    raise NotImplementedError("filled in by Task 5")
+    """Return the SHA-256 hex digest of `template`'s raw bytes (64 chars).
+
+    Hashes file bytes (not decoded frames) so re-encoding the same source
+    even losslessly invalidates the cache, which is the desired behavior
+    (the matte is keyed to the encoded template that the compositor will
+    overlay against — any pixel drift breaks alignment).
+    """
+    p = Path(template)
+    try:
+        data = p.read_bytes()
+    except FileNotFoundError as e:
+        raise Format2MatteError(f"template not found: {p}") from e
+    except OSError as e:
+        raise Format2MatteError(f"cannot read template {p}: {e}") from e
+    return hashlib.sha256(data).hexdigest()
 
 
 def matte_template(
