@@ -1,8 +1,9 @@
 """Format-2 (seasonal-portrait reel) pipeline.
 
 Workstream 1 (bootstrap): brief schema, seasons loader, CLI stub.
-Subsequent workstreams add portrait_gen, splice, overlays, compositor,
-orchestrator. See:
+Workstream 2 (portrait gen): cache-keyed Gemini stylize → 4 seasonal portraits.
+Subsequent workstreams add splice + matte, overlays, compositor, orchestrator.
+See:
   docs/superpowers/specs/2026-05-12-smm-format-2-seasonal-portrait-design.md
 """
 from __future__ import annotations
@@ -13,6 +14,16 @@ from smm.format2.brief import (
     load_brief,
     save_brief,
     validate_brief,
+)
+from smm.format2.portrait_cache import (
+    Format2PortraitCache,
+    PortraitCacheEntry,
+    PortraitCacheError,
+)
+from smm.format2.portrait_gen import (
+    Format2PortraitError,
+    generate_seasonal_portraits,
+    photo_hash,
 )
 from smm.format2.seasons import (
     SEASON_ORDER,
@@ -37,4 +48,12 @@ __all__ = [
     "get_seasons",
     "load_seasons",
     "prompt_version",
+    # Portrait cache
+    "Format2PortraitCache",
+    "PortraitCacheEntry",
+    "PortraitCacheError",
+    # Portrait generation
+    "Format2PortraitError",
+    "generate_seasonal_portraits",
+    "photo_hash",
 ]
