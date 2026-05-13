@@ -17,6 +17,7 @@ the compositor as the single source of truth for speaker video + audio.
 from __future__ import annotations
 
 import logging
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -50,6 +51,34 @@ class SpliceBudget:
     def default(cls) -> "SpliceBudget":
         """Spec defaults: cue 2 + 0.72s inter-cue pause = [3.62, 7.08), max 3.46s."""
         return cls(start=3.62, end=7.08, max_clip_dur=3.46)
+
+
+def _probe_clip_duration(path: Path) -> float:
+    """Return clip duration in seconds via `ffprobe -show_entries format=duration`.
+
+    Mirrors silence_trim.py's _probe_duration_s. Raises Format2SpliceError
+    on any failure (subprocess error, missing file, malformed output).
+    """
+    p = Path(path)
+    try:
+        out = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(p),
+            ],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+    except (subprocess.SubprocessError, OSError) as e:
+        raise Format2SpliceError(f"ffprobe failed for {p}: {e}") from e
+    raw = out.stdout.strip()
+    try:
+        return float(raw)
+    except ValueError as e:
+        raise Format2SpliceError(
+            f"ffprobe gave non-float duration for {p}: {raw!r}"
+        ) from e
 
 
 def splice_name_clip(
