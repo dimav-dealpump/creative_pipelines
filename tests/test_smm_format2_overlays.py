@@ -378,3 +378,16 @@ def test_full_pipeline_call_shape(tmp_path):
     assert collage.is_file()
     assert all(p.is_file() for p in reveals.values())
     assert tuple(reveals.keys()) == _SEASON_ORDER
+
+
+def test_overlay_public_reexports():
+    import smm.format2 as f2
+    assert f2.render_collage is render_collage
+    assert f2.render_reveal is render_reveal
+    assert f2.Format2OverlayError is Format2OverlayError
+
+
+def test_overlay_public_surface_size():
+    """WS4 grows the public surface from 17 -> 20."""
+    import smm.format2 as f2
+    assert len(f2.__all__) == 20
