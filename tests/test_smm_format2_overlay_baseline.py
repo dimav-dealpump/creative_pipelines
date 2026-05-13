@@ -3,7 +3,10 @@
 Gated by RUN_PNG_BASELINE=1: Pillow + system fonts are not byte-stable
 across machines, so this test only runs when the operator opts in.
 
-Regenerate baseline_overlay_md5s.json after an intentional change.
+`baseline_overlay_md5s.json` ships empty ({}) — populate it locally on the
+machine that will run the baseline check, then commit the resulting JSON
+in a follow-up if you want byte-stable assertions for that environment.
+When the JSON is empty, this test self-skips with a regen instruction.
 """
 from __future__ import annotations
 
@@ -57,10 +60,16 @@ def _build_overlays(tmp_path: Path) -> dict[str, Path]:
 
 
 def test_overlay_md5_baseline(tmp_path):
+    expected = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+    if not expected:
+        pytest.skip(
+            f"{BASELINE_PATH.name} is empty; regenerate locally with "
+            "RUN_PNG_BASELINE=1 and a one-shot script that hashes "
+            "_build_overlays() outputs and writes the JSON."
+        )
     outputs = _build_overlays(tmp_path)
     actual = {
         name: hashlib.md5(p.read_bytes()).hexdigest()
         for name, p in outputs.items()
     }
-    expected = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
     assert actual == expected

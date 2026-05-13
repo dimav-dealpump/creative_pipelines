@@ -30,10 +30,8 @@ def test_format2_overlay_error_subclasses_runtime_error():
 
 
 def test_render_collage_signature_kw_only(tmp_path):
-    # After Task 3, render_collage is implemented: calling with missing portrait
-    # files raises Format2OverlayError (not NotImplementedError). Keyword-only
-    # signatures are verified by the Task 3 tests below.
-    with pytest.raises((NotImplementedError, Format2OverlayError)):
+    """Calling render_collage with missing portrait files raises Format2OverlayError."""
+    with pytest.raises(Format2OverlayError):
         render_collage(
             portraits={
                 "summer": tmp_path / "s.png",
@@ -47,10 +45,8 @@ def test_render_collage_signature_kw_only(tmp_path):
 
 
 def test_render_reveal_signature_kw_only(tmp_path):
-    # After Task 2, render_reveal is implemented: calling with a missing portrait
-    # raises Format2OverlayError (not NotImplementedError). Keyword-only
-    # signatures are verified by the Task 2 tests below.
-    with pytest.raises((NotImplementedError, Format2OverlayError)):
+    """Calling render_reveal with a missing portrait raises Format2OverlayError."""
+    with pytest.raises(Format2OverlayError):
         render_reveal(
             portrait_path=tmp_path / "s.png",
             season="summer",
