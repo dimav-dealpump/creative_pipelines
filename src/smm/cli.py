@@ -87,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
                                help="Pre-fill the recolor cache (sub-spec 05; not implemented in v1)")
     p_prebake.add_argument("colors", help="Path to colors.txt (one 'base contrast' per line)")
 
+    # Format-2 (seasonal-portrait reel) — workstream 1 onwards.
+    from smm.format2.cli import add_subparser as _format2_add_subparser
+    _format2_add_subparser(sub)
+
     args = parser.parse_args(argv)
 
     if args.cmd == "render":
@@ -104,6 +108,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "prebake":
         from smm.cli_prebake import prebake_cmd
         return prebake_cmd(args)
+    if args.cmd == "format2":
+        from smm.format2.cli import format2_cmd
+        return format2_cmd(args)
     return 1
 
 

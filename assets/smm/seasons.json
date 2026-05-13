@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "order": ["summer", "spring", "autumn", "winter"],
+  "seasons": {
+    "summer": {
+      "label": "summer",
+      "prompt": "Restyle as Color-Analysis Summer archetype: cool, light, muted palette. Soft ashy-blonde or light-brown hair, soft rose lipstick, blue-grey blazer or top. Preserve face geometry, pose, gaze. Photorealistic, fashion editorial."
+    },
+    "spring": {
+      "label": "spring",
+      "prompt": "Restyle as Color-Analysis Spring archetype: warm, light, bright palette. Golden-blonde or warm honey hair, peachy-coral lipstick, peach or warm pink top. Preserve face geometry, pose, gaze. Photorealistic, fashion editorial."
+    },
+    "autumn": {
+      "label": "autumn",
+      "prompt": "Restyle as Color-Analysis Autumn archetype: warm, deep, muted palette. Rich auburn or copper-red hair, terracotta or warm brick lipstick, olive or rust blazer/top. Preserve face geometry, pose, gaze. Photorealistic, fashion editorial."
+    },
+    "winter": {
+      "label": "winter",
+      "prompt": "Restyle as Color-Analysis Winter archetype: cool, deep, bright palette. Jet-black or very dark cool-brown hair, deep berry or cool red lipstick, navy or black jewel-tone top. Preserve face geometry, pose, gaze. Photorealistic, fashion editorial."
+    }
+  }
+}

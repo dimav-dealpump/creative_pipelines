@@ -283,7 +283,7 @@ Prompts are starter text — wording will be iterated during implementation, not
 
 ```
 assets/smm/
-├── reel_format_2_speaker_template.mp4          # already in repo
+├── reel_format_2_speaker_template.mp4          # local-only, gitignored (22 MB); see "Manual asset setup" below
 ├── reel_format_2_speaker_template.srt          # NEW — whisper-built, hand-verified
 ├── reel_format_2_speaker_template_matte.mov    # generated on first run; gitignored
 ├── reel_format_2_speaker_template_matte.sha256 # committed; runtime verifies
@@ -291,6 +291,17 @@ assets/smm/
 ```
 
 The matte `.mov` is too big for git. **Decision:** generate-on-first-run, sha256-pinned, gitignored cache (`assets/smm/cache/`). Same model as the recolor cache today. The `.sha256` file is committed so we can detect cache drift.
+
+### Manual asset setup (for fresh clones)
+
+The 22 MB `reel_format_2_speaker_template.mp4` is gitignored and not part of any commit. On a fresh clone:
+
+1. Obtain the source `.mp4` (re-record via HeyGen with look_id `85f45a9e538d4d5a8af8b33825030367`, or copy from an existing checkout).
+2. Place it at `assets/smm/reel_format_2_speaker_template.mp4`.
+3. Confirm with `git check-ignore -v assets/smm/reel_format_2_speaker_template.mp4` (should match `assets/`).
+4. Tests that need the .mp4 (`test_existing_template_video_present_on_disk`, plus all workstream-3+ rendering tests) skip cleanly if the file is absent.
+
+The committed SRT (`reel_format_2_speaker_template.srt`) is whisper-built from this exact `.mp4` — if you re-record the template, you must re-generate the SRT and verify the cue boundaries still match the spec's seven-cue table.
 
 ## Error handling
 

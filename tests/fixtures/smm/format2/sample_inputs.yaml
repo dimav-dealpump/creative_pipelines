@@ -1,0 +1,4 @@
+schema_version: 1
+celebrity:
+  name: "Jessica Alba"
+  photo: "tests/fixtures/smm/format2/sample_photo.jpg"
