@@ -45,8 +45,6 @@ output/
 !assets/.gitkeep
 !assets/music/
 !assets/music/.gitkeep
-!assets/smm/
-!assets/smm/*
 !assets/smm/reel_format_2_speaker_template.srt
 !output/.gitkeep
 !src/assets/
