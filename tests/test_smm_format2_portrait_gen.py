@@ -232,3 +232,115 @@ def test_partial_cache_miss_only_calls_gemini_for_missing(tmp_path):
     expected_prompts = [seasons_map["autumn"].prompt, seasons_map["winter"].prompt]
     assert [c["prompt"] for c in gemini.calls] == expected_prompts
     assert tuple(paths.keys()) == SEASON_ORDER
+
+
+# ---------------------------------------------------------------------------
+# Task 5 — failure semantics + version invalidation + re-exports
+# ---------------------------------------------------------------------------
+
+class _FailingGeminiClient:
+    """Stub that raises on the Nth call (1-indexed). Tracks all calls."""
+
+    def __init__(self, *, model: str, fail_on_call: int) -> None:
+        self.model = model
+        self.fail_on_call = fail_on_call
+        self.calls: list[dict] = []
+
+    def recolor(self, *, source_png: bytes, prompt: str):
+        self.calls.append({"prompt": prompt})
+        if len(self.calls) == self.fail_on_call:
+            raise RuntimeError("simulated Gemini transport error")
+        return Image.new("RGB", (16, 16), (33, 66, 99))
+
+
+def test_gemini_failure_raises_with_season_in_message(tmp_path):
+    gemini = _FailingGeminiClient(model="fake-gemini-1", fail_on_call=1)
+    with pytest.raises(Format2PortraitError, match="summer"):
+        generate_seasonal_portraits(
+            photo=REF_PHOTO,
+            cache_dir=tmp_path / "cache",
+            gemini=gemini,
+            prompt_version=1,
+        )
+
+
+def test_gemini_failure_after_partial_success_persists_earlier_cache(tmp_path):
+    """Season 3 fails; seasons 1 & 2 should already be on disk for resume.
+
+    Failure on autumn (3rd call) → expect summer + spring rows in cache,
+    no autumn or winter rows.
+    """
+    from smm.format2.portrait_cache import Format2PortraitCache
+    cache_dir = tmp_path / "cache"
+    gemini = _FailingGeminiClient(model="fake-gemini-1", fail_on_call=3)
+    with pytest.raises(Format2PortraitError, match="autumn"):
+        generate_seasonal_portraits(
+            photo=REF_PHOTO,
+            cache_dir=cache_dir,
+            gemini=gemini,
+            prompt_version=1,
+        )
+    cache = Format2PortraitCache(cache_dir)
+    rows = cache.load()
+    seasons_written = {r.season for r in rows}
+    assert seasons_written == {"summer", "spring"}
+
+
+def test_version_bump_invalidates_cache_and_recalls_gemini(tmp_path):
+    cache_dir = tmp_path / "cache"
+    _seed_full_cache(cache_dir, REF_PHOTO, model="fake-gemini-1", version=1)
+    gemini = _RecordingGeminiClient(model="fake-gemini-1")
+
+    # Call with prompt_version=2 → all rows are v1 → all miss → 4 Gemini calls
+    paths = generate_seasonal_portraits(
+        photo=REF_PHOTO,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        prompt_version=2,
+    )
+    assert len(gemini.calls) == 4
+    assert set(paths.keys()) == set(SEASON_ORDER)
+
+
+def test_model_bump_invalidates_cache_and_recalls_gemini(tmp_path):
+    cache_dir = tmp_path / "cache"
+    _seed_full_cache(cache_dir, REF_PHOTO, model="fake-gemini-1", version=1)
+    gemini = _RecordingGeminiClient(model="fake-gemini-2")  # different model
+
+    paths = generate_seasonal_portraits(
+        photo=REF_PHOTO,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        prompt_version=1,
+    )
+    assert len(gemini.calls) == 4
+    assert set(paths.keys()) == set(SEASON_ORDER)
+
+
+def test_prompt_version_defaults_from_seasons_json(tmp_path):
+    """When prompt_version=None, the value comes from seasons.json's `version`."""
+    from smm.format2.seasons import prompt_version as _pv
+    cache_dir = tmp_path / "cache"
+    gemini = _RecordingGeminiClient(model="fake-gemini-1")
+    generate_seasonal_portraits(
+        photo=REF_PHOTO,
+        cache_dir=cache_dir,
+        gemini=gemini,
+        prompt_version=None,
+    )
+    from smm.format2.portrait_cache import Format2PortraitCache
+    cache = Format2PortraitCache(cache_dir)
+    rows = cache.load()
+    for r in rows:
+        assert r.prompt_version == _pv()
+
+
+# ---------------------------------------------------------------------------
+# Public re-exports from smm.format2
+# ---------------------------------------------------------------------------
+
+def test_public_reexports_from_smm_format2():
+    import smm.format2 as f2
+    assert f2.generate_seasonal_portraits is generate_seasonal_portraits
+    assert f2.photo_hash is photo_hash
+    assert f2.Format2PortraitError is Format2PortraitError
