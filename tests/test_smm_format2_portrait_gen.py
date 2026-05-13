@@ -344,3 +344,37 @@ def test_public_reexports_from_smm_format2():
     assert f2.generate_seasonal_portraits is generate_seasonal_portraits
     assert f2.photo_hash is photo_hash
     assert f2.Format2PortraitError is Format2PortraitError
+
+
+def test_failure_then_resume_only_calls_gemini_for_remaining_seasons(tmp_path):
+    """End-to-end resume: 1st call fails on autumn, 2nd call recovers.
+
+    Validates the no-silent-fallback + partial-success-persists contract
+    end-to-end: cache state after a failure must let a retry skip the
+    already-stylized seasons and only re-invoke Gemini for the remainder.
+    """
+    cache_dir = tmp_path / "cache"
+    failing = _FailingGeminiClient(model="fake-gemini-1", fail_on_call=3)
+    with pytest.raises(Format2PortraitError, match="autumn"):
+        generate_seasonal_portraits(
+            photo=REF_PHOTO,
+            cache_dir=cache_dir,
+            gemini=failing,
+            prompt_version=1,
+        )
+    # First-call invariants: 3 Gemini calls (summer/spring succeed, autumn raises).
+    assert len(failing.calls) == 3
+
+    # Second call uses a working client; cache should hit summer + spring,
+    # only call Gemini for autumn + winter.
+    recovering = _RecordingGeminiClient(model="fake-gemini-1")
+    paths = generate_seasonal_portraits(
+        photo=REF_PHOTO,
+        cache_dir=cache_dir,
+        gemini=recovering,
+        prompt_version=1,
+    )
+    assert len(recovering.calls) == 2
+    assert tuple(paths.keys()) == SEASON_ORDER
+    for p in paths.values():
+        assert p.is_file()

@@ -182,6 +182,12 @@ class Format2PortraitCache:
 
         # Atomic manifest rewrite. Replace any prior row with the same key so
         # re-renders under the same prompt/model leave one row per (photo, season).
+        # NOTE: `key` intentionally omits prompt_version + gemini_model — they're
+        # filtered at lookup() instead. A prompt or model bump therefore evicts
+        # the prior row here (latest write wins per (photo, season)); rollback
+        # means "re-render through Gemini", matching RecolorCache's contract.
+        # If the manifest write fails AFTER the PNG was committed above, the PNG
+        # becomes an orphan. Acceptable: lookup() ignores PNGs without a row.
         existing = [e for e in self.load() if e.key != entry.key]
         existing.append(entry)
         manifest_rows = [asdict(e) for e in existing]
