@@ -31,6 +31,11 @@ from smm.format2.portrait_gen import (
     generate_seasonal_portraits,
     photo_hash,
 )
+from smm.format2.overlays import (
+    Format2OverlayError,
+    render_collage,
+    render_reveal,
+)
 from smm.format2.seasons import (
     SEASON_ORDER,
     Season,
@@ -75,4 +80,8 @@ __all__ = [
     "Format2MatteError",
     "matte_template",
     "template_sha",
+    # Overlays (WS4)
+    "Format2OverlayError",
+    "render_collage",
+    "render_reveal",
 ]

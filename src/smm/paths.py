@@ -51,3 +51,9 @@ FORMAT2_MATTE_CACHE_DIR = ASSETS / "smm" / "format2_matte_cache"
 # itself writes to the caller-supplied output_path; this constant is the
 # documented default landing pad. Gitignored.
 FORMAT2_SPLICE_TMP_DIR = ASSETS / "smm" / "format2_splice_tmp"
+
+# Format-2 overlays (workstream 4). Renderers write five PNGs into
+# <run_dir>/<FORMAT2_OVERLAYS_RUN_SUBDIR>/{collage,reveal_<season>}.png.
+# Not a Path because run_dir is constructed by WS5's orchestrator at runtime;
+# this is just the conventional sub-dir name.
+FORMAT2_OVERLAYS_RUN_SUBDIR: str = "overlays"
