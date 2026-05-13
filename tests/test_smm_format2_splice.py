@@ -269,3 +269,57 @@ def test_splice_name_clip_atomic_replace_uses_tmp_suffix(monkeypatch, tmp_path):
     assert seen_outputs == [str(output) + ".tmp"]
     assert output.is_file()
     assert not (Path(str(output) + ".tmp")).exists()
+
+
+# ---------------------------------------------------------------------------
+# Real ffmpeg smoke (RUN_FFMPEG=1 gated)
+# ---------------------------------------------------------------------------
+
+import os
+import shutil
+
+requires_ffmpeg = pytest.mark.skipif(
+    os.environ.get("RUN_FFMPEG") != "1"
+    or shutil.which("ffmpeg") is None
+    or shutil.which("ffprobe") is None,
+    reason="set RUN_FFMPEG=1 and ensure ffmpeg+ffprobe on PATH",
+)
+
+
+def _make_lavfi_clip(out: Path, *, duration: float, sample_rate: int = 44100,
+                    width: int = 320, height: int = 240) -> None:
+    """Generate a synthetic MP4 of `duration` seconds at the given size."""
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={sample_rate}:duration={duration}",
+            "-f", "lavfi", "-i", f"color=c=blue:s={width}x{height}:r=25:d={duration}",
+            "-map", "1:v", "-map", "0:a",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+            str(out),
+        ],
+        check=True, capture_output=True, text=True, timeout=60,
+    )
+
+
+@requires_ffmpeg
+def test_splice_name_clip_real_ffmpeg_smoke(tmp_path):
+    """End-to-end with real ffmpeg on tiny lavfi fixtures.
+
+    Template = 23.42s blue tone, name clip = 2.74s blue tone. Validate
+    output exists, is a valid mp4, has the expected total duration
+    (template duration is preserved by the splice).
+    """
+    template = tmp_path / "template.mp4"
+    name_clip = tmp_path / "name.mp4"
+    output = tmp_path / "spliced.mp4"
+    _make_lavfi_clip(template, duration=23.42)
+    _make_lavfi_clip(name_clip, duration=2.74)
+
+    splice_name_clip(template, name_clip, output)
+
+    # Probe the output and confirm total duration ≈ template duration
+    # (budget preserves the [start, end) window length).
+    out_dur = _probe_clip_duration(output)
+    # Tolerance 100ms — libx264 + aac round to GOP boundaries.
+    assert abs(out_dur - 23.42) < 0.15, f"out_dur={out_dur}"
