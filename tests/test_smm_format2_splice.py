@@ -236,6 +236,24 @@ def test_budget_overflow_raises_with_retry_hint(_splice_stub):
     assert not any(a[0] == "ffmpeg" for a in calls["argv"])
 
 
+def test_budget_tolerance_accepts_within_1ms(_splice_stub):
+    """1ms tolerance: 3.461s (== max + tolerance) is accepted; 3.462s rejects."""
+    template, name_clip, output, calls = _splice_stub
+    # 3.461 == 3.46 + 1e-3; the gate is strict `>`, so this passes.
+    calls["name_clip_duration"] = 3.461
+    splice_name_clip(template, name_clip, output)  # no raise
+    assert any(a[0] == "ffmpeg" for a in calls["argv"])
+
+
+def test_budget_tolerance_rejects_just_over(_splice_stub):
+    """1ms tolerance: 3.462s exceeds max + tolerance, rejects."""
+    template, name_clip, output, calls = _splice_stub
+    calls["name_clip_duration"] = 3.462  # 2ms over budget, 1ms past tolerance
+    with pytest.raises(Format2SpliceError, match="name clip too long"):
+        splice_name_clip(template, name_clip, output)
+    assert not any(a[0] == "ffmpeg" for a in calls["argv"])
+
+
 def test_splice_name_clip_creates_output_parent_dir(_splice_stub):
     template, name_clip, output, _ = _splice_stub
     assert not output.parent.exists()

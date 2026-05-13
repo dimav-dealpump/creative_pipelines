@@ -2,7 +2,7 @@
 recorded speaker template inside the budget window [3.62, 7.08).
 
 Public surface:
-    splice_name_clip(template, name_clip, output_path, *, run_dir) -> Path
+    splice_name_clip(template, name_clip, output_path, *, budget) -> Path
     SpliceBudget                                   # named tuple of (start, end, max_clip_dur)
     Format2SpliceError                             # raised on probe / ffmpeg / budget failures
 """
@@ -13,7 +13,6 @@ import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 _log = logging.getLogger(__name__)
 
@@ -107,8 +106,7 @@ def splice_name_clip(
     name_clip: Path,
     output_path: Path,
     *,
-    run_dir: Optional[Path] = None,
-    budget: Optional[SpliceBudget] = None,
+    budget: SpliceBudget | None = None,
 ) -> Path:
     """Splice `name_clip` into `template` over the budget window.
 
@@ -116,8 +114,6 @@ def splice_name_clip(
         template: the recorded speaker MP4 (typically REEL2_TEMPLATE).
         name_clip: the HeyGen-regenerated short clip (~2.7s expected).
         output_path: where the spliced MP4 lands.
-        run_dir: optional directory for ffmpeg log capture; defaults to
-            output_path.parent if None.
         budget: SpliceBudget overriding the spec defaults (test injection).
 
     Returns:
@@ -173,5 +169,15 @@ def splice_name_clip(
                 pass
         raise Format2SpliceError(f"ffmpeg splice failed for {template_p}: {e}") from e
 
-    os.replace(tmp_out, output_p)
+    try:
+        os.replace(tmp_out, output_p)
+    except OSError as e:
+        if tmp_out.exists():
+            try:
+                tmp_out.unlink()
+            except OSError:
+                pass
+        raise Format2SpliceError(
+            f"failed to rename {tmp_out} -> {output_p}: {e}"
+        ) from e
     return output_p.resolve()
