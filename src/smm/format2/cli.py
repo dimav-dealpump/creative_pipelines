@@ -1,8 +1,6 @@
 """CLI handler for `smm format2 <name> <photo>` (or `--inputs YAML`).
 
-Workstream 1 (bootstrap): validates the brief and prints a "not yet
-implemented" stub. Workstreams 2-5 replace the stub with the actual
-orchestrator dispatch.
+WS5: replaces the WS1 validate-only stub with a real orchestrator dispatch.
 """
 from __future__ import annotations
 
@@ -18,6 +16,9 @@ from smm.format2.brief import (
     load_brief,
     validate_brief,
 )
+from smm.format2.matte_cache import template_sha
+from smm.format2.orchestrator import Format2Error, reel
+from smm.paths import FORMAT2_MATTE_CACHE_DIR
 
 _log = logging.getLogger("smm.format2.cli")
 
@@ -37,47 +38,37 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentPa
     p.add_argument("--inputs", help="Path to inputs.yaml (mutually exclusive with positional)")
     p.add_argument("-o", "--out", required=True, help="Output reel.mp4 path")
     p.add_argument("--run-dir", default=None, help="Per-run artifact dir")
-    p.add_argument("--no-cache", action="store_true", help="Re-run every stage even if artifacts exist")
-    p.add_argument(
-        "--rebuild-matte", action="store_true",
-        help="Force template-matte rebuild (skips matte-existence check at validate-time)",
-    )
+    p.add_argument("--no-cache", action="store_true",
+                   help="Re-run every stage even if artifacts exist")
+    p.add_argument("--rebuild-matte", action="store_true",
+                   help="Delete cached matte before run (forces stage C re-run)")
     p.add_argument("--look-id", default=None, help="HeyGen look_id override")
     p.add_argument("--voice-id", default=None, help="HeyGen voice_id override")
-    p.add_argument(
-        "--heygen-speed", type=float, default=None,
-        help="HeyGen speech-rate multiplier (1.0 = no change)",
-    )
-    p.add_argument(
-        "--burn-captions", choices=("on", "off"), default=None,
-        help="Burn TikTok-style captions on cues 4-7 (default: on)",
-    )
+    p.add_argument("--heygen-speed", type=float, default=None,
+                   help="HeyGen speech-rate multiplier (1.0 = no change)")
+    p.add_argument("--burn-captions", choices=("on", "off"), default=None,
+                   help="Burn TikTok-style captions on cues 4-7 (default: on)")
     return p
 
 
 def format2_cmd(args: argparse.Namespace) -> int:
-    """Entry point dispatched from smm.cli.main when args.cmd == 'format2'.
+    """Dispatched from smm.cli.main when args.cmd == 'format2'.
 
-    Workstream 1 contract: build a Format2Brief, validate it, print a
-    'not yet implemented' message, return 0 on success / 1 on
-    validation failure / 2 on argparse misuse.
+    Returns:
+        0 on success, 1 on Format2*Error, 2 on argparse misuse.
     """
-    # Mutual exclusion of positional args and --inputs
+    # Mutual exclusion of positional args and --inputs (preserved from WS1).
     has_positional = bool(args.name) or bool(args.photo)
     if args.inputs and has_positional:
-        print(
-            "error: --inputs is mutually exclusive with positional <name> <photo>",
-            file=sys.stderr,
-        )
+        print("error: --inputs is mutually exclusive with positional <name> <photo>",
+              file=sys.stderr)
         return 2
     if args.inputs is None and not (args.name and args.photo):
-        print(
-            "error: provide both <name> and <photo> positionally, or use --inputs <yaml>",
-            file=sys.stderr,
-        )
+        print("error: provide both <name> and <photo> positionally, or use --inputs <yaml>",
+              file=sys.stderr)
         return 2
 
-    # Build brief
+    # Build brief.
     try:
         if args.inputs:
             brief = load_brief(Path(args.inputs))
@@ -90,7 +81,7 @@ def format2_cmd(args: argparse.Namespace) -> int:
         print(f"brief load failed: {e}", file=sys.stderr)
         return 1
 
-    # Apply CLI overrides
+    # Apply CLI overrides.
     if args.look_id is not None:
         brief.heygen.look_id = args.look_id
     if args.voice_id is not None:
@@ -102,16 +93,36 @@ def format2_cmd(args: argparse.Namespace) -> int:
     if args.run_dir is not None:
         brief.run_dir = args.run_dir
 
-    # Validate
+    # Validate (require_matte=False when --rebuild-matte; the cache deletion below
+    # may leave the matte_path missing on disk briefly; orchestrator's stage C
+    # rebuilds it.)
     try:
         validate_brief(brief, require_matte=not args.rebuild_matte)
     except Format2BriefError as e:
         print(f"brief validation failed: {e}", file=sys.stderr)
         return 1
 
-    # Stub — workstreams 2-5 will replace this with orchestrator.reel(brief, args.out)
-    print(
-        f"format2: brief validated for {brief.celebrity.name!r}; "
-        f"render pipeline not yet implemented (workstream 1 of 5)."
-    )
+    # --rebuild-matte: delete the sha-keyed cache entry so stage C forces a rebuild.
+    if args.rebuild_matte:
+        try:
+            sha = template_sha(Path(brief.template.video_path))
+            cached = FORMAT2_MATTE_CACHE_DIR / f"{sha[:12]}.mov"
+            if cached.exists():
+                cached.unlink()
+                _log.info("--rebuild-matte: removed cached %s", cached)
+        except OSError as e:
+            print(f"--rebuild-matte: failed to clear cache: {e}", file=sys.stderr)
+            return 1
+
+    # Dispatch.
+    out_path = Path(args.out)
+    run_dir = Path(args.run_dir) if args.run_dir else None
+    try:
+        result = reel(brief, out_path, run_dir=run_dir, no_cache=args.no_cache)
+    except Format2Error as e:
+        print(f"format2 {e.stage} stage failed in {e.run_dir}: {e.cause}",
+              file=sys.stderr)
+        return 1
+
+    print(f"format2: rendered {result}")
     return 0
