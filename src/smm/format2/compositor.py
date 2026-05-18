@@ -24,8 +24,8 @@ Spec: docs/superpowers/specs/2026-05-14-smm-format-2-workstream-5-compositor-orc
 from __future__ import annotations
 
 import logging
-import os  # noqa: F401
-import subprocess  # noqa: F401
+import os
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -142,6 +142,28 @@ CROSSFADE_S: float = 0.20
 OUTPUT_FPS: int = 25
 
 
+def _probe_duration_s(path: Path) -> float:
+    """Return clip duration in seconds via `ffprobe -show_entries format=duration`."""
+    p = Path(path)
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error",
+             "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1",
+             str(p)],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+    except (subprocess.SubprocessError, OSError) as e:
+        raise Format2ComposeError(f"ffprobe failed for {p}: {e}") from e
+    raw = out.stdout.strip()
+    try:
+        return float(raw)
+    except ValueError as e:
+        raise Format2ComposeError(
+            f"ffprobe gave non-float duration for {p}: {raw!r}"
+        ) from e
+
+
 def compose_reel(
     *,
     spliced: Path,
@@ -151,8 +173,103 @@ def compose_reel(
     srt_cues: list,
     out_path: Path,
 ) -> Path:
-    """Stub — implementation lands in subsequent tasks."""
-    raise NotImplementedError("compose_reel ships in Task 5")
+    """Single ffmpeg filter_complex pass producing the final reel.
+
+    Args:
+        spliced: WS3 spliced.mp4 (template + name clip).
+        matte: WS3 cached ProRes 4444 alpha matte for the template.
+        overlays_dir: directory containing collage.png + reveal_<season>.png.
+        brief: Format2Brief — read for compositor.burned_captions.{enabled,...}.
+        srt_cues: parsed SRT cues from brief.template.srt_path. Cues 4-7 are
+            burned as drawtext when `brief.compositor.burned_captions.enabled`.
+        out_path: where the final reel.mp4 lands. Atomic via .tmp + os.replace.
+
+    Returns:
+        Absolute path to the produced reel (`out_path.resolve()`).
+
+    Raises:
+        Format2ComposeError on missing input, ffprobe/ffmpeg failure, or
+        atomic-rename failure. tmp output is cleaned up on failure.
+    """
+    spliced_p = Path(spliced)
+    matte_p = Path(matte)
+    overlays_p = Path(overlays_dir)
+    out_p = Path(out_path)
+
+    # 1. Existence checks (fail fast, before any subprocess).
+    if not spliced_p.is_file():
+        raise Format2ComposeError(f"spliced does not exist: {spliced_p}")
+    if not matte_p.is_file():
+        raise Format2ComposeError(f"matte does not exist: {matte_p}")
+    collage_png = overlays_p / "collage.png"
+    if not collage_png.is_file():
+        raise Format2ComposeError(f"collage.png missing in {overlays_p}")
+    reveal_paths: list[Path] = []
+    for season in ("summer", "spring", "autumn", "winter"):
+        rp = overlays_p / f"reveal_{season}.png"
+        if not rp.is_file():
+            raise Format2ComposeError(f"reveal_{season}.png missing in {overlays_p}")
+        reveal_paths.append(rp)
+
+    # 2. Duration of the spliced video drives -t.
+    duration_s = _probe_duration_s(spliced_p)
+
+    # 3. Caption cues: cues 4-7 if enabled, else empty list.
+    captions: list[CaptionCue] = []
+    if getattr(brief.compositor.burned_captions, "enabled", True):
+        for cue in srt_cues:
+            if 4 <= cue.index <= 7:
+                captions.append(CaptionCue(
+                    text=_escape_drawtext_text(cue.text),
+                    enable_start=cue.start_s,
+                    enable_end=cue.end_s,
+                ))
+
+    # 4. Build filter_complex and ffmpeg argv.
+    fc = _build_filter_complex(captions=captions)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    tmp_out = out_p.with_suffix(out_p.suffix + ".tmp")
+
+    argv = [
+        "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-i", str(spliced_p),
+        "-i", str(matte_p),
+        "-i", str(collage_png),
+        *sum((["-i", str(r)] for r in reveal_paths), []),
+        "-filter_complex", fc,
+        "-map", "[v_final]", "-map", "[out_a]",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium",
+        "-c:a", "aac", "-b:a", "192k",
+        "-r", str(OUTPUT_FPS),
+        "-t", f"{duration_s}",
+        "-f", "mp4",
+        str(tmp_out),
+    ]
+
+    _log.info("compose_reel: spliced=%s -> %s (dur=%.3fs, %d captions)",
+              spliced_p, out_p, duration_s, len(captions))
+    try:
+        subprocess.run(argv, capture_output=True, text=True, check=True, timeout=600)
+    except (subprocess.SubprocessError, OSError) as e:
+        if tmp_out.exists():
+            try:
+                tmp_out.unlink()
+            except OSError:
+                pass
+        raise Format2ComposeError(f"ffmpeg compose failed for {out_p}: {e}") from e
+
+    try:
+        os.replace(tmp_out, out_p)
+    except OSError as e:
+        if tmp_out.exists():
+            try:
+                tmp_out.unlink()
+            except OSError:
+                pass
+        raise Format2ComposeError(
+            f"failed to rename {tmp_out} -> {out_p}: {e}"
+        ) from e
+    return out_p.resolve()
 
 
 # ---------------------------------------------------------------------------

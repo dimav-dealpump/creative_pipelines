@@ -306,3 +306,191 @@ def test_build_filter_complex_caption_drawtext_args_present():
     assert fc.count("bordercolor=black:borderw=4") == 4
     assert fc.count("fontsize=64") == 4
     assert fc.count("x=(w-text_w)/2:y=h-text_h-200") == 4
+
+
+# ---------------------------------------------------------------------------
+# Task 5: compose_reel() — argv + ffmpeg + atomic write
+# ---------------------------------------------------------------------------
+
+import pytest  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from smm.format2.compositor import _probe_duration_s, compose_reel  # noqa: E402
+
+
+def _make_inputs(tmp_path: Path):
+    """Touch synthetic input files so existence checks pass."""
+    spliced = tmp_path / "spliced.mp4"
+    spliced.write_bytes(b"\x00")
+    matte = tmp_path / "matte.mov"
+    matte.write_bytes(b"\x00")
+    overlays = tmp_path / "overlays"
+    overlays.mkdir()
+    (overlays / "collage.png").write_bytes(b"\x00")
+    for s in ("summer", "spring", "autumn", "winter"):
+        (overlays / f"reveal_{s}.png").write_bytes(b"\x00")
+    out = tmp_path / "reel.mp4"
+    return spliced, matte, overlays, out
+
+
+def _make_brief():
+    """Minimal Format2Brief for compose_reel — only the bits compose_reel touches."""
+    from smm.format2.brief import Format2Brief, CelebrityConfig
+    return Format2Brief(
+        schema_version=1,
+        celebrity=CelebrityConfig(name="Test Celeb", photo="/tmp/photo.jpg"),
+    )
+
+
+def _make_srt_cues():
+    """7 SRT cues mirroring the committed template (only cues 4-7 burned)."""
+    from smm.heygen.srt import SrtCue
+    return [
+        SrtCue(index=1, start_s=0.000, end_s=3.040, text="Do you know what your color season actually is?"),
+        SrtCue(index=2, start_s=3.620, end_s=6.360, text="Here's what Eva Longoria looks like as a summer."),
+        SrtCue(index=3, start_s=7.080, end_s=11.560, text="Here's spring, here's autumn, and here's winter."),
+        SrtCue(index=4, start_s=12.580, end_s=14.980, text="What do you think her real color type is?"),
+        SrtCue(index=5, start_s=15.520, end_s=16.920, text="Write your guess in the comments."),
+        SrtCue(index=6, start_s=17.900, end_s=20.960, text="And if you want to build your style based on your own data,"),
+        SrtCue(index=7, start_s=21.400, end_s=23.420, text="just take the quick quiz in my bio."),
+    ]
+
+
+def test_compose_reel_returns_resolved_out_path(tmp_path):
+    spliced, matte, overlays, out = _make_inputs(tmp_path)
+    with mock.patch("smm.format2.compositor._probe_duration_s", return_value=23.88), \
+         mock.patch("smm.format2.compositor.subprocess.run") as run_mock, \
+         mock.patch("smm.format2.compositor.os.replace") as replace_mock:
+        run_mock.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        # Touch the .tmp output so os.replace has a "source" to move.
+        result = compose_reel(
+            spliced=spliced, matte=matte, overlays_dir=overlays,
+            brief=_make_brief(), srt_cues=_make_srt_cues(), out_path=out,
+        )
+    assert result == out.resolve()
+    replace_mock.assert_called_once()
+
+
+def test_compose_reel_invokes_ffmpeg_with_seven_inputs(tmp_path):
+    spliced, matte, overlays, out = _make_inputs(tmp_path)
+    with mock.patch("smm.format2.compositor._probe_duration_s", return_value=23.88), \
+         mock.patch("smm.format2.compositor.subprocess.run") as run_mock, \
+         mock.patch("smm.format2.compositor.os.replace"):
+        run_mock.return_value = mock.Mock(returncode=0)
+        compose_reel(
+            spliced=spliced, matte=matte, overlays_dir=overlays,
+            brief=_make_brief(), srt_cues=_make_srt_cues(), out_path=out,
+        )
+    argv = run_mock.call_args.args[0]
+    # Seven -i flags: 0=spliced, 1=matte, 2=collage, 3-6=reveals.
+    assert argv.count("-i") == 7
+    assert str(spliced) in argv
+    assert str(matte) in argv
+    assert str(overlays / "collage.png") in argv
+    for s in ("summer", "spring", "autumn", "winter"):
+        assert str(overlays / f"reveal_{s}.png") in argv
+
+
+def test_compose_reel_argv_codec_and_duration_args(tmp_path):
+    spliced, matte, overlays, out = _make_inputs(tmp_path)
+    with mock.patch("smm.format2.compositor._probe_duration_s", return_value=23.88), \
+         mock.patch("smm.format2.compositor.subprocess.run") as run_mock, \
+         mock.patch("smm.format2.compositor.os.replace"):
+        run_mock.return_value = mock.Mock(returncode=0)
+        compose_reel(
+            spliced=spliced, matte=matte, overlays_dir=overlays,
+            brief=_make_brief(), srt_cues=_make_srt_cues(), out_path=out,
+        )
+    argv = run_mock.call_args.args[0]
+    # Codec + container + duration assertions.
+    assert "-c:v" in argv and argv[argv.index("-c:v") + 1] == "libx264"
+    assert "-pix_fmt" in argv and argv[argv.index("-pix_fmt") + 1] == "yuv420p"
+    assert "-c:a" in argv and argv[argv.index("-c:a") + 1] == "aac"
+    assert "-r" in argv and argv[argv.index("-r") + 1] == "25"
+    assert "-t" in argv and argv[argv.index("-t") + 1] == "23.88"
+    assert "-map" in argv and "[v_final]" in argv and "[out_a]" in argv
+
+
+def test_compose_reel_writes_to_tmp_then_replaces(tmp_path):
+    """Atomic write contract: ffmpeg writes to <out>.tmp; os.replace finalizes."""
+    spliced, matte, overlays, out = _make_inputs(tmp_path)
+    with mock.patch("smm.format2.compositor._probe_duration_s", return_value=23.88), \
+         mock.patch("smm.format2.compositor.subprocess.run") as run_mock, \
+         mock.patch("smm.format2.compositor.os.replace") as replace_mock:
+        run_mock.return_value = mock.Mock(returncode=0)
+        compose_reel(
+            spliced=spliced, matte=matte, overlays_dir=overlays,
+            brief=_make_brief(), srt_cues=_make_srt_cues(), out_path=out,
+        )
+    argv = run_mock.call_args.args[0]
+    tmp_out = str(out) + ".tmp"
+    assert tmp_out == argv[-1], "ffmpeg must write to <out>.tmp"
+    src, dst = replace_mock.call_args.args
+    assert str(src) == tmp_out
+    assert str(dst) == str(out)
+
+
+def test_compose_reel_only_burns_cues_4_through_7(tmp_path):
+    spliced, matte, overlays, out = _make_inputs(tmp_path)
+    with mock.patch("smm.format2.compositor._probe_duration_s", return_value=23.88), \
+         mock.patch("smm.format2.compositor.subprocess.run") as run_mock, \
+         mock.patch("smm.format2.compositor.os.replace"):
+        run_mock.return_value = mock.Mock(returncode=0)
+        compose_reel(
+            spliced=spliced, matte=matte, overlays_dir=overlays,
+            brief=_make_brief(), srt_cues=_make_srt_cues(), out_path=out,
+        )
+    fc = next(a for a in run_mock.call_args.args[0] if "alphamerge" in a)
+    # Cues 1-3 must NOT appear in any drawtext.
+    assert "color season actually is" not in fc
+    assert "Eva Longoria" not in fc
+    assert "spring, here's autumn" not in fc and "spring, here's autumn" not in fc
+    # Cues 4-7 each present.
+    for excerpt in ("color type is", "Write your guess", "build your style", "quick quiz"):
+        assert excerpt in fc, f"cue text {excerpt!r} missing from drawtext"
+
+
+def test_compose_reel_ffmpeg_failure_raises_format2_compose_error(tmp_path):
+    import subprocess as _sub
+    spliced, matte, overlays, out = _make_inputs(tmp_path)
+    err = _sub.CalledProcessError(returncode=1, cmd=["ffmpeg"], stderr="boom")
+    with mock.patch("smm.format2.compositor._probe_duration_s", return_value=23.88), \
+         mock.patch("smm.format2.compositor.subprocess.run", side_effect=err), \
+         mock.patch("smm.format2.compositor.os.replace") as replace_mock:
+        with pytest.raises(Format2ComposeError, match="ffmpeg"):
+            compose_reel(
+                spliced=spliced, matte=matte, overlays_dir=overlays,
+                brief=_make_brief(), srt_cues=_make_srt_cues(), out_path=out,
+            )
+    replace_mock.assert_not_called()
+
+
+def test_compose_reel_missing_input_raises(tmp_path):
+    spliced, matte, overlays, out = _make_inputs(tmp_path)
+    spliced.unlink()
+    with pytest.raises(Format2ComposeError, match="spliced"):
+        compose_reel(
+            spliced=spliced, matte=matte, overlays_dir=overlays,
+            brief=_make_brief(), srt_cues=_make_srt_cues(), out_path=out,
+        )
+
+
+def test_compose_reel_missing_overlay_png_raises(tmp_path):
+    spliced, matte, overlays, out = _make_inputs(tmp_path)
+    (overlays / "reveal_autumn.png").unlink()
+    with pytest.raises(Format2ComposeError, match="reveal_autumn"):
+        compose_reel(
+            spliced=spliced, matte=matte, overlays_dir=overlays,
+            brief=_make_brief(), srt_cues=_make_srt_cues(), out_path=out,
+        )
+
+
+def test_probe_duration_s_returns_float(tmp_path, monkeypatch):
+    """_probe_duration_s wraps ffprobe and returns a float."""
+    monkeypatch.setattr(
+        "smm.format2.compositor.subprocess.run",
+        lambda *a, **kw: mock.Mock(stdout="23.880000\n", returncode=0),
+    )
+    p = tmp_path / "x.mp4"
+    p.write_bytes(b"\x00")
+    assert _probe_duration_s(p) == 23.88
