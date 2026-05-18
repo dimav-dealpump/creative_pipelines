@@ -9,6 +9,7 @@ Spec: docs/superpowers/specs/2026-05-14-smm-format-2-workstream-5-compositor-orc
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -200,3 +201,265 @@ def test_attach_run_log_creates_run_dir(tmp_path):
         pass
     assert nested.is_dir()
     assert (nested / "orchestrator.log").is_file()
+
+
+# ---------------------------------------------------------------------------
+# orchestrator.reel — stage glue
+# ---------------------------------------------------------------------------
+
+import shutil  # noqa: E402,F401 (mid-file import; kept for plan fidelity)
+
+from smm.format2.brief import (  # noqa: E402
+    Format2Brief, CelebrityConfig, TemplateConfig,
+)
+from smm.format2.orchestrator import reel  # noqa: E402
+
+
+def _make_brief(tmp_path: Path) -> Format2Brief:
+    """Brief whose template + photo paths exist (validate_brief passes)."""
+    photo = tmp_path / "photo.jpg"
+    Image_open_writeable_png(photo)  # see helper below
+    template = tmp_path / "template.mp4"
+    template.write_bytes(b"\x00")
+    srt = tmp_path / "template.srt"
+    srt.write_text(_SRT_TEXT)
+    matte = tmp_path / "matte.mov"
+    matte.write_bytes(b"\x00")
+    return Format2Brief(
+        schema_version=1,
+        celebrity=CelebrityConfig(name="Jessica Alba", photo=str(photo)),
+        template=TemplateConfig(
+            video_path=str(template), srt_path=str(srt),
+            matte_path=str(matte), name_cue_index=2,
+        ),
+    )
+
+
+_SRT_TEXT = """\
+1
+00:00:00,000 --> 00:00:03,040
+cue1
+
+2
+00:00:03,620 --> 00:00:06,360
+cue2
+
+3
+00:00:07,080 --> 00:00:11,560
+cue3
+
+4
+00:00:12,580 --> 00:00:14,980
+cue4
+
+5
+00:00:15,520 --> 00:00:16,920
+cue5
+
+6
+00:00:17,900 --> 00:00:20,960
+cue6
+
+7
+00:00:21,400 --> 00:00:23,420
+cue7
+"""
+
+
+def Image_open_writeable_png(path: Path) -> None:
+    """Touch a real 1x1 PNG so brief.validate_brief's PIL.verify accepts it."""
+    from PIL import Image
+    Image.new("RGB", (1, 1)).save(path)
+
+
+def _patch_all_stages(monkeypatch, tmp_path: Path):
+    """Patch every external dep so reel() runs purely in-process."""
+    def fake_heygen(script, look_id, voice_id, out_dir, **kw):
+        from smm.heygen.client import HeygenArtifacts
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        v = out_dir / "source.mp4"
+        v.write_bytes(b"\x00")
+        s = out_dir / "source.srt"
+        s.write_text(_SRT_TEXT)
+        return HeygenArtifacts(video_path=v, srt_path=s, duration_s=2.7)
+
+    def fake_portraits(photo, **kw):
+        return {s: tmp_path / f"portrait_{s}.png" for s in
+                ("summer", "spring", "autumn", "winter")}
+
+    def fake_matte(template, **kw):
+        m = tmp_path / "matte_cached.mov"
+        m.write_bytes(b"\x00")
+        return m
+
+    def fake_splice(template, name_clip, output_path, **kw):
+        Path(output_path).write_bytes(b"\x00")
+        return Path(output_path).resolve()
+
+    def fake_render_collage(*, portraits, name, output_path):
+        Path(output_path).write_bytes(b"\x00")
+        return Path(output_path)
+
+    def fake_render_reveal(*, portrait_path, season, output_path):
+        Path(output_path).write_bytes(b"\x00")
+        return Path(output_path)
+
+    def fake_compose(*, spliced, matte, overlays_dir, brief, srt_cues, out_path):
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_path).write_bytes(b"\x00")
+        return Path(out_path).resolve()
+
+    monkeypatch.setattr("smm.format2.orchestrator._heygen_render", fake_heygen)
+    monkeypatch.setattr("smm.format2.orchestrator.generate_seasonal_portraits",
+                        fake_portraits)
+    monkeypatch.setattr("smm.format2.orchestrator.matte_template", fake_matte)
+    monkeypatch.setattr("smm.format2.orchestrator.splice_name_clip", fake_splice)
+    monkeypatch.setattr("smm.format2.orchestrator.render_collage", fake_render_collage)
+    monkeypatch.setattr("smm.format2.orchestrator.render_reveal", fake_render_reveal)
+    monkeypatch.setattr("smm.format2.orchestrator.compose_reel", fake_compose)
+
+
+def test_reel_writes_out_path_with_default_run_dir(tmp_path, monkeypatch):
+    _patch_all_stages(monkeypatch, tmp_path)
+    monkeypatch.setattr("smm.format2.orchestrator._today_iso", lambda: "2026-05-14")
+    monkeypatch.setattr("smm.format2.orchestrator.HEYGEN_RUNS_DIR", tmp_path / "runs")
+    brief = _make_brief(tmp_path)
+    out = tmp_path / "reel.mp4"
+    result = reel(brief, out)
+    assert result == out.resolve()
+    assert out.is_file()
+    assert (tmp_path / "runs" / "2026-05-14_format2_jessica-alba").is_dir()
+
+
+def test_reel_writes_out_path_with_explicit_run_dir(tmp_path, monkeypatch):
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    rd = tmp_path / "myrun"
+    out = tmp_path / "reel.mp4"
+    reel(brief, out, run_dir=rd)
+    assert (rd / "name_clip.mp4").exists()
+    assert (rd / "name_clip.srt").exists()
+    assert (rd / "spliced.mp4").exists()
+    assert (rd / "overlays" / "collage.png").exists()
+    for s in ("summer", "spring", "autumn", "winter"):
+        assert (rd / "overlays" / f"reveal_{s}.png").exists()
+    assert (rd / "brief.yaml").exists()
+    assert (rd / "orchestrator.log").exists()
+
+
+def test_reel_no_cache_re_runs_every_stage(tmp_path, monkeypatch):
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    rd = tmp_path / "myrun"
+    out = tmp_path / "reel.mp4"
+    reel(brief, out, run_dir=rd)
+    # Patch splice to track calls.
+    splice_calls = []
+    def tracking_splice(template, name_clip, output_path, **kw):
+        splice_calls.append(output_path)
+        Path(output_path).write_bytes(b"\x00")
+        return Path(output_path).resolve()
+    monkeypatch.setattr("smm.format2.orchestrator.splice_name_clip", tracking_splice)
+    reel(brief, out, run_dir=rd, no_cache=True)
+    assert len(splice_calls) == 1, "no_cache=True should re-run splice"
+
+
+def test_reel_resumes_after_partial_failure(tmp_path, monkeypatch):
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    rd = tmp_path / "myrun"
+    out = tmp_path / "reel.mp4"
+    # First run fails at overlays.
+    def bad_collage(**kw):
+        raise RuntimeError("boom-collage")
+    monkeypatch.setattr("smm.format2.orchestrator.render_collage", bad_collage)
+    with pytest.raises(Format2Error) as exc:
+        reel(brief, out, run_dir=rd)
+    assert exc.value.stage == "overlays"
+    # Stages A,B,C,D ran and left artifacts.
+    assert (rd / "name_clip.mp4").exists()
+    assert (rd / "spliced.mp4").exists()
+
+    # Second run with a fixed render_collage skips A-D, retries E and F.
+    splice_calls = []
+    def tracking_splice(*a, **kw):
+        splice_calls.append(1)
+        return Path(a[2]).resolve()
+    monkeypatch.setattr("smm.format2.orchestrator.splice_name_clip", tracking_splice)
+    monkeypatch.setattr(
+        "smm.format2.orchestrator.render_collage",
+        lambda **kw: Path(kw["output_path"]).write_bytes(b"\x00") or Path(kw["output_path"]),
+    )
+    reel(brief, out, run_dir=rd)
+    assert len(splice_calls) == 0, "splice should be skipped on resume"
+    assert out.is_file()
+
+
+def test_reel_validates_brief_first_and_wraps_in_format2_error(tmp_path, monkeypatch):
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    # Break brief: photo path no longer exists.
+    Path(brief.celebrity.photo).unlink()
+    with pytest.raises(Format2Error) as exc:
+        reel(brief, tmp_path / "reel.mp4")
+    assert exc.value.stage == "validate"
+    from smm.format2.brief import Format2BriefError
+    assert isinstance(exc.value.cause, Format2BriefError)
+
+
+def test_reel_recompose_when_brief_yaml_newer_than_out_path(tmp_path, monkeypatch):
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    rd = tmp_path / "myrun"
+    out = tmp_path / "reel.mp4"
+    reel(brief, out, run_dir=rd)
+    # Touch brief.yaml so its mtime is newer than out.
+    import time
+    time.sleep(0.05)
+    (rd / "brief.yaml").touch()
+    compose_calls = []
+    def tracking_compose(**kw):
+        compose_calls.append(1)
+        Path(kw["out_path"]).write_bytes(b"\x01")
+        return Path(kw["out_path"]).resolve()
+    monkeypatch.setattr("smm.format2.orchestrator.compose_reel", tracking_compose)
+    reel(brief, out, run_dir=rd)
+    assert len(compose_calls) == 1, "stage F must re-run when brief.yaml is newer than out"
+
+
+def test_reel_writes_brief_yaml_provenance_copy(tmp_path, monkeypatch):
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    rd = tmp_path / "myrun"
+    out = tmp_path / "reel.mp4"
+    reel(brief, out, run_dir=rd)
+    yaml_text = (rd / "brief.yaml").read_text()
+    assert "Jessica Alba" in yaml_text
+    assert "name_cue_index" in yaml_text
+
+
+def test_reel_stage_failure_in_compose_wraps_with_compose_label(tmp_path, monkeypatch):
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    rd = tmp_path / "myrun"
+    def bad_compose(**kw):
+        from smm.format2.compositor import Format2ComposeError
+        raise Format2ComposeError("ffmpeg returned 1")
+    monkeypatch.setattr("smm.format2.orchestrator.compose_reel", bad_compose)
+    with pytest.raises(Format2Error) as exc:
+        reel(brief, tmp_path / "reel.mp4", run_dir=rd)
+    assert exc.value.stage == "compose"
+    from smm.format2.compositor import Format2ComposeError
+    assert isinstance(exc.value.cause, Format2ComposeError)
+
+
+def test_reel_name_clip_aliased_in_run_dir_root(tmp_path, monkeypatch):
+    """Stage A's _heygen/source.{mp4,srt} are linked/copied to <run_dir>/name_clip.{mp4,srt}."""
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    rd = tmp_path / "myrun"
+    reel(brief, tmp_path / "reel.mp4", run_dir=rd)
+    assert (rd / "_heygen" / "source.mp4").is_file()
+    assert (rd / "name_clip.mp4").is_file()
+    assert (rd / "name_clip.srt").is_file()
