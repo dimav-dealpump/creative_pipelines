@@ -333,15 +333,15 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
 
         # collage hook
         [2:v]format=yuva420p,fade=t=out:st=3.42:d=0.2:alpha=1 -> [collage_a]
-        [base][collage_a]overlay=enable=’between(t,0,3.62)’ -> [bg1]
-        [bg1][pip_collage]overlay=x=378:y=672:enable=’between(t,0,3.62)’ -> [v1]
+        [base][collage_a]overlay=enable='between(t,0,3.62)' -> [bg1]
+        [bg1][pip_collage]overlay=x=378:y=672:enable='between(t,0,3.62)' -> [v1]
 
         # 4 reveal phases (each with crossfades on both sides)
         ...
 
         # fullscreen phase
         [0:v]fade=t=in:st=11.36:d=0.2 -> [full]
-        [v_winter_pip][full]overlay=enable=’gte(t,11.36)’ -> [vfs]
+        [v_winter_pip][full]overlay=enable='gte(t,11.36)' -> [vfs]
 
         # captions (Task 4)
 
@@ -372,13 +372,13 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
             )
             parts.append(
                 f"[{prev_v}][collage_a]"
-                f"overlay=enable=’between(t,{phase.enable_start},{phase.enable_end})’"
+                f"overlay=enable='between(t,{phase.enable_start},{phase.enable_end})'"
                 f"[bg1]"
             )
             parts.append(
                 f"[bg1][pip_collage]"
                 f"overlay=x={phase.pip_x}:y={phase.pip_y}:"
-                f"enable=’between(t,{phase.enable_start},{phase.enable_end})’"
+                f"enable='between(t,{phase.enable_start},{phase.enable_end})'"
                 f"[v1]"
             )
             prev_v = "v1"
@@ -388,7 +388,7 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
             )
             parts.append(
                 f"[{prev_v}][full]"
-                f"overlay=enable=’gte(t,{phase.enable_start})’"
+                f"overlay=enable='gte(t,{phase.enable_start})'"
                 f"[vfs]"
             )
             prev_v = "vfs"
@@ -404,13 +404,13 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
             )
             parts.append(
                 f"[{prev_v}][r_{short}]"
-                f"overlay=enable=’between(t,{phase.enable_start},{phase.enable_end})’"
+                f"overlay=enable='between(t,{phase.enable_start},{phase.enable_end})'"
                 f"[v_{short}_pre]"
             )
             parts.append(
                 f"[v_{short}_pre][pip_reveal]"
                 f"overlay=x={phase.pip_x}:y={phase.pip_y}:"
-                f"enable=’between(t,{phase.enable_start},{phase.enable_end})’"
+                f"enable='between(t,{phase.enable_start},{phase.enable_end})'"
                 f"[v_{short}_pip]"
             )
             prev_v = f"v_{short}_pip"
@@ -421,8 +421,8 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
         for i, cue in enumerate(captions):
             next_v = "v_final" if i == len(captions) - 1 else f"vc{i+4}"
             parts.append(
-                f"[{prev_v}]drawtext=text=’{cue.text}’:"
-                f"enable=’between(t,{cue.enable_start},{cue.enable_end})’:"
+                f"[{prev_v}]drawtext=text='{cue.text}':"
+                f"enable='between(t,{cue.enable_start},{cue.enable_end})':"
                 f"fontcolor=white:bordercolor=black:borderw=4:fontsize=64:"
                 f"x=(w-text_w)/2:y=h-text_h-200"
                 f"[{next_v}]"
