@@ -250,3 +250,59 @@ def test_build_filter_complex_no_captions_endpoints_terminal_label():
     assert "[v_final]" in fc
     # And a terminal audio label.
     assert "[out_a]" in fc
+
+
+# ---------------------------------------------------------------------------
+# Task 4: caption layer + full graph snapshot
+# ---------------------------------------------------------------------------
+
+from smm.format2.compositor import CaptionCue  # noqa: E402
+
+
+def _fixture_caption_cues() -> list[CaptionCue]:
+    """Cue 4-7 windows from the committed template SRT, escaped via the helper."""
+    raw = [
+        ("What do you think her real color type is?", 12.58, 14.98),
+        ("Write your guess in the comments.", 15.52, 16.92),
+        ("And if you want to build your style based on your own data,", 17.90, 20.96),
+        ("just take the quick quiz in my bio.", 21.40, 23.42),
+    ]
+    return [
+        CaptionCue(text=_escape_drawtext_text(t), enable_start=s, enable_end=e)
+        for t, s, e in raw
+    ]
+
+
+def test_build_filter_complex_with_captions_matches_baseline():
+    fc = _build_filter_complex(captions=_fixture_caption_cues())
+    _maybe_update_baseline("baseline_filter_graph.txt", fc)
+    expected = _read_baseline("baseline_filter_graph.txt")
+    assert fc == expected
+
+
+def test_build_filter_complex_with_captions_terminates_in_v_final():
+    fc = _build_filter_complex(captions=_fixture_caption_cues())
+    # Last drawtext writes to [v_final]; audio writes to [out_a].
+    assert "[v_final]" in fc
+    assert "[out_a]" in fc
+    # No stray intermediate labels left dangling.
+    assert "[vc7]" not in fc, "intermediate caption label leaked"
+
+
+def test_build_filter_complex_with_captions_renders_typographic_apostrophe():
+    """Cue 6 has 'don't'-style apostrophe (actually 'if you want', no apostrophe);
+    we verify the escape helper output makes it into the graph for cues that DO
+    have apostrophes (none of the v1 cues do — but the contract holds)."""
+    cues = [CaptionCue(text=_escape_drawtext_text("don't"), enable_start=1.0, enable_end=2.0)]
+    fc = _build_filter_complex(captions=cues)
+    assert "don’t" in fc
+    assert "don't" not in fc
+
+
+def test_build_filter_complex_caption_drawtext_args_present():
+    fc = _build_filter_complex(captions=_fixture_caption_cues())
+    # Each caption gets the expected style args.
+    assert fc.count("fontcolor=white") == 4
+    assert fc.count("bordercolor=black:borderw=4") == 4
+    assert fc.count("fontsize=64") == 4
+    assert fc.count("x=(w-text_w)/2:y=h-text_h-200") == 4
