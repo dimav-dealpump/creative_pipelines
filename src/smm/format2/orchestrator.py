@@ -214,10 +214,15 @@ def reel(
     run_dir.mkdir(parents=True, exist_ok=True)
 
     with _attach_run_log(run_dir):
-        # 0. Validate brief (always — cheap).
+        # 0. Validate brief (always — cheap). require_matte=False: the matte
+        # is a GENERATED artifact produced by stage C (matte_template, always
+        # invoked, sha-keyed cache) and consumed from that stage's return —
+        # never from brief.template.matte_path. Requiring it to pre-exist here
+        # is an unsatisfiable precondition (validate is stage 0, runs before C;
+        # the pipeline never writes brief.template.matte_path).
         _run_stage(
             name="validate", artifacts=[], run_dir=run_dir, no_cache=no_cache,
-            fn=lambda: validate_brief(brief),
+            fn=lambda: validate_brief(brief, require_matte=False),
         )
 
         # Resolve voice + heygen subdir up front.

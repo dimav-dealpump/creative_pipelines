@@ -510,3 +510,39 @@ def test_alias_or_copy_is_idempotent_when_dst_exists(tmp_path):
     dst.write_bytes(b"already-there")
     _alias_or_copy(src, dst)  # must be a no-op, not overwrite
     assert dst.read_bytes() == b"already-there"
+
+
+# ---------------------------------------------------------------------------
+# Regression: the matte is a GENERATED artifact (stage C), not a required
+# input. reel()'s validate stage must NOT fail when brief.template.matte_path
+# does not exist on disk — real prod uses the REEL2_TEMPLATE_MATTE default,
+# which the pipeline never writes (it writes the sha-keyed FORMAT2_MATTE_CACHE).
+# Pre-fix this raised Format2Error(stage="validate"); the mocked suite missed
+# it only because _make_brief() fabricates an existing matte file.
+# ---------------------------------------------------------------------------
+
+def test_reel_does_not_require_preexisting_matte(tmp_path, monkeypatch):
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    missing_matte = tmp_path / "does_not_exist_matte.mov"
+    assert not missing_matte.exists()
+    brief.template.matte_path = str(missing_matte)  # mirrors real prod default
+
+    out = tmp_path / "reel.mp4"
+    # Must complete: stage C (mocked matte_template) supplies the matte.
+    result = reel(brief, out, run_dir=tmp_path / "rd")
+    assert result == out.resolve()
+    assert out.is_file()
+    # And the missing file must NOT have been spuriously required/created.
+    assert not missing_matte.exists()
+
+
+def test_reel_validate_failure_still_raises_for_real_brief_errors(tmp_path, monkeypatch):
+    """Sanity: relaxing the matte check must not gut validation. A blank
+    celebrity name still fails at the validate stage."""
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    brief.celebrity.name = "   "
+    with pytest.raises(Format2Error) as ei:
+        reel(brief, tmp_path / "reel.mp4", run_dir=tmp_path / "rd")
+    assert ei.value.stage == "validate"

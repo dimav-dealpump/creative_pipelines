@@ -93,11 +93,13 @@ def format2_cmd(args: argparse.Namespace) -> int:
     if args.run_dir is not None:
         brief.run_dir = args.run_dir
 
-    # Validate (require_matte=False when --rebuild-matte; the cache deletion below
-    # may leave the matte_path missing on disk briefly; orchestrator's stage C
-    # rebuilds it.)
+    # Validate. require_matte=False unconditionally: the matte is a generated
+    # artifact (orchestrator stage C, matte_template — always invoked, sha-keyed
+    # cache); it is never a required input and brief.template.matte_path is
+    # never written by the pipeline. --rebuild-matte still forces a cache rebuild
+    # via the deletion below; it is not a workaround for a missing-matte check.
     try:
-        validate_brief(brief, require_matte=not args.rebuild_matte)
+        validate_brief(brief, require_matte=False)
     except Format2BriefError as e:
         print(f"brief validation failed: {e}", file=sys.stderr)
         return 1
