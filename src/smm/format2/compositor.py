@@ -148,3 +148,32 @@ def compose_reel(
 ) -> Path:
     """Stub — implementation lands in subsequent tasks."""
     raise NotImplementedError("compose_reel ships in Task 5")
+
+
+# ---------------------------------------------------------------------------
+# drawtext escape helper
+# ---------------------------------------------------------------------------
+
+def _escape_drawtext_text(text: str) -> str:
+    """Escape `text` for safe inclusion in a drawtext `text='...'` argument.
+
+    drawtext interprets these characters specially when they appear inside
+    a single-quoted text argument:
+
+        :   filter argument separator
+        '   end-of-quoted-region (closes the text= value early)
+        \\   escape character
+        %   prefix for %{...} expansions (e.g. %{n}, %{pts})
+
+    We escape \\, :, and % with a leading backslash. We replace the ASCII
+    apostrophe with U+2019 RIGHT SINGLE QUOTATION MARK rather than escape
+    it — the typographic form reads better in burned captions and dodges
+    the awkward four-char `\\'` shell quoting that drawtext requires.
+    """
+    # Order matters: escape backslash first so subsequent backslash inserts
+    # don't get re-escaped.
+    out = text.replace("\\", "\\\\")
+    out = out.replace("%", "\\%")
+    out = out.replace(":", "\\:")
+    out = out.replace("'", "’")  # ASCII ' -> U+2019 RIGHT SINGLE QUOTATION MARK
+    return out

@@ -123,3 +123,64 @@ def test_phase_timings_fullscreen_has_no_pip():
     assert full.pip_x is None and full.pip_y is None
     assert full.pip_scale_w is None and full.pip_scale_h is None
     assert full.fade_out_st is None
+
+
+# ---------------------------------------------------------------------------
+# Task 2: drawtext escape helper
+# ---------------------------------------------------------------------------
+
+from smm.format2.compositor import _escape_drawtext_text  # noqa: E402
+
+
+def test_escape_drawtext_plain_text_unchanged():
+    assert _escape_drawtext_text("Hello world") == "Hello world"
+
+
+def test_escape_drawtext_escapes_single_quote():
+    # drawtext rule: ' inside a single-quoted text= argument must be written
+    # as the four-char sequence \'  (backslash, quote, end-of-quoted-region,
+    # quote, start-of-quoted-region). We use the simpler form: replace ' with
+    # the unicode right single quotation mark, since the cue text is
+    # presentation copy and the typographic apostrophe reads better anyway.
+    # If you prefer the literal escape, swap the rule and update this test.
+    assert _escape_drawtext_text("don't") == "don’t"
+
+
+def test_escape_drawtext_escapes_colon():
+    assert _escape_drawtext_text("a:b") == "a\\:b"
+
+
+def test_escape_drawtext_escapes_backslash():
+    assert _escape_drawtext_text("a\\b") == "a\\\\b"
+
+
+def test_escape_drawtext_escapes_percent():
+    """drawtext expands %{...} sequences (e.g. %{n} for frame number).
+    We escape literal % so user text containing it is shown as-is."""
+    assert _escape_drawtext_text("50%") == "50\\%"
+
+
+def test_escape_drawtext_combination():
+    # Real-world worst case: every special char in one string.
+    src = "100%: don't \\ go"
+    expect = "100\\%\\: don’t \\\\ go"
+    assert _escape_drawtext_text(src) == expect
+
+
+def test_escape_drawtext_handles_empty_string():
+    assert _escape_drawtext_text("") == ""
+
+
+def test_escape_drawtext_template_srt_cues_4_through_7():
+    """Sanity: the four cues that get burned in v1 each escape cleanly."""
+    cues = [
+        "What do you think her real color type is?",
+        "Write your guess in the comments.",
+        "And if you want to build your style based on your own data,",
+        "just take the quick quiz in my bio.",
+    ]
+    for c in cues:
+        out = _escape_drawtext_text(c)
+        # These cues contain no ' or : so escaping is a no-op; this is a smoke check that real cue copy passes through cleanly. Apostrophe/colon escaping is covered by the dedicated tests above.
+        assert "'" not in out
+        assert ":" not in out or "\\:" in out
