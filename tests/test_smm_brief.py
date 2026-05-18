@@ -93,16 +93,16 @@ def test_validate_brief_happy_path():
 
 def test_validate_brief_unknown_base_raises():
     b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
-    b.segments[0].base = "chartreuse"
+    b.segments[0].base = "zznotacolor"
     with pytest.raises(BriefValidationError) as exc:
         validate_brief(b, palette=load_palette(),
                        srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
-    assert "chartreuse" in str(exc.value)
+    assert "zznotacolor" in str(exc.value)
 
 
 def test_validate_brief_unknown_contrast_raises():
     b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
-    b.segments[0].halves[0].contrast = "chartreuse"
+    b.segments[0].halves[0].contrast = "zznotacolor"
     with pytest.raises(BriefValidationError):
         validate_brief(b, palette=load_palette(),
                        srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))

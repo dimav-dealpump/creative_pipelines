@@ -157,7 +157,7 @@ def test_extract_unknown_color_in_base_raises():
     bad = _canned_with([
         {
             "cue_range": [1, 1],
-            "base": "chartreuse",
+            "base": "zznotacolor",
             "halves": [
                 {"contrast": "black", "adj": "bold"},
                 {"contrast": "cream", "adj": "elegant"},
@@ -165,7 +165,7 @@ def test_extract_unknown_color_in_base_raises():
         }
     ])
     llm = FakeLLMClient([bad])
-    with pytest.raises(ExtractionError, match="chartreuse"):
+    with pytest.raises(ExtractionError, match="zznotacolor"):
         extract("scr", cues, load_palette(), llm=llm)
 
 
@@ -177,13 +177,13 @@ def test_extract_unknown_color_in_contrast_raises():
             "cue_range": [1, 1],
             "base": "red",
             "halves": [
-                {"contrast": "chartreuse", "adj": "bold"},
+                {"contrast": "zznotacolor", "adj": "bold"},
                 {"contrast": "cream", "adj": "elegant"},
             ],
         }
     ])
     llm = FakeLLMClient([bad])
-    with pytest.raises(ExtractionError, match="chartreuse"):
+    with pytest.raises(ExtractionError, match="zznotacolor"):
         extract("scr", cues, load_palette(), llm=llm)
 
 
@@ -577,10 +577,10 @@ def test_extract_adj_must_be_non_empty():
 
 
 def _bad_off_palette_segments() -> str:
-    """Single-segment payload with a chartreuse contrast — fails palette check."""
+    """Single-segment payload with a zznotacolor contrast — fails palette check."""
     return _canned_with([
         {"cue_range": [1, 1], "base": "red",
-         "halves": [{"contrast": "chartreuse", "adj": "x"}]}
+         "halves": [{"contrast": "zznotacolor", "adj": "x"}]}
     ])
 
 
@@ -608,7 +608,7 @@ def test_extract_validation_retry_off_palette_then_succeeds(monkeypatch):
     # Retry user prompt must surface the original validation error verbatim
     _, retry_user = llm.calls[1]
     assert "failed validation" in retry_user.lower()
-    assert "chartreuse" in retry_user
+    assert "zznotacolor" in retry_user
 
 
 def test_extract_validation_retry_inverted_cue_then_succeeds(monkeypatch):
@@ -657,7 +657,7 @@ def test_extract_validation_retry_exhausted_raises_last_error(monkeypatch):
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
     bad = _bad_off_palette_segments()
     llm = FakeLLMClient([bad, bad, bad])  # max_retries=2 → up to 3 attempts
-    with pytest.raises(ExtractionError, match="chartreuse"):
+    with pytest.raises(ExtractionError, match="zznotacolor"):
         extract("scr", cues, load_palette(), llm=llm)
     assert len(llm.calls) == 3
 
@@ -669,7 +669,7 @@ def test_extract_validation_retry_default_max_is_two(monkeypatch):
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
     bad = _bad_off_palette_segments()
     llm = FakeLLMClient([bad, bad, bad])
-    with pytest.raises(ExtractionError, match="chartreuse"):
+    with pytest.raises(ExtractionError, match="zznotacolor"):
         extract("scr", cues, load_palette(), llm=llm)
     assert len(llm.calls) == 3
 
@@ -680,7 +680,7 @@ def test_extract_validation_retry_zero_means_no_retry(monkeypatch):
     from smm.extraction import ExtractionError, extract
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
     llm = FakeLLMClient([_bad_off_palette_segments()])
-    with pytest.raises(ExtractionError, match="chartreuse"):
+    with pytest.raises(ExtractionError, match="zznotacolor"):
         extract("scr", cues, load_palette(), llm=llm)
     assert len(llm.calls) == 1
 
@@ -744,6 +744,6 @@ def test_extract_validation_retry_invalid_env_falls_back_to_default(monkeypatch)
     cues = parse_srt(FIXTURE_DIR / "full_sample.srt")
     bad = _bad_off_palette_segments()
     llm = FakeLLMClient([bad, bad, bad])
-    with pytest.raises(ExtractionError, match="chartreuse"):
+    with pytest.raises(ExtractionError, match="zznotacolor"):
         extract("scr", cues, load_palette(), llm=llm)
     assert len(llm.calls) == 3

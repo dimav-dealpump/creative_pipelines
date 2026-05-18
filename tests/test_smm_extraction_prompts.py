@@ -99,8 +99,8 @@ def test_format_user_prompt_collapses_multiline_cue_text():
 def test_palette_synonyms_module_exports_dict():
     from smm.extraction.palette_synonyms import SYNONYMS
     assert isinstance(SYNONYMS, dict)
-    assert len(SYNONYMS) >= 10
-    # Keys are off-palette, lowercase script-friendly words
+    # Largely retired 2026-05-18 after the palette expansion — no minimum-size
+    # contract any more (may shrink to the residual off-palette long tail).
     for k, v in SYNONYMS.items():
         assert isinstance(k, str) and k == k.lower()
         assert isinstance(v, str) and v == v.lower()
@@ -124,17 +124,15 @@ def test_palette_synonyms_sources_are_off_palette():
         )
 
 
-def test_palette_synonyms_includes_known_offenders():
-    """Specific mappings the operator expects (from the 2026-05-12 cobalt.txt incident)."""
+def test_former_offenders_are_now_canonical_not_synonyms():
+    """Post-expansion invariant: the 2026-05-12 offenders became real canonical
+    colors and were removed from the registry (mapping them now would tell
+    Gemini to collapse an independently-selectable color)."""
     from smm.extraction.palette_synonyms import SYNONYMS
-    expected_subset = {
-        "cobalt": "blue",
-        "emerald": "sage",
-        "lilac": "lavender",
-        "silver": "gray",
-    }
-    for k, v in expected_subset.items():
-        assert SYNONYMS.get(k) == v, f"expected {k!r} → {v!r}, got {SYNONYMS.get(k)!r}"
+    palette = load_palette()
+    for former in ("cobalt", "emerald", "lilac", "silver", "fuchsia", "crimson"):
+        assert former in palette, f"{former!r} should be canonical post-expansion"
+        assert former not in SYNONYMS, f"{former!r} is canonical — must not be a synonym"
 
 
 def test_format_synonyms_section_renders_pairs():
@@ -144,9 +142,8 @@ def test_format_synonyms_section_renders_pairs():
     section = format_synonyms_section(palette)
     # Heading present
     assert "synonym" in section.lower()
-    # At least the four signature mappings rendered as "src → dst"
-    for src, dst in [("cobalt", "blue"), ("emerald", "sage")]:
-        assert f"{src} → {dst}" in section, f"missing rendered pair {src!r} → {dst!r}"
+    # Surviving multi-word residual pair renders as "src → dst"
+    assert "champagne → cream" in section
 
 
 def test_format_synonyms_section_skips_or_raises_on_invalid_palette():
@@ -155,9 +152,10 @@ def test_format_synonyms_section_skips_or_raises_on_invalid_palette():
     import pytest
     from smm.extraction.palette_synonyms import format_synonyms_section
     from smm.pantone import Palette
-    # Palette missing the canonical 'sage' (target of 'emerald')
+    # Palette missing the canonical 'cream' (target of the surviving
+    # 'champagne' synonym) — the guard must still fire.
     minimal = Palette({"red": "#ff0000", "blue": "#0000ff", "gray": "#808080"})
-    with pytest.raises(ValueError, match="sage"):
+    with pytest.raises(ValueError, match="cream"):
         format_synonyms_section(minimal)
 
 
@@ -170,9 +168,8 @@ def test_build_system_prompt_includes_synonyms_section():
     # Canonical color list still present (regression on the existing test surface)
     for color in palette:
         assert f"- {color}" in prompt
-    # A few rendered pairs land in the prompt body
-    assert "cobalt → blue" in prompt
-    assert "emerald → sage" in prompt
+    # A surviving residual pair lands in the prompt body
+    assert "champagne → cream" in prompt
 
 
 def test_build_system_prompt_synonyms_section_after_canonical_list():

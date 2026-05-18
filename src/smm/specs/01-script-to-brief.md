@@ -43,7 +43,7 @@ Caller: orchestrator. The orchestrator combines `ExtractionResult` with `source`
 - **google-genai SDK** with `response_mime_type: "application/json"` + `temperature: 0.0` for deterministic JSON output.
 - **System prompt** (in `prompts.py`):
   - Explains the SMM reel structure: segments → halves → base+contrast+adj.
-  - Embeds the canonical color list from `palette.json` as the only valid color names.
+  - Embeds the canonical color list from `palette.json` as the only valid color names. As of 2026-05-18 this list is ~1037 names (curated 29 + CSS + XKCD; see ADR-015), so the prompt's color block is large but constant per palette.
   - Specifies the output JSON shape exactly.
   - Hard rules: every color must be in the canonical list; every `cue_range` must be valid SRT indices; segments must be contiguous and cover the timeline.
 - **User prompt:** `{script}\n\n---\n\n{numbered_srt_cues}` where cues are formatted as `[1] 00:00:00,000 → 00:00:02,378 — Red and black is bold` (one per line).
@@ -108,7 +108,7 @@ Bounded by `SMM_EXTRACT_MAX_RETRIES` (default 2 → up to 3 LLM calls per extrac
 
 `NoColorContentError` is never retried — operator-meaningful signal that the script lacks color content.
 
-Paired with the palette-synonym section in the system prompt (`palette_synonyms.py`) — synonyms eliminate most retries by teaching Gemini the canonical name up front; retries catch the long tail.
+Paired with the palette-synonym section in the system prompt (`palette_synonyms.py`) — synonyms eliminate most retries by teaching Gemini the canonical name up front; retries catch the long tail. **Largely retired 2026-05-18 (ADR-015):** the ~1037-name palette makes most former synonym sources (cobalt, emerald, lilac, silver, fuchsia, crimson, …) first-class canonical colors, so they were dropped from the registry. Only a few multi-word residuals (`icy blue→teal`, `champagne→cream`, `rose gold→blush`) remain; the mechanism + its target-validation guard are kept live for any future long tail.
 
 ## Failure modes table
 
