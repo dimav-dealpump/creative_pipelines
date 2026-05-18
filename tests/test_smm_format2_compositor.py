@@ -184,3 +184,69 @@ def test_escape_drawtext_template_srt_cues_4_through_7():
         # These cues contain no ' or : so escaping is a no-op; this is a smoke check that real cue copy passes through cleanly. Apostrophe/colon escaping is covered by the dedicated tests above.
         assert "'" not in out
         assert ":" not in out or "\\:" in out
+
+
+# ---------------------------------------------------------------------------
+# Task 3: filter_complex builder (no captions)
+# ---------------------------------------------------------------------------
+
+import os  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from smm.format2.compositor import _build_filter_complex  # noqa: E402
+
+
+_FIXTURE_DIR = Path(__file__).parent / "fixtures" / "smm_format2_compositor"
+
+
+def _read_baseline(name: str) -> str:
+    return (_FIXTURE_DIR / name).read_text(encoding="utf-8")
+
+
+def _maybe_update_baseline(name: str, actual: str) -> None:
+    """If UPDATE_SMM_FORMAT2_BASELINES=1, overwrite the baseline file."""
+    if os.environ.get("UPDATE_SMM_FORMAT2_BASELINES") == "1":
+        path = _FIXTURE_DIR / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(actual, encoding="utf-8")
+
+
+def test_build_filter_complex_no_captions_matches_baseline():
+    """Snapshot of the no-captions filter graph."""
+    fc = _build_filter_complex(captions=[])
+    _maybe_update_baseline("baseline_filter_graph_no_captions.txt", fc)
+    expected = _read_baseline("baseline_filter_graph_no_captions.txt")
+    assert fc == expected
+
+
+def test_build_filter_complex_no_captions_contains_all_phases():
+    fc = _build_filter_complex(captions=[])
+    # Every phase's enable window appears literally somewhere.
+    for phase in PHASE_TIMINGS:
+        if phase.name == "fullscreen":
+            assert "gte(t,11.36)" in fc, "fullscreen enable missing"
+        else:
+            tok = f"between(t,{phase.enable_start},{phase.enable_end})"
+            assert tok in fc, f"{phase.name} enable window {tok!r} missing"
+
+
+def test_build_filter_complex_no_captions_has_alphamerge_then_crop():
+    fc = _build_filter_complex(captions=[])
+    # Order: alphamerge produces [spk_rgba]; crop reads it.
+    am_idx = fc.find("alphamerge")
+    crop_idx = fc.find("crop=378:100:324:576")
+    assert 0 <= am_idx < crop_idx, "crop must follow alphamerge in graph order"
+
+
+def test_build_filter_complex_no_captions_pip_scaled_twice():
+    fc = _build_filter_complex(captions=[])
+    assert "scale=324:576" in fc, "collage-size pip missing"
+    assert "scale=270:480" in fc, "reveal-size pip missing"
+
+
+def test_build_filter_complex_no_captions_endpoints_terminal_label():
+    """Without captions the final video label must still be [v_final]."""
+    fc = _build_filter_complex(captions=[])
+    assert "[v_final]" in fc
+    # And a terminal audio label.
+    assert "[out_a]" in fc
