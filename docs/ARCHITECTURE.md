@@ -964,3 +964,46 @@ python try_embeddings.py
 # Embeds all clips in assets/, runs text queries, prints style similarity matrix
 # First run downloads SigLIP 2 model (~1.6GB). Requires: ffmpeg, clips in assets/
 ```
+
+---
+
+## SMM format-2 — seasonal portrait reel (`src/smm/format2/`)
+
+A second SMM reel format, independent of color-combos. CLI: `python -m smm
+format2 "<Celebrity Name>" <photo.jpg> -o reel.mp4`. Canonical design lives in
+`docs/superpowers/specs/2026-05-12-smm-format-2-seasonal-portrait-design.md`
+(umbrella) and the per-workstream specs/plans under `docs/superpowers/`; this
+section is a pointer, not a duplicate.
+
+Module map:
+
+- `brief.py` — `Format2Brief` / `CelebrityConfig` (+ `save_brief`,
+  `validate_brief`); run provenance.
+- `seasons.py` — the four season identities.
+- `portrait_gen.py` / `portrait_cache.py` — Gemini-stylized seasonal portraits
+  (`generate_seasonal_portraits`), sha-keyed cache.
+- `matte_cache.py` — `matte_template()`: sha-keyed RVM alpha matte of the
+  local-only speaker template (`assets/smm/reel_format_2_speaker_template.mp4`).
+- `splice.py` — `splice_name_clip()`: ffmpeg splice of the name clip into the
+  template (one filter pass, ADR-001).
+- `overlays.py` — `render_collage` / `render_reveal`: PIL overlay PNGs with the
+  speaker-pip holes (`PIP_HOLE_*` constants are the single source of truth for
+  pip geometry, asserted against the compositor's `PHASE_TIMINGS`).
+- `compositor.py` (WS5) — `compose_reel()`: one ffmpeg `filter_complex` pass
+  compositing spliced speaker + alpha matte + overlays + drawtext captions
+  (cues 4-7) into the final reel. `PHASE_TIMINGS` (6 phases, asymmetric
+  crossfade margins), `SPEAKER_PIP_CROP`, `_escape_drawtext_text`. Atomic
+  `.tmp` + `os.replace`; failures raise `Format2ComposeError`.
+- `orchestrator.py` (WS5) — `reel(brief, out_path)`: stages heygen → portraits
+  → matte → splice → overlays → compose, each via `_run_stage`
+  (skip-when-artifact-present resume + non-`Format2`-exception wrapping).
+  `Format2Error(stage, run_dir, cause)` is the umbrella; no silent fallbacks
+  (hard rule 5). `name_clip.{mp4,srt}` aliased into the run-dir root via
+  `os.link` with a `shutil.copyfile` fallback on cross-device `OSError`.
+- `cli.py` — argparse front end; exit codes 0 (ok) / 1 (`Format2*Error`) /
+  2 (argparse misuse).
+
+Real `compose_reel` is exercised by `tests/test_smm_format2_compositor_smoke.py`
+(RUN_FFMPEG-gated): real WS3/WS4 artifacts when the local template asset +
+`GEMINI_API_KEY` are present, else a synthetic-input real-ffmpeg fallback that
+still guards filter-graph/argv correctness in CI.

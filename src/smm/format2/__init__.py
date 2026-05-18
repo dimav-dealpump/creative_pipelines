@@ -49,6 +49,18 @@ from smm.format2.splice import (
     SpliceBudget,
     splice_name_clip,
 )
+from smm.format2.compositor import (
+    Format2ComposeError,
+    NAME_CLIP_SCRIPT,
+    PHASE_TIMINGS,
+    PhaseSpec,
+    SPEAKER_PIP_CROP,
+    compose_reel,
+)
+from smm.format2.orchestrator import (
+    Format2Error,
+    reel,
+)
 
 __all__ = [
     # Brief schema
@@ -84,4 +96,14 @@ __all__ = [
     "Format2OverlayError",
     "render_collage",
     "render_reveal",
+    # Compositor (WS5)
+    "compose_reel",
+    "Format2ComposeError",
+    "NAME_CLIP_SCRIPT",
+    "PHASE_TIMINGS",
+    "PhaseSpec",
+    "SPEAKER_PIP_CROP",
+    # Orchestrator (WS5)
+    "Format2Error",
+    "reel",
 ]

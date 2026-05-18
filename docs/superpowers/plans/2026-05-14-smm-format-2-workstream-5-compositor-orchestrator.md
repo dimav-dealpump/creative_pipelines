@@ -22,7 +22,11 @@ One item to flag, plus one open spec item we resolve mid-plan:
 
 **2. `name_clip.{mp4,srt}` aliasing.** The WS5 design says `os.link` (hardlink) `_heygen/source.{mp4,srt}` to `name_clip.{mp4,srt}` so the resume artifact list reads cleanly. Hardlinks are POSIX-only; on filesystems that don't support them (rare on macOS/Linux APFS/ext4 — never seen in this codebase), `os.link` raises `OSError`. We fall back to `shutil.copyfile` in that case. Tests cover both paths.
 
-If neither item surfaces in cross-task review: zero rework needed.
+**3. `pyproject.toml` gained `pythonpath = ["src"]` (added during execution, not in the original surface delta).** The WS5 git worktree shares the main checkout's editable `.venv` `.pth` (which points at the main checkout's `src`), so a freshly added worktree-local module was not importable under bare `pytest`. Adding `pythonpath = ["src"]` to `[tool.pytest.ini_options]` makes pytest resolve the worktree-local `src`. Verified harmless to the main checkout (full collection, 1758 tests, no collection errors). One-line, test-discovery only.
+
+**Task 6 deviation (post-plan, user-directed).** The plan's Task 6 was a synthetic-input smoke. Per explicit user instruction it was reworked into a real-WS3/WS4-artifacts compose test with a synthetic real-ffmpeg fallback (the CI regression guard) — see `tests/test_smm_format2_compositor_smoke.py`.
+
+If none of these items surface in cross-task review: zero rework needed.
 
 ---
 
