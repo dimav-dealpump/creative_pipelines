@@ -148,7 +148,12 @@ def _attach_run_log(run_dir: Path):
 
 
 # ---------------------------------------------------------------------------
-# Late imports (deferred to avoid circular imports at module level)
+# Pipeline-stage imports. Placed here (not at module top) purely for reading
+# order: the Format2Error umbrella and the stage helpers above are the stable
+# public surface; the heavy WS3/WS4/HeyGen deps that only `reel()` needs are
+# grouped just before it. These are ordinary module-level imports (executed at
+# import time regardless of position) — there is no circular dependency and no
+# lazy-loading; nothing imports `smm.format2.orchestrator`.
 # ---------------------------------------------------------------------------
 
 from smm.format2.brief import Format2Brief, save_brief, validate_brief  # noqa: E402

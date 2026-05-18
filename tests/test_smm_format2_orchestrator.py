@@ -463,3 +463,50 @@ def test_reel_name_clip_aliased_in_run_dir_root(tmp_path, monkeypatch):
     assert (rd / "_heygen" / "source.mp4").is_file()
     assert (rd / "name_clip.mp4").is_file()
     assert (rd / "name_clip.srt").is_file()
+
+
+# ---------------------------------------------------------------------------
+# _alias_or_copy — hardlink happy path + cross-device copyfile fallback
+# (plan "Deliberate divergence" #2 promised both paths are covered)
+# ---------------------------------------------------------------------------
+
+import os  # noqa: E402
+
+from smm.format2.orchestrator import _alias_or_copy  # noqa: E402
+
+
+def test_alias_or_copy_hardlinks_when_supported(tmp_path):
+    src = tmp_path / "source.mp4"
+    src.write_bytes(b"clip-bytes")
+    dst = tmp_path / "name_clip.mp4"
+    _alias_or_copy(src, dst)
+    assert dst.is_file()
+    assert dst.read_bytes() == b"clip-bytes"
+    # A hardlink shares the inode with the source.
+    assert os.stat(src).st_ino == os.stat(dst).st_ino
+
+
+def test_alias_or_copy_falls_back_to_copyfile_on_oserror(tmp_path, monkeypatch):
+    """EXDEV (cross-device) / unsupported-FS: os.link raises OSError → copyfile."""
+    src = tmp_path / "source.srt"
+    src.write_bytes(b"1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    dst = tmp_path / "name_clip.srt"
+
+    def _boom(*_a, **_k):
+        raise OSError(18, "Invalid cross-device link")  # errno.EXDEV
+
+    monkeypatch.setattr(os, "link", _boom)
+    _alias_or_copy(src, dst)
+    assert dst.is_file()
+    assert dst.read_bytes() == src.read_bytes()
+    # Copy, not link: distinct inodes.
+    assert os.stat(src).st_ino != os.stat(dst).st_ino
+
+
+def test_alias_or_copy_is_idempotent_when_dst_exists(tmp_path):
+    src = tmp_path / "source.mp4"
+    src.write_bytes(b"new")
+    dst = tmp_path / "name_clip.mp4"
+    dst.write_bytes(b"already-there")
+    _alias_or_copy(src, dst)  # must be a no-op, not overwrite
+    assert dst.read_bytes() == b"already-there"
