@@ -286,33 +286,33 @@ def test_reveal_pip_streams_are_split_not_reused():
     assert fc.count("[pip_reveal]") == 0, "stale shared [pip_reveal] label"
 
 
-def test_reveal_pip_matches_reference_geometry():
-    """User ask 2026-05-19: match reel_format_2.mp4 alignments exactly.
+def test_reveal_pip_is_full_recorded_figure():
+    """User ask 2026-05-19 (follow-up): show the FULL recorded speaker
+    figure in the pip, not a head+torso window.
 
-    The reference reel uses a small head+torso speaker cut-out, not the
-    full-body 1.4x/footroom variant. The cut-out is scaled undistorted to
-    270x480 (9:16) and anchored bottom-right with a 40px inset — NO
-    transparent footroom pad.
+    The speaker template films head→lap (no legs recorded; thighs sit at
+    the bottom edge of the 1920 source). Using the entire frame as the crop
+    source means the pip is the complete matted figure the camera captured,
+    scaled undistorted into the 270x480 / 324x576 boxes and anchored
+    bottom-right with a 40px inset — NO transparent footroom pad.
 
-    Regression (2026-05-19): the crop window MUST enclose the silhouette
-    boundary (transparent margin above + beside the head). The earlier
+    Regression (2026-05-19): the crop window MUST still enclose the
+    silhouette boundary (transparent margin around the figure). The earlier
     (378,100,324,576) value sat entirely *interior* to the matted figure
     (forehead/eyes only), so the crop discarded every transparent pixel and
     the pip rendered as an opaque rectangle of video instead of a
-    background-free cut-out. The corrected window frames head→upper-torso
-    with see-through margin, empirically verified over a magenta key.
+    background-free cut-out. The full frame trivially satisfies this.
     """
     x, y, w, h = SPEAKER_PIP_CROP
-    assert (x, y, w, h) == (194, 60, 612, 1088), (
-        "crop must enclose the full head+torso silhouette with transparent "
-        "margin (194,60,612,1088); a tight interior box yields an opaque "
-        "rectangle, not a cut-out"
+    assert (x, y, w, h) == (0, 0, 1080, 1920), (
+        "crop must be the full recorded frame (0,0,1080,1920) so the pip is "
+        "the complete head→lap figure the camera captured, not a window"
     )
-    # The window must start near the top of the frame (above the head) and
-    # be wide enough that the head has see-through background beside it —
-    # i.e. it cannot be a tight interior crop like the old (378,100,324,576).
-    assert y <= 120, "crop must start above the head so the hair top is cut out"
-    assert w >= 560, "crop must be wide enough for transparent margin beside head"
+    # The window must enclose the silhouette boundary (transparent margin
+    # around the figure) — it cannot be a tight interior crop like the old
+    # (378,100,324,576) which produced an opaque rectangle.
+    assert y <= 120, "crop must start at/above the head so the figure is cut out"
+    assert w >= 560, "crop must be wide enough for transparent margin around figure"
     rev = next(p for p in PHASE_TIMINGS if p.name == "reveal_summer")
     assert (rev.pip_scale_w, rev.pip_scale_h) == (270, 480), (
         "reveal pip must be the reference 270x480"

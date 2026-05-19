@@ -49,24 +49,24 @@ NAME_CLIP_SCRIPT: str = "Here's what {name} looks like as a summer."
 with template SRT cue 2: 'Here's what Eva Longoria looks like as a summer.'
 """
 
-# Speaker pip crop (x, y, w, h) — reference window 2026-05-19 (user ask:
-# match reel_format_2.mp4 alignments). The reference reel uses a small
-# head+torso cut-out, NOT a full-body figure.
+# Speaker pip crop (x, y, w, h) — full recorded frame 2026-05-19 (user
+# ask, follow-up to the reference-alignment pass): show the COMPLETE
+# recorded speaker figure in the pip, not a head+torso window. The speaker
+# template films head→lap (no legs are recorded — thighs sit at the very
+# bottom edge of the 1920 source), so the full frame *is* the full figure.
 #
 # CRITICAL: the crop window must ENCLOSE the matted silhouette boundary
-# (transparent margin above + beside the head). alphaextract→alphamerge
-# yields a clean full-frame cut-out (speaker opaque, room transparent); a
-# crop that sits *interior* to the figure discards every transparent pixel
-# and the pip renders as an opaque RECTANGLE of video — not a cut-out.
-# (The earlier (378,100,324,576) box was forehead/eyes only and produced
-# exactly that bug; see test_reveal_pip_matches_reference_geometry.)
+# (transparent margin around the figure). alphaextract→alphamerge yields a
+# clean full-frame cut-out (speaker opaque, room transparent); a crop that
+# sits *interior* to the figure discards every transparent pixel and the
+# pip renders as an opaque RECTANGLE of video — not a cut-out. (The earlier
+# (378,100,324,576) box was forehead/eyes only and produced exactly that
+# bug; see test_reveal_pip_is_full_recorded_figure.)
 #
-# (194,60,612,1088) is exactly 9:16 (612·16 == 1088·9), even-dimensioned,
-# fits the 1080×1920 frame, and frames head→upper-torso with see-through
-# margin — empirically verified over a magenta key against the reference
-# reveal pip. Downstream scale to 270×480 / 324×576 (both 9:16) is
-# undistorted. Emitted into ffmpeg as crop=w:h:x:y.
-SPEAKER_PIP_CROP: tuple[int, int, int, int] = (194, 60, 612, 1088)
+# (0,0,1080,1920) is the whole frame: exactly 9:16 (1080·16 == 1920·9),
+# even-dimensioned, trivially encloses the silhouette. Downstream scale to
+# 270×480 / 324×576 (both 9:16) is undistorted. Emitted as crop=w:h:x:y.
+SPEAKER_PIP_CROP: tuple[int, int, int, int] = (0, 0, 1080, 1920)
 
 
 @dataclass(frozen=True)
