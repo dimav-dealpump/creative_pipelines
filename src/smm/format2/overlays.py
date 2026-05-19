@@ -35,13 +35,19 @@ from smm.overlays.pantone_card import (
 CANVAS_W: int = 1080
 CANVAS_H: int = 1920
 
-# Collage phase: pip centered, 30% width.
+# Collage phase: pip centred, reference size 324x576 (2026-05-19 user ask:
+# match reel_format_2.mp4). These document where the WS5 compositor lands
+# the pip; they must stay in lock-step with the collage PhaseSpec.pip_*.
 PIP_HOLE_COLLAGE_W: int = 324
 PIP_HOLE_COLLAGE_H: int = 576
 PIP_HOLE_COLLAGE_X: int = (CANVAS_W - PIP_HOLE_COLLAGE_W) // 2   # 378
-PIP_HOLE_COLLAGE_Y: int = (CANVAS_H - PIP_HOLE_COLLAGE_H) // 2   # 672
+# Upper-centre (not screen-centre): the pip bottom must clear the
+# vertically-centred banner so the head sits above it (reference layout).
+PIP_HOLE_COLLAGE_Y: int = 232
 
-# Reveal phase: pip bottom-right, 25% width, 40-px inset.
+# Reveal phase: pip bottom-right, 40-px inset, reference size 270x480
+# (2026-05-19 user ask: match reel_format_2.mp4). Lock-step with the
+# reveal PhaseSpec.pip_* values.
 PIP_HOLE_REVEAL_W: int = 270
 PIP_HOLE_REVEAL_H: int = 480
 PIP_HOLE_REVEAL_INSET: int = 40
@@ -57,9 +63,20 @@ _REVEAL_LABEL_MARGIN_Y: int = 80
 _COLLAGE_BANNER_COLOR: tuple[int, int, int] = (225, 6, 0)        # "#E10600"
 _COLLAGE_BANNER_TEXT: tuple[int, int, int] = (255, 255, 255)
 _COLLAGE_BANNER_FONT_SIZE: int = 92
-_COLLAGE_BANNER_Y: int = 120
+# Banner pill is vertically centered on the canvas. The reference reel
+# (reel_format_2.mp4) places it ~35px BELOW exact centre (pixel-measured
+# cy≈995); pill_y is derived from the final pill height at render time plus
+# this bias so the small upper-centre speaker pip sits cleanly above it.
+_COLLAGE_BANNER_CENTER_BIAS: int = 35
 _COLLAGE_BANNER_PAD_X: int = 48
 _COLLAGE_BANNER_PAD_Y: int = 28
+# The banner is rendered on two lines ("WHAT SEASON IS" / "{NAME}?"), and
+# the font is shrunk until the widest line + horizontal padding fits inside
+# the canvas with this much clear space on each side. Long celebrity names
+# (e.g. "Jennifer Lawrence") previously overflowed a single unwrapped line.
+_COLLAGE_BANNER_SAFE_MARGIN: int = 32
+_COLLAGE_BANNER_MIN_FONT_SIZE: int = 44
+_COLLAGE_BANNER_LINE_SPACING: int = 12
 
 
 class Format2OverlayError(RuntimeError):
@@ -94,12 +111,6 @@ def _cover_resize(src: Image.Image, target_w: int, target_h: int) -> Image.Image
     left = (new_w - target_w) // 2
     top = (new_h - target_h) // 2
     return resized.crop((left, top, left + target_w, top + target_h))
-
-
-def _punch_hole(canvas: Image.Image, x: int, y: int, w: int, h: int) -> None:
-    """Set the (w, h) rect at (x, y) to fully transparent in-place."""
-    hole = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    canvas.paste(hole, (x, y))  # no mask → overwrites RGBA including alpha
 
 
 def _atomic_save_png(image: Image.Image, output_path: Path) -> None:
@@ -175,14 +186,9 @@ def render_reveal(
         label, font=font, fill=(255, 255, 255, 255),
     )
 
-    _punch_hole(
-        canvas,
-        PIP_HOLE_REVEAL_X,
-        PIP_HOLE_REVEAL_Y,
-        PIP_HOLE_REVEAL_W,
-        PIP_HOLE_REVEAL_H,
-    )
-
+    # No pip hole: WS5 composites the background-free speaker cut-out on
+    # top of this full portrait (matches the reference reel). The
+    # PIP_HOLE_REVEAL_* constants still document where that pip lands.
     _atomic_save_png(canvas, output_path)
     return Path(output_path)
 
@@ -223,36 +229,44 @@ def render_collage(
         cell_img = _cover_resize(portrait, cell_w, cell_h)
         canvas.paste(cell_img, (x, y))
 
-    # Red banner "WHAT SEASON IS {NAME}?"
+    # Red banner, wrapped onto two lines ("WHAT SEASON IS" / "{NAME}?") and
+    # shrunk to fit the canvas — long names must not clip at the edges.
     draw = ImageDraw.Draw(canvas)
-    banner_text = f"WHAT SEASON IS {name.upper()}?"
-    font = _font(_COLLAGE_BANNER_FONT_SIZE)
-    bbox = draw.textbbox((0, 0), banner_text, font=font)
-    text_w = bbox[2] - bbox[0]
-    text_h = bbox[3] - bbox[1]
+    banner_text = "WHAT SEASON IS\n" + f"{name.upper()}?"
+    max_text_w = CANVAS_W - 2 * (_COLLAGE_BANNER_SAFE_MARGIN + _COLLAGE_BANNER_PAD_X)
+    font_size = _COLLAGE_BANNER_FONT_SIZE
+    while True:
+        font = _font(font_size)
+        bbox = draw.multiline_textbbox(
+            (0, 0), banner_text, font=font, align="center",
+            spacing=_COLLAGE_BANNER_LINE_SPACING,
+        )
+        text_w = bbox[2] - bbox[0]
+        text_h = bbox[3] - bbox[1]
+        if text_w <= max_text_w or font_size <= _COLLAGE_BANNER_MIN_FONT_SIZE:
+            break
+        font_size -= 4
     pill_w = text_w + 2 * _COLLAGE_BANNER_PAD_X
     pill_h = text_h + 2 * _COLLAGE_BANNER_PAD_Y
     pill_x = (CANVAS_W - pill_w) // 2
-    pill_y = _COLLAGE_BANNER_Y
+    pill_y = (CANVAS_H - pill_h) // 2 + _COLLAGE_BANNER_CENTER_BIAS
     draw.rounded_rectangle(
         (pill_x, pill_y, pill_x + pill_w, pill_y + pill_h),
         radius=24,
         fill=_COLLAGE_BANNER_COLOR + (255,),
     )
-    draw.text(
-        (pill_x + _COLLAGE_BANNER_PAD_X, pill_y + _COLLAGE_BANNER_PAD_Y - bbox[1]),
+    draw.multiline_text(
+        (pill_x + _COLLAGE_BANNER_PAD_X - bbox[0],
+         pill_y + _COLLAGE_BANNER_PAD_Y - bbox[1]),
         banner_text,
         font=font,
         fill=_COLLAGE_BANNER_TEXT + (255,),
+        align="center",
+        spacing=_COLLAGE_BANNER_LINE_SPACING,
     )
 
-    _punch_hole(
-        canvas,
-        PIP_HOLE_COLLAGE_X,
-        PIP_HOLE_COLLAGE_Y,
-        PIP_HOLE_COLLAGE_W,
-        PIP_HOLE_COLLAGE_H,
-    )
-
+    # No pip hole: WS5 composites the background-free speaker cut-out on
+    # top of this full 2x2 grid (matches the reference reel). The
+    # PIP_HOLE_COLLAGE_* constants still document where that pip lands.
     _atomic_save_png(canvas, output_path)
     return Path(output_path)

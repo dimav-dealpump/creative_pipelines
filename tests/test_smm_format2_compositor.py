@@ -224,7 +224,7 @@ def test_build_filter_complex_no_captions_contains_all_phases():
     # Every phase's enable window appears literally somewhere.
     for phase in PHASE_TIMINGS:
         if phase.name == "fullscreen":
-            assert "gte(t,11.36)" in fc, "fullscreen enable missing"
+            assert f"gte(t,{phase.enable_start})" in fc, "fullscreen enable missing"
         else:
             tok = f"between(t,{phase.enable_start},{phase.enable_end})"
             assert tok in fc, f"{phase.name} enable window {tok!r} missing"
@@ -234,14 +234,135 @@ def test_build_filter_complex_no_captions_has_alphamerge_then_crop():
     fc = _build_filter_complex(captions=[])
     # Order: alphamerge produces [spk_rgba]; crop reads it.
     am_idx = fc.find("alphamerge")
-    crop_idx = fc.find("crop=378:100:324:576")
+    crop_idx = fc.find("crop=")
     assert 0 <= am_idx < crop_idx, "crop must follow alphamerge in graph order"
+
+
+def test_build_filter_complex_crop_uses_ffmpeg_whxy_order():
+    """ffmpeg crop syntax is crop=w:h:x:y. SPEAKER_PIP_CROP is (x, y, w, h).
+
+    Regression: the graph previously emitted crop={x}:{y}:{w}:{h}, which
+    ffmpeg parsed as w=x, h=y → a 378x100 eye-slice scaled up to 324x576,
+    producing the garbled, vertically-smeared speaker pip.
+    """
+    x, y, w, h = SPEAKER_PIP_CROP
+    fc = _build_filter_complex(captions=[])
+    assert f"crop={w}:{h}:{x}:{y}" in fc, (
+        f"expected ffmpeg crop=w:h:x:y i.e. crop={w}:{h}:{x}:{y}"
+    )
+    assert f"crop={x}:{y}:{w}:{h}" not in fc, (
+        "crop must NOT use (x,y,w,h) order — ffmpeg reads crop as w:h:x:y"
+    )
+
+
+def test_reveal_pip_streams_are_split_not_reused():
+    """Each reveal phase's pip overlay needs its OWN stream.
+
+    Regression: `[spk_crop]scale=270:480[pip_reveal]` was consumed by all
+    four reveal overlays (summer/spring/autumn/winter) and `[spk_crop]` by
+    two scales. An ffmpeg filtergraph link connects one output to exactly
+    one input, so only the first consumer (summer) got the pip; spring/
+    autumn/winter received a dangling input and rendered the speaker's
+    ceiling instead of the cut-out. A `split` must fan the stream out.
+    """
+    import re
+    fc = _build_filter_complex(captions=[])
+    # The four reveal pip overlays must each reference a DISTINCT input label.
+    # (Reveal pip streams are named pip_<season>; pip_collage is the hook.)
+    rev_pip_labels = [
+        lbl for lbl in re.findall(r"\]\[(pip_[a-z]+)\]overlay", fc)
+        if lbl != "pip_collage"
+    ]
+    assert len(rev_pip_labels) >= 4, rev_pip_labels
+    assert len(set(rev_pip_labels)) == len(rev_pip_labels), (
+        f"reveal pip input labels reused (need split): {rev_pip_labels}"
+    )
+    # spk_crop must be split (used once, by the split filter).
+    assert "split=" in fc, "spk_crop must be split to feed multiple consumers"
+    assert fc.count("[spk_crop]") == 2, (
+        "spk_crop must be defined once and consumed exactly once (by split)"
+    )
+    # No bare reused [pip_reveal] label remains.
+    assert fc.count("[pip_reveal]") == 0, "stale shared [pip_reveal] label"
+
+
+def test_reveal_pip_matches_reference_geometry():
+    """User ask 2026-05-19: match reel_format_2.mp4 alignments exactly.
+
+    The reference reel uses a small head+torso speaker cut-out, not the
+    full-body 1.4x/footroom variant. The cut-out is scaled undistorted to
+    270x480 (9:16) and anchored bottom-right with a 40px inset — NO
+    transparent footroom pad.
+
+    Regression (2026-05-19): the crop window MUST enclose the silhouette
+    boundary (transparent margin above + beside the head). The earlier
+    (378,100,324,576) value sat entirely *interior* to the matted figure
+    (forehead/eyes only), so the crop discarded every transparent pixel and
+    the pip rendered as an opaque rectangle of video instead of a
+    background-free cut-out. The corrected window frames head→upper-torso
+    with see-through margin, empirically verified over a magenta key.
+    """
+    x, y, w, h = SPEAKER_PIP_CROP
+    assert (x, y, w, h) == (194, 60, 612, 1088), (
+        "crop must enclose the full head+torso silhouette with transparent "
+        "margin (194,60,612,1088); a tight interior box yields an opaque "
+        "rectangle, not a cut-out"
+    )
+    # The window must start near the top of the frame (above the head) and
+    # be wide enough that the head has see-through background beside it —
+    # i.e. it cannot be a tight interior crop like the old (378,100,324,576).
+    assert y <= 120, "crop must start above the head so the hair top is cut out"
+    assert w >= 560, "crop must be wide enough for transparent margin beside head"
+    rev = next(p for p in PHASE_TIMINGS if p.name == "reveal_summer")
+    assert (rev.pip_scale_w, rev.pip_scale_h) == (270, 480), (
+        "reveal pip must be the reference 270x480"
+    )
+    assert (rev.pip_x, rev.pip_y) == (770, 1400), (
+        "reveal pip must sit bottom-right with a 40px inset (reference)"
+    )
+    fc = _build_filter_complex(captions=[])
+    assert f"scale={rev.pip_scale_w}:{rev.pip_scale_h}" in fc, (
+        "reveal pip must be a plain undistorted scale"
+    )
+    assert "pad=" not in fc, "no footroom pad in the reference layout"
+    assert "color=black@0.0" not in fc, "no transparent footroom pad"
+    # Stays bottom-right inside the 1080x1920 canvas with a margin.
+    assert 0 < rev.pip_x and rev.pip_x + rev.pip_scale_w <= 1080
+    assert 0 < rev.pip_y and rev.pip_y + rev.pip_scale_h <= 1920
+
+
+def test_global_speedup_125x():
+    """User ask: speed the whole reel up 1.25x (video + audio, in sync)."""
+    from smm.format2.compositor import SPEED
+    assert SPEED == 1.25
+    fc = _build_filter_complex(captions=[])
+    assert f"setpts=PTS/{SPEED}[v_final]" in fc, "video must be sped via setpts"
+    assert f"[0:a]atempo={SPEED}[out_a]" in fc, "audio must be sped via atempo"
+
+
+def test_winter_reveal_extended_to_align_with_audio():
+    """User ask: winter ends too fast — give it ~0.6s more before fullscreen."""
+    winter = next(p for p in PHASE_TIMINGS if p.name == "reveal_winter")
+    full = next(p for p in PHASE_TIMINGS if p.name == "fullscreen")
+    # Winter held ~0.96s before; now ~1.5s+ (visible window).
+    assert winter.visible_end - winter.visible_start >= 1.4, (
+        f"winter visible window too short: "
+        f"{winter.visible_end - winter.visible_start:.2f}s"
+    )
+    # Fullscreen starts later by ~0.6s (was 11.36 enable / 11.56 visible).
+    assert full.enable_start >= 11.9
+    assert full.visible_start >= 12.1
+    # Enable windows stay monotonic across all phases.
+    starts = [p.enable_start for p in PHASE_TIMINGS]
+    assert starts == sorted(starts), f"enable_start not monotonic: {starts}"
 
 
 def test_build_filter_complex_no_captions_pip_scaled_twice():
     fc = _build_filter_complex(captions=[])
-    assert "scale=324:576" in fc, "collage-size pip missing"
-    assert "scale=270:480" in fc, "reveal-size pip missing"
+    col = next(p for p in PHASE_TIMINGS if p.name == "collage")
+    rev = next(p for p in PHASE_TIMINGS if p.name == "reveal_summer")
+    assert f"scale={col.pip_scale_w}:{col.pip_scale_h}" in fc, "collage pip missing"
+    assert f"scale={rev.pip_scale_w}:{rev.pip_scale_h}" in fc, "reveal pip missing"
 
 
 def test_build_filter_complex_no_captions_endpoints_terminal_label():
@@ -300,12 +421,73 @@ def test_build_filter_complex_with_captions_renders_typographic_apostrophe():
 
 
 def test_build_filter_complex_caption_drawtext_args_present():
-    fc = _build_filter_complex(captions=_fixture_caption_cues())
-    # Each caption gets the expected style args.
-    assert fc.count("fontcolor=white") == 4
-    assert fc.count("bordercolor=black:borderw=4") == 4
-    assert fc.count("fontsize=64") == 4
-    assert fc.count("x=(w-text_w)/2:y=h-text_h-200") == 4
+    from smm.format2.compositor import _wrap_caption_lines, _CAPTION_FONT_SIZE
+    cues = _fixture_caption_cues()
+    fc = _build_filter_complex(captions=cues)
+    # One drawtext per wrapped line; style args repeat per line.
+    total_lines = sum(len(_wrap_caption_lines(c.text)) for c in cues)
+    assert total_lines > 4, "fixture cues should wrap to more than 4 lines"
+    assert fc.count("drawtext=") == total_lines
+    assert fc.count("fontcolor=white") == total_lines
+    assert fc.count("bordercolor=black:borderw=4") == total_lines
+    assert fc.count(f"fontsize={_CAPTION_FONT_SIZE}") == total_lines
+    # Reference layout: every line is horizontally centered and the wrapped
+    # block is vertically centered on _CAPTION_CENTER_Y (lower-middle), not
+    # pinned to the bottom margin.
+    from smm.format2.compositor import _CAPTION_CENTER_Y
+    assert fc.count(f"x=(w-text_w)/2:y={_CAPTION_CENTER_Y}") == total_lines
+    assert "y=h-text_h-200" not in fc, "captions must not be bottom-anchored"
+
+
+def test_captions_centered_on_reference_band():
+    """Reference reel centers the spoken caption at cy≈1356 (lower-middle),
+    horizontally centered — not at the bottom margin. A single-line cue must
+    render exactly y=_CAPTION_CENTER_Y-text_h/2 (block of 1, zero offset).
+    """
+    from smm.format2.compositor import _CAPTION_CENTER_Y, _wrap_caption_lines
+    assert 1300 <= _CAPTION_CENTER_Y <= 1410, (
+        f"caption center {_CAPTION_CENTER_Y} outside reference band"
+    )
+    one = CaptionCue(text="hi", enable_start=1.0, enable_end=2.0)
+    assert len(_wrap_caption_lines(one.text)) == 1
+    fc = _build_filter_complex(captions=[one])
+    assert f"x=(w-text_w)/2:y={_CAPTION_CENTER_Y}-text_h/2[" in fc, (
+        "single-line caption must be centered on _CAPTION_CENTER_Y"
+    )
+
+
+def test_caption_lines_never_exceed_max_width():
+    """Regression: long cues must wrap so no line can run off-screen.
+
+    Cue 6 ("And if you want to build your style based on your own data,")
+    previously rendered as a single 64px line ~2x the 1080px canvas width,
+    clipped hard at both edges. Every wrapped line must respect the budget.
+    """
+    from smm.format2.compositor import _wrap_caption_lines, _CAPTION_MAX_LINE_CHARS
+    for cue in _fixture_caption_cues():
+        lines = _wrap_caption_lines(cue.text)
+        assert lines, "wrap must produce at least one line"
+        for ln in lines:
+            # A line may exceed the budget only if it is a single long word.
+            assert len(ln) <= _CAPTION_MAX_LINE_CHARS or " " not in ln, (
+                f"caption line {ln!r} exceeds {_CAPTION_MAX_LINE_CHARS} chars"
+            )
+
+
+def test_speaker_pip_uses_matte_alpha_cutout():
+    """Regression: the pip must be a background-free speaker cut-out.
+
+    `[0:v][1:v]alphamerge` used the matte clip's luma (≈uniform; its RGB is
+    the speaker over a decorative bg) as alpha → the pip showed the speaker's
+    raw room as an opaque rectangle. The matte's real alpha must be pulled
+    with alphaextract first, then applied to the clean spliced speaker.
+    """
+    fc = _build_filter_complex(captions=[])
+    assert "[1:v]alphaextract[matte_a]" in fc
+    assert "[0:v][matte_a]alphamerge[spk_rgba]" in fc
+    assert "[0:v][1:v]alphamerge" not in fc, (
+        "must not alphamerge the raw matte (uses its luma, not its alpha)"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -407,7 +589,10 @@ def test_compose_reel_argv_codec_and_duration_args(tmp_path):
     assert "-pix_fmt" in argv and argv[argv.index("-pix_fmt") + 1] == "yuv420p"
     assert "-c:a" in argv and argv[argv.index("-c:a") + 1] == "aac"
     assert "-r" in argv and argv[argv.index("-r") + 1] == "25"
-    assert "-t" in argv and argv[argv.index("-t") + 1] == "23.88"
+    # Output is the sped-up duration: input / SPEED.
+    from smm.format2.compositor import SPEED
+    assert "-t" in argv
+    assert float(argv[argv.index("-t") + 1]) == pytest.approx(23.88 / SPEED)
     assert "-map" in argv and "[v_final]" in argv and "[out_a]" in argv
 
 
@@ -441,13 +626,52 @@ def test_compose_reel_only_burns_cues_4_through_7(tmp_path):
             brief=_make_brief(), srt_cues=_make_srt_cues(), out_path=out,
         )
     fc = next(a for a in run_mock.call_args.args[0] if "alphamerge" in a)
-    # Cues 1-3 must NOT appear in any drawtext.
-    assert "color season actually is" not in fc
-    assert "Eva Longoria" not in fc
-    assert "spring, here's autumn" not in fc and "spring, here's autumn" not in fc
-    # Cues 4-7 each present.
-    for excerpt in ("color type is", "Write your guess", "build your style", "quick quiz"):
-        assert excerpt in fc, f"cue text {excerpt!r} missing from drawtext"
+    # Pull only the drawtext caption strings (season names appear as filter
+    # *labels* too, so we must not grep the whole graph).
+    import re
+    caption_text = " ".join(re.findall(r"drawtext=text='([^']*)'", fc))
+    # Cues 1-3 must NOT be burned.
+    assert "actually" not in caption_text   # cue 1
+    assert "Longoria" not in caption_text   # cue 2
+    assert "spring" not in caption_text     # cue 3
+    # Cues 4-7 each present (distinctive single words; wrap-safe).
+    for word in ("type", "guess", "style", "quiz"):
+        assert word in caption_text, f"burned cue word {word!r} missing"
+
+
+def test_compose_reel_loops_png_overlay_inputs(tmp_path):
+    """Regression: collage + 4 reveal PNGs must be fed with `-loop 1`.
+
+    A plain `-i image.png` decodes a single frame frozen at PTS 0. The
+    reveal phases apply `fade=t=in:st=…:alpha=1`; on a frozen-at-0 frame
+    that fade-in keeps alpha at 0 (fully transparent) for the whole reel,
+    so the seasonal portraits never draw and the body is solid black.
+    `-loop 1` produces a continuous frame stream so the time-based fade
+    actually progresses. The speaker video and matte must NOT be looped.
+    """
+    spliced, matte, overlays, out = _make_inputs(tmp_path)
+    with mock.patch("smm.format2.compositor._probe_duration_s", return_value=23.88), \
+         mock.patch("smm.format2.compositor.subprocess.run") as run_mock, \
+         mock.patch("smm.format2.compositor.os.replace"):
+        run_mock.return_value = mock.Mock(returncode=0)
+        compose_reel(
+            spliced=spliced, matte=matte, overlays_dir=overlays,
+            brief=_make_brief(), srt_cues=_make_srt_cues(), out_path=out,
+        )
+    argv = run_mock.call_args.args[0]
+    png_idxs = [i for i, a in enumerate(argv)
+                if isinstance(a, str) and a.endswith(".png")]
+    assert len(png_idxs) == 5, "expected collage + 4 reveal PNG inputs"
+    for i in png_idxs:
+        assert argv[i - 1] == "-i", f"png at {i} not preceded by -i"
+        assert argv[i - 3:i - 1] == ["-loop", "1"], (
+            f"png input must be looped: ...{argv[i - 4:i + 1]}"
+        )
+    # Video/matte must be decoded normally (no -loop).
+    sp_i = argv.index(str(spliced))
+    assert argv[sp_i - 3:sp_i - 1] != ["-loop", "1"], "spliced must not loop"
+    mt_i = argv.index(str(matte))
+    assert argv[mt_i - 3:mt_i - 1] != ["-loop", "1"], "matte must not loop"
 
 
 def test_compose_reel_ffmpeg_failure_raises_format2_compose_error(tmp_path):

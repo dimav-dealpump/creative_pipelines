@@ -200,10 +200,14 @@ def _assert_valid_reel(out: Path, expected_duration: float) -> None:
     assert out.is_file(), "output file must exist"
     assert out.stat().st_size > 0, "output must not be empty"
 
+    # compose_reel applies a global SPEED-up, so the reel is shorter than
+    # its inputs by exactly that factor.
+    from smm.format2.compositor import SPEED
+    sped_expected = expected_duration / SPEED
     actual_duration = _probe_duration(out)
-    assert abs(actual_duration - expected_duration) < 0.15, (
+    assert abs(actual_duration - sped_expected) < 0.15, (
         f"output duration {actual_duration:.3f}s deviates >150ms from "
-        f"input {expected_duration:.3f}s"
+        f"input/{SPEED} = {sped_expected:.3f}s"
     )
 
     streams = _probe_streams(out)

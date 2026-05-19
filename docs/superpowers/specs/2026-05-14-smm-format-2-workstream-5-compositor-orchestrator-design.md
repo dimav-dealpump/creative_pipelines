@@ -299,6 +299,196 @@ Umbrella spec open item #4. Brief defaults `voice_id` to `None`. Orchestrator fa
 - **Background music** — not in umbrella spec; not in v1.
 - **Multi-celebrity batch mode** — one celebrity per CLI invocation. Batch is a shell-loop concern.
 
+## Post-merge bug fixes (2026-05-18)
+
+The first real prod render (`output/jennifer_lawrence_reel.mp4`) exposed three
+compositor defects that the synthetic `RUN_FFMPEG` smoke could not catch (it
+asserts duration/streams, not pixels — a white matte + solid PNGs mask all
+three). Root-caused via frame extraction + minimal ffmpeg probes; fixed with
+red→green regression tests.
+
+1. **Garbled / smeared speaker pip ("model in center destroyed").**
+   `_build_filter_complex` emitted `crop={x}:{y}:{w}:{h}` but ffmpeg's `crop`
+   syntax is `crop=w:h:x:y`. `SPEAKER_PIP_CROP=(378,100,324,576)` was therefore
+   parsed as a 378×100 eye-slice, then `scale=324:576` stretched it into a
+   vertical smear. Fixed to emit `crop={w}:{h}:{x}:{y}`. Regression:
+   `test_build_filter_complex_crop_uses_ffmpeg_whxy_order`.
+
+2. **Black body after the collage ("missed pictures after first page").**
+   The collage + 4 reveal PNGs were passed as plain `-i image.png` — a single
+   frame frozen at PTS 0. The reveal phases apply `fade=t=in:…:alpha=1`; on a
+   frozen-at-0 frame the fade-in keeps alpha at 0 (fully transparent) for the
+   whole reel, so the seasonal portraits never drew. The collage survived only
+   because it uses fade-**out** only. Fixed by feeding image overlays with
+   `-loop 1` (bounded by the output `-t`). Regression:
+   `test_compose_reel_loops_png_overlay_inputs`.
+
+3. **Collage banner overflow (long names clipped at both edges).**
+   `render_collage` drew `WHAT SEASON IS {NAME}?` as one unwrapped line; long
+   names overflowed the 1080px canvas. Now wrapped to two lines
+   ("WHAT SEASON IS" / "{NAME}?") with auto-shrink-to-fit + multiline pill.
+   Regression: `test_render_collage_long_name_banner_fits_canvas`.
+
+Additionally, `SPEAKER_PIP_CROP` was re-derived from the matte alpha
+silhouette (it had been "measured" against the buggy crop, so the old value
+was meaningless): now `(252, 24, 576, 1024)` — a 9:16 head→upper-chest window
+centered on the speaker, matching the reference reel's pip framing.
+
+### Second round (2026-05-18, same day)
+
+A second review against the reference exposed three more deviations:
+
+4. **Burned captions ran off-screen.** Cues 4-7 are full sentences;
+   `_build_filter_complex` drew each as one 64px `drawtext` line with
+   `x=(w-text_w)/2` → text ~2x the 1080px canvas, clipped at both edges.
+   Added `_wrap_caption_lines` (greedy word-wrap to
+   `_CAPTION_MAX_LINE_CHARS=18`) + per-line stacked, bottom-anchored,
+   centered drawtext. Regressions: `test_caption_lines_never_exceed_max_width`,
+   updated `test_build_filter_complex_caption_drawtext_args_present`.
+
+5. **Pip showed the speaker's room ("strange parts of video").**
+   `[0:v][1:v]alphamerge` used the matte clip's *luma* (≈uniform — its RGB
+   is the speaker over a decorative background) as alpha, so the pip was an
+   opaque rectangular crop of the spliced video, room and all. Fixed by
+   pulling the matte's true alpha first:
+   `[1:v]alphaextract[matte_a];[0:v][matte_a]alphamerge[spk_rgba]` → a
+   background-free speaker cut-out. Regression:
+   `test_speaker_pip_uses_matte_alpha_cutout`.
+
+6. **Black box around the pip cut-out.** `render_collage` / `render_reveal`
+   punched a transparent hole at the pip rect; with a black base canvas
+   that showed as a black box around the (now background-free) speaker.
+   The reference composites the cut-out directly over the full grid /
+   portrait. Removed both `_punch_hole` calls (and the dead helper); the
+   `PIP_HOLE_*` constants stay as pip-placement documentation. Tests
+   `test_render_{collage,reveal}_pip_hole_is_transparent` inverted to
+   `…_pip_region_is_opaque`.
+
+7. **Reveal pips after the first showed the speaker's ceiling, not the
+   cut-out.** `[spk_crop]` fed two scales and `[spk_crop]scale=270:480
+   [pip_reveal]` was consumed by all four reveal overlays. An ffmpeg
+   filtergraph link connects one output to exactly one input, so only the
+   collage + first reveal (summer) got a real pip; spring/autumn/winter
+   received a dangling input and rendered a fixed crop of the speaker's
+   wall/ceiling. Fixed by `split`-ing `[spk_crop]` into one dedicated
+   stream per consumer (`[sc_collage]` + one `[sc_<season>]` per reveal),
+   each scaled independently. Regression:
+   `test_reveal_pip_streams_are_split_not_reused`. (This latent WS5 bug
+   was masked until round 2 — the broken alphamerge garbled every pip, so
+   the per-phase failure was invisible.)
+
+Both filter-graph baselines regenerated. format-2 suite: 215 pass / 5 skip.
+
+### Round 4 (2026-05-18) — user-requested tuning (not bugs)
+
+- **Full-body pip, floating with footroom.** `SPEAKER_PIP_CROP` →
+  `(0,0,1080,1920)` — the template is already 1080×1920 (9:16), so the
+  full frame is the full-body window; the matte removes the room. The
+  speaker template only films head→lap (her thighs sit at the very bottom
+  edge of the source frame — no legs were recorded), so a full-bleed pip
+  looked chopped. The reveal pip therefore scales the matted figure
+  undistorted to `360×640` then transparently pads down to `360×780`
+  (`pad=…:color=black@0.0`), overlaid at `(684,1104)`: the cut-out floats
+  with portrait-showing footroom below her lap instead of flush at the
+  edge. **Final sizing: 1.4× everywhere, position unchanged** — reveal pip
+  `504×1092 @ (540,792)` (figure 504×896 + 196 px footroom, bottom-right
+  inset 36), collage pip `450×800 @ (315,560)` (centred). A tried 1.8×
+  that relocated the reveal pip toward centre was rejected; 1.4× keeps the
+  float-with-footroom anchors and just enlarges. (User iterated head→
+  torso→full-body→float→1.8×→1.4×; true legs would need a wider re-record.)
+  Pip display sizes are now read from `PHASE_TIMINGS.pip_scale_*` (single
+  source of truth; `overlays.PIP_HOLE_REVEAL_*` kept in lock-step for the
+  geometry-consistency test).
+- **Global 1.25× speed-up.** New `SPEED=1.25`. The fully composited video
+  is retimed `[v_comp]setpts=PTS/1.25[v_final]` and audio `[0:a]atempo=
+  1.25[out_a]`; `compose_reel` bounds output with `-t duration/SPEED`.
+  Applied after compositing so every phase/fade/caption window scales
+  uniformly and stays in A/V sync. Reel is now ~19.1s (was 23.9s).
+- **Winter reveal held +0.6s.** `reveal_winter` visible/enable/fade-out
+  +0.6s and `fullscreen` start +0.6s — the winter→fullscreen cut felt
+  rushed against the "...and here's winter" audio tail (≈0.5s in the
+  sped-up timeline).
+
+Regressions added (`test_reveal_pip_is_larger_and_shows_more_body`,
+`test_global_speedup_125x`, `test_winter_reveal_extended_to_align_with_audio`);
+coordinate-hardcoded tests made geometry-agnostic; baselines regenerated;
+gated smoke expects `input/SPEED`. format-2 suite: 218 pass / 5 skip.
+
+> Operational note: `test_smm_format2_matte.py` calls the real
+> `matte_template(REEL2_TEMPLATE)` and `unlink()`s the ~1.3 GB cached MOV
+> for cleanup, so the shared `format2_matte_cache` is emptied whenever the
+> format-2 suite runs. Renders regenerate it via RVM (~40 s) on the next
+> cache miss — correct but slow. Consider pointing that test at a tmp
+> cache_dir so it stops evicting the shared cache (follow-up).
+
+### Round 5 (2026-05-19) — reference-alignment pass (reverts Round 4 sizing)
+
+User compared the output to the external reference creative
+`assets/smm/reel_format_2.mp4` and asked for **its exact alignments**, not
+the Round-4 full-body tuning. Pixel-measured the reference (frames scaled to
+1080×1920) and reverted geometry to the reference proportions:
+
+- **Speaker crop → `(378,100,324,576)`** (reference head+torso 9:16 window).
+  The `alphaextract`/`alphamerge` clean cut-out is kept (reference is also
+  background-free); only the crop window + scales shrank.
+- **Collage pip → `324×576 @ (378,232)`.** Upper-centre, not screen-centre:
+  bottom (y808) clears the now-centred banner (top ≈869) so the head sits
+  *above* it exactly like the reference. (`PIP_HOLE_COLLAGE_Y` is an explicit
+  232, no longer the centred formula.)
+- **Reveal pip → `270×480 @ (770,1400)`**, bottom-right, 40 px inset. The
+  Round-4 footroom `pad=…color=black@0.0` is **removed** — `_reveal_pip` is
+  now a plain undistorted `scale=270:480` (crop is 9:16, pip is 9:16).
+- **Collage banner vertically centred.** `overlays.render_collage` derives
+  `pill_y` from the final pill height + `_COLLAGE_BANNER_CENTER_BIAS=35`
+  (reference cy≈995, ~35 px below exact centre); the fixed top `Y=120` is
+  gone.
+- **Burned captions centred.** Caption block is centred on
+  `_CAPTION_CENTER_Y=1356` (pixel-measured reference reveal-caption centre),
+  horizontally `x=(w-text_w)/2`; the bottom-margin stack
+  (`y=h-text_h-200`) is removed. Multi-line cues fan symmetrically around
+  the centre via `_CAPTION_LINE_STEP`.
+
+`SPEED=1.25` and the winter +0.6 s hold are unchanged. Tests:
+`test_reveal_pip_full_body_with_footroom` →
+`test_reveal_pip_matches_reference_geometry`; new
+`test_captions_centered_on_reference_band`,
+`test_render_collage_banner_vertically_centered`; caption-args + banner-scan
+tests made position-agnostic; both baselines regenerated. format-2 suite:
+**220 pass / 5 skip**. Output `output/jennifer_lawrence_reel.mp4` re-rendered
+and frame-verified against the reference at collage/reveal/caption.
+
+> Content-model note: the reference's centred "here's Spring/Summer…" text
+> is, in this pipeline, the *baked bottom-left season label* of each reveal
+> PNG (spec `reveal.label_corner: bottom_left`), a different element from the
+> burned outro caption cues 4-7 that Round 5 centred. The label corner was
+> left as-specced; revisit if the user wants the season phrase centred too.
+
+### Round 6 (2026-05-19) — speaker pip rendered as an opaque box (root-cause fix)
+
+Round 5's `SPEAKER_PIP_CROP = (378,100,324,576)` was a defect, not just a
+size choice. `alphaextract`→`alphamerge` correctly yields a clean full-frame
+cut-out (speaker opaque, room transparent), but that crop window sat
+*entirely interior* to the matted silhouette (forehead/eyes only), so the
+crop discarded **every** transparent pixel — the pip rendered as an opaque
+rectangle of video in **both** collage and reveal phases, not a
+background-free cut-out. (Reference size is the job of `pip_scale_*`, never
+of a tight crop into the figure.)
+
+Root cause confirmed empirically: regenerated the RVM matte into a tmp
+cache, composited the staged graph over a magenta key — `matted_full` was a
+perfect silhouette; the `(378,100,324,576)` crop was a near-solid
+forehead box. Tested three corrected 9:16 windows over the key; picked
+`SPEAKER_PIP_CROP = (194,60,612,1088)` — exactly 9:16 (`612·16 == 1088·9`),
+even-dimensioned, fits 1080×1920, frames head→upper-torso with see-through
+margin above/beside the head (matches the reference reveal pip incl.
+necklace). Single constant change fixes both phases (shared `split` source);
+display sizes (270×480 reveal / 324×576 collage) and all Round-5 positions
+are unchanged. `test_reveal_pip_matches_reference_geometry` rewritten as a
+regression guard (asserts the new window + `y<=120` + `w>=560` so a tight
+interior box can't reappear); filter-graph baselines regenerated (crop
+string only). 220 format-2 pass / 5 skip; reel re-rendered and
+frame-verified at collage + 2 reveals.
+
 ## References
 
 - Umbrella design: [`docs/superpowers/specs/2026-05-12-smm-format-2-seasonal-portrait-design.md`](2026-05-12-smm-format-2-seasonal-portrait-design.md)

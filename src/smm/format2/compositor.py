@@ -49,14 +49,24 @@ NAME_CLIP_SCRIPT: str = "Here's what {name} looks like as a summer."
 with template SRT cue 2: 'Here's what Eva Longoria looks like as a summer.'
 """
 
-# Speaker pip crop — measured 2026-05-14 from a sample frame of the matted
-# template at t=8s. Aspect ratio must be exactly 9:16 (324:576) so the
-# downstream scale=324:576 / scale=270:480 filters don't distort the pip.
-# To re-measure after a template re-record:
-#   1. python -c "from smm.format2 import matte_template; from smm.paths import REEL2_TEMPLATE; print(matte_template(REEL2_TEMPLATE))"
-#   2. ffmpeg -y -ss 8 -i <matte.mov> -vframes 1 frame.png
-#   3. eyeball head+shoulders bbox; constrain w:h to 9:16; round to even pixels.
-SPEAKER_PIP_CROP: tuple[int, int, int, int] = (378, 100, 324, 576)
+# Speaker pip crop (x, y, w, h) — reference window 2026-05-19 (user ask:
+# match reel_format_2.mp4 alignments). The reference reel uses a small
+# head+torso cut-out, NOT a full-body figure.
+#
+# CRITICAL: the crop window must ENCLOSE the matted silhouette boundary
+# (transparent margin above + beside the head). alphaextract→alphamerge
+# yields a clean full-frame cut-out (speaker opaque, room transparent); a
+# crop that sits *interior* to the figure discards every transparent pixel
+# and the pip renders as an opaque RECTANGLE of video — not a cut-out.
+# (The earlier (378,100,324,576) box was forehead/eyes only and produced
+# exactly that bug; see test_reveal_pip_matches_reference_geometry.)
+#
+# (194,60,612,1088) is exactly 9:16 (612·16 == 1088·9), even-dimensioned,
+# fits the 1080×1920 frame, and frames head→upper-torso with see-through
+# margin — empirically verified over a magenta key against the reference
+# reveal pip. Downstream scale to 270×480 / 324×576 (both 9:16) is
+# undistorted. Emitted into ffmpeg as crop=w:h:x:y.
+SPEAKER_PIP_CROP: tuple[int, int, int, int] = (194, 60, 612, 1088)
 
 
 @dataclass(frozen=True)
@@ -93,7 +103,10 @@ PHASE_TIMINGS: list[PhaseSpec] = [
         visible_start=0.00, visible_end=3.42,
         enable_start=0.00, enable_end=3.62,
         fade_in_st=None, fade_out_st=3.42,
-        pip_x=378, pip_y=672, pip_scale_w=324, pip_scale_h=576,
+        # Reference layout: the head+torso pip sits in the UPPER-centre so
+        # its bottom clears the vertically-centred banner (banner top ≈869);
+        # pip y[232-808] keeps the head above the banner like reel_format_2.
+        pip_x=378, pip_y=232, pip_scale_w=324, pip_scale_h=576,
     ),
     PhaseSpec(
         name="reveal_summer",
@@ -122,17 +135,20 @@ PHASE_TIMINGS: list[PhaseSpec] = [
     PhaseSpec(
         name="reveal_winter",
         overlay_input_idx=6,
-        visible_start=10.60, visible_end=11.56,
-        enable_start=10.40, enable_end=11.76,
-        fade_in_st=10.40, fade_out_st=11.56,
+        # Held +0.6s (user ask 2026-05-18): the winter→fullscreen cut felt
+        # rushed vs the "...and here's winter" audio tail.
+        visible_start=10.60, visible_end=12.16,
+        enable_start=10.40, enable_end=12.36,
+        fade_in_st=10.40, fade_out_st=12.16,
         pip_x=770, pip_y=1400, pip_scale_w=270, pip_scale_h=480,
     ),
     PhaseSpec(
         name="fullscreen",
         overlay_input_idx=0,
-        visible_start=11.56, visible_end=23.42,
-        enable_start=11.36, enable_end=23.42,
-        fade_in_st=11.36, fade_out_st=None,
+        # Starts +0.6s later to match the extended winter hold above.
+        visible_start=12.16, visible_end=23.42,
+        enable_start=11.96, enable_end=23.42,
+        fade_in_st=11.96, fade_out_st=None,
         pip_x=None, pip_y=None, pip_scale_w=None, pip_scale_h=None,
     ),
 ]
@@ -140,6 +156,51 @@ PHASE_TIMINGS: list[PhaseSpec] = [
 
 CROSSFADE_S: float = 0.20
 OUTPUT_FPS: int = 25
+# Global playback speed-up applied to the fully composited reel (user ask
+# 2026-05-18). Video is retimed with setpts=PTS/SPEED and audio with
+# atempo=SPEED (atempo preserves pitch and is exact for factors ≤ 2.0), so
+# A/V stay in sync and every phase/caption window scales uniformly. The
+# output `-t` is the input duration / SPEED.
+SPEED: float = 1.25
+
+# Burned-caption layout. Cues 4-7 are full sentences; at 64px on a 1080px
+# canvas an unwrapped line runs ~2x off-screen, so each cue is word-wrapped
+# to <= _CAPTION_MAX_LINE_CHARS. The reference reel (reel_format_2.mp4)
+# centers the wrapped block horizontally and vertically on the lower-middle
+# of the frame — pixel-measured center y≈1356 — NOT pinned to the bottom.
+# _CAPTION_LINE_STEP is the per-line vertical pitch (font + leading).
+_CAPTION_FONT_SIZE: int = 64
+_CAPTION_MAX_LINE_CHARS: int = 18
+_CAPTION_CENTER_Y: int = 1356
+_CAPTION_LINE_STEP: int = 84
+
+
+def _wrap_caption_lines(
+    text: str, max_chars: int = _CAPTION_MAX_LINE_CHARS
+) -> list[str]:
+    """Greedily word-wrap `text` so no line exceeds `max_chars`.
+
+    Operates on the already-drawtext-escaped string (caller passes
+    `cue.text`); splitting on spaces is safe because the escape helper never
+    touches the space character. A single word longer than `max_chars` is
+    kept on its own line rather than truncated. Always returns >= 1 line.
+    """
+    words = [w for w in text.split(" ") if w != ""]
+    if not words:
+        return [""]
+    lines: list[str] = []
+    cur = ""
+    for w in words:
+        if not cur:
+            cur = w
+        elif len(cur) + 1 + len(w) <= max_chars:
+            cur = f"{cur} {w}"
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
 
 
 def _probe_duration_s(path: Path) -> float:
@@ -234,14 +295,20 @@ def compose_reel(
         "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
         "-i", str(spliced_p),
         "-i", str(matte_p),
-        "-i", str(collage_png),
-        *sum((["-i", str(r)] for r in reveal_paths), []),
+        # Image overlays are looped: a plain `-i image.png` is a single
+        # frame frozen at PTS 0, which makes the reveal `fade=t=in:alpha=1`
+        # stay fully transparent for the whole reel (black body). `-loop 1`
+        # emits a continuous frame stream so the time-based fades progress;
+        # the output `-t duration_s` bounds the looped inputs.
+        "-loop", "1", "-i", str(collage_png),
+        *sum((["-loop", "1", "-i", str(r)] for r in reveal_paths), []),
         "-filter_complex", fc,
         "-map", "[v_final]", "-map", "[out_a]",
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium",
         "-c:a", "aac", "-b:a", "192k",
         "-r", str(OUTPUT_FPS),
-        "-t", f"{duration_s}",
+        # Speed-up shortens the reel: bound output to input / SPEED.
+        "-t", f"{duration_s / SPEED}",
         "-f", "mp4",
         str(tmp_out),
     ]
@@ -322,11 +389,13 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
 
     Graph shape (top to bottom):
 
-        # speaker pip
-        [0:v][1:v]alphamerge -> [spk_rgba]
-        [spk_rgba]crop=x:y:w:h -> [spk_crop]
-        [spk_crop]scale=324:576 -> [pip_collage]
-        [spk_crop]scale=270:480 -> [pip_reveal]
+        # speaker pip (matte alpha → background-free cut-out)
+        [1:v]alphaextract -> [matte_a]
+        [0:v][matte_a]alphamerge -> [spk_rgba]
+        [spk_rgba]crop=w:h:x:y -> [spk_crop]
+        [spk_crop]split=5 -> [sc_collage][sc_summer][sc_spring][sc_autumn][sc_winter]
+        [sc_collage]scale=<collage pip> -> [pip_collage]
+        [sc_<season>]scale=<figure>,pad=<+footroom> -> [pip_<season>]
 
         # base canvas
         color=c=black:s=1080x1920:r=25 -> [base]
@@ -343,22 +412,63 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
         [0:v]fade=t=in:st=11.36:d=0.2 -> [full]
         [v_winter_pip][full]overlay=enable='gte(t,11.36)' -> [vfs]
 
-        # captions (Task 4)
+        # captions (Task 4)  -> [v_comp]
 
-        # audio
-        [0:a]anull -> [out_a]
+        # global speed-up (SPEED=1.25)
+        [v_comp]setpts=PTS/1.25 -> [v_final]
+        [0:a]atempo=1.25 -> [out_a]
     """
     x, y, w, h = SPEAKER_PIP_CROP
 
     parts: list[str] = [
-        # Speaker pip preparation.
-        "[0:v][1:v]alphamerge[spk_rgba]",
-        f"[spk_rgba]crop={x}:{y}:{w}:{h}[spk_crop]",
-        "[spk_crop]scale=324:576[pip_collage]",
-        "[spk_crop]scale=270:480[pip_reveal]",
+        # Speaker pip preparation. The matte is a ProRes 4444 clip whose
+        # ALPHA channel is the RVM speaker silhouette; its RGB is the speaker
+        # over a decorative background. alphaextract pulls that true alpha
+        # mask, which we then apply to the clean spliced speaker so the pip
+        # is a background-free cut-out. (alphamerge on the raw matte would
+        # use its luma instead → an opaque rectangle of the speaker's room.)
+        "[1:v]alphaextract[matte_a]",
+        "[0:v][matte_a]alphamerge[spk_rgba]",
+        # ffmpeg crop syntax is crop=w:h:x:y (SPEAKER_PIP_CROP is x,y,w,h).
+        f"[spk_rgba]crop={w}:{h}:{x}:{y}[spk_crop]",
         # Black base canvas (use mp4 duration via -t at output time).
         f"color=c=black:s=1080x1920:r={OUTPUT_FPS}[base]",
     ]
+
+    # An ffmpeg filtergraph link connects one filter output to exactly one
+    # input. The cropped speaker feeds the collage pip AND one pip per reveal
+    # phase, so it must be `split` into a dedicated stream for each consumer —
+    # otherwise only the first overlay (collage) gets the pip and every reveal
+    # after the first renders a dangling input (the speaker's ceiling).
+    reveal_shorts = [
+        p.name.removeprefix("reveal_")
+        for p in PHASE_TIMINGS
+        if p.name not in ("collage", "fullscreen")
+    ]
+    # Pip display sizes come from PHASE_TIMINGS so the geometry has a single
+    # source of truth (mirrored by overlays.PIP_HOLE_* for documentation).
+    _collage_spec = next(p for p in PHASE_TIMINGS if p.name == "collage")
+    _reveal_spec = next(
+        p for p in PHASE_TIMINGS if p.name not in ("collage", "fullscreen")
+    )
+    _cw, _ch = _collage_spec.pip_scale_w, _collage_spec.pip_scale_h
+    _rw, _rh = _reveal_spec.pip_scale_w, _reveal_spec.pip_scale_h
+    # Reference layout (reel_format_2.mp4): the head+torso crop (324×576,
+    # 9:16) is scaled undistorted to the reveal pip size (270×480, also
+    # 9:16) and placed bottom-right — no transparent footroom pad.
+    _reveal_pip = f"scale={_rw}:{_rh}"
+    n_pip = 1 + len(reveal_shorts)  # collage + one per reveal phase
+    if n_pip >= 2:
+        split_labels = ["sc_collage"] + [f"sc_{s}" for s in reveal_shorts]
+        parts.append(
+            f"[spk_crop]split={n_pip}"
+            + "".join(f"[{lbl}]" for lbl in split_labels)
+        )
+        parts.append(f"[sc_collage]scale={_cw}:{_ch}[pip_collage]")
+        for s in reveal_shorts:
+            parts.append(f"[sc_{s}]{_reveal_pip}[pip_{s}]")
+    else:
+        parts.append(f"[spk_crop]scale={_cw}:{_ch}[pip_collage]")
 
     # Track the latest video label so each phase chains onto the previous one.
     prev_v = "base"
@@ -408,7 +518,7 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
                 f"[v_{short}_pre]"
             )
             parts.append(
-                f"[v_{short}_pre][pip_reveal]"
+                f"[v_{short}_pre][pip_{short}]"
                 f"overlay=x={phase.pip_x}:y={phase.pip_y}:"
                 f"enable='between(t,{phase.enable_start},{phase.enable_end})'"
                 f"[v_{short}_pip]"
@@ -418,20 +528,43 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
     # Captions (Task 4). With captions=[], we just rename the current
     # terminal label to [v_final] so the output mapping is stable.
     if captions:
-        for i, cue in enumerate(captions):
-            next_v = "v_final" if i == len(captions) - 1 else f"vc{i+4}"
+        # Flatten every cue into its wrapped lines, then emit one centered
+        # drawtext per line. Reference layout: the wrapped block is centered
+        # on _CAPTION_CENTER_Y (lower-middle). For a cue of n lines, line li
+        # is offset by (li - (n-1)/2)·_CAPTION_LINE_STEP from that centre;
+        # the -text_h/2 keeps each glyph row vertically centred in its slot.
+        draw_ops: list[tuple[CaptionCue, str, int]] = []
+        for cue in captions:
+            wrapped = _wrap_caption_lines(cue.text)
+            n = len(wrapped)
+            for li, line in enumerate(wrapped):
+                off = li * _CAPTION_LINE_STEP - (n - 1) * _CAPTION_LINE_STEP // 2
+                draw_ops.append((cue, line, off))
+        for k, (cue, line, off) in enumerate(draw_ops):
+            next_v = "v_comp" if k == len(draw_ops) - 1 else f"cap{k}"
+            if off > 0:
+                y_expr = f"{_CAPTION_CENTER_Y}+{off}-text_h/2"
+            elif off < 0:
+                y_expr = f"{_CAPTION_CENTER_Y}-{-off}-text_h/2"
+            else:
+                y_expr = f"{_CAPTION_CENTER_Y}-text_h/2"
             parts.append(
-                f"[{prev_v}]drawtext=text='{cue.text}':"
+                f"[{prev_v}]drawtext=text='{line}':"
                 f"enable='between(t,{cue.enable_start},{cue.enable_end})':"
-                f"fontcolor=white:bordercolor=black:borderw=4:fontsize=64:"
-                f"x=(w-text_w)/2:y=h-text_h-200"
+                f"fontcolor=white:bordercolor=black:borderw=4:"
+                f"fontsize={_CAPTION_FONT_SIZE}:"
+                f"x=(w-text_w)/2:y={y_expr}"
                 f"[{next_v}]"
             )
             prev_v = next_v
     else:
-        # Just relabel the terminal video so output mapping stays [v_final].
-        parts.append(f"[{prev_v}]null[v_final]")
+        # Just relabel the terminal video so the speed stage has a stable
+        # input label.
+        parts.append(f"[{prev_v}]null[v_comp]")
 
-    # Audio passthrough.
-    parts.append("[0:a]anull[out_a]")
+    # Global speed-up: retime the fully composited video + audio by SPEED so
+    # every phase, fade and caption window scales uniformly and stays in
+    # A/V sync. setpts drops PTS; atempo preserves pitch.
+    parts.append(f"[v_comp]setpts=PTS/{SPEED}[v_final]")
+    parts.append(f"[0:a]atempo={SPEED}[out_a]")
     return ";".join(parts)
