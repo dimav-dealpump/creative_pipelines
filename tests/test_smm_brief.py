@@ -794,3 +794,21 @@ def test_validate_brief_outro_template_chroma_blend_bounds(tmp_path):
         with pytest.raises(BriefValidationError, match="chroma_blend"):
             with pytest.warns(UserWarning):
                 validate_brief(_make(bad), palette=palette, srt_cues=cues)
+
+
+# ---------------------------------------------------------------------------
+# Task 1 (smm-reel-speedup): compositor.speedup field
+# ---------------------------------------------------------------------------
+
+def test_compositor_speedup_defaults_to_one():
+    b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
+    assert b.compositor.speedup == 1.0
+
+
+def test_compositor_speedup_roundtrips(tmp_path):
+    b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
+    b.compositor.speedup = 1.5
+    out = tmp_path / "rt.yaml"
+    save_brief(b, out)
+    b2 = load_brief(out)
+    assert b2.compositor.speedup == 1.5
