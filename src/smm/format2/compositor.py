@@ -189,10 +189,12 @@ _PHASE_A_PIP_PCT: float = 0.25         # speaker PiP scale during clothes phase
 _PHASE_B_QUIZ_PCT: float = 0.22        # quiz card scale during quiz phase
 _CORNER_MARGIN_PX: int = 32            # margin for quiz card AND speaker PiP
 
-# Output runtime cap: the reel ends at the end of the quiz phase, NOT at
-# the spliced speaker's natural end. Pre-speedup wall-clock end is the
-# quiz phase visible_end (16.86 s); the SPEED stage shrinks that to ~13.5 s.
-_OUTRO_END_S: float = max(p.visible_end for p in PHASE_TIMINGS)
+# The reel runs to the full spliced length (template tail = 23.42 s pre-
+# speedup → ~19.1 s post). This is REQUIRED so caption cues 6-7 — the
+# actual "build your style…just take the quiz in my bio" CTA copy — land
+# inside the reel. The quiz card itself disappears after Phase B
+# (visible_end=16.86); the matted speaker keeps delivering the CTA over a
+# clean black canvas until cue 7 ends at 23.42.
 
 
 CROSSFADE_S: float = 0.20
@@ -381,9 +383,10 @@ def compose_reel(
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium",
         "-c:a", "aac", "-b:a", "192k",
         "-r", str(OUTPUT_FPS),
-        # Reel ends at the end of the quiz phase, not at the spliced video's
-        # natural end. Then SPEED retimes the whole thing.
-        "-t", f"{min(duration_s, _OUTRO_END_S) / SPEED}",
+        # Reel runs the full spliced length so caption cues 6-7 (the actual
+        # build-your-style / take-the-quiz CTA copy) land inside the output.
+        # SPEED retimes everything by 1.25× uniformly.
+        "-t", f"{duration_s / SPEED}",
         "-f", "mp4",
         str(tmp_out),
     ]
@@ -532,8 +535,14 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
     # 9:16) is scaled undistorted to the reveal pip size (270×480, also
     # 9:16) and placed bottom-right — no transparent footroom pad.
     _reveal_pip = f"scale={_rw}:{_rh}"
-    n_pip = 1 + len(reveal_shorts) + 1  # collage + reveals + clothes-phase PiP
-    split_labels = ["sc_collage"] + [f"sc_{s}" for s in reveal_shorts] + ["sc_clothes"]
+    # Consumers: collage + 4 reveal pips + clothes-phase PiP + 1 full-canvas
+    # CTA-tail speaker (matted, background-free — user ask 2026-05-20).
+    n_pip = 1 + len(reveal_shorts) + 1 + 1
+    split_labels = (
+        ["sc_collage"]
+        + [f"sc_{s}" for s in reveal_shorts]
+        + ["sc_clothes", "sc_full"]
+    )
     parts.append(
         f"[spk_crop]split={n_pip}"
         + "".join(f"[{lbl}]" for lbl in split_labels)
@@ -585,11 +594,20 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
             prev_v = "v1"
         elif phase.name == "clothes":
             # CTA Phase A: clothes flatlay covers the canvas + speaker PiP
-            # at bottom-right. We also emit the [0:v] fade-in here because
-            # the speaker is the background for BOTH clothes AND quiz; once
-            # faded in at 11.96 it stays on screen for the rest of the reel.
+            # at bottom-right. We also emit the matted-speaker fade-in here
+            # because the speaker is the background for clothes, quiz AND
+            # the cues 6-7 caption tail (out to 23.42); once faded in at
+            # 11.96 it stays on screen for the rest of the reel.
+            #
+            # Source is [sc_full] (matted cut-out, NOT raw [0:v]) so the
+            # studio/room background is gone — only the speaker silhouette
+            # shows. fade=alpha=1 modulates the alpha channel so the cut-out
+            # shape is preserved during the 200 ms cross-in from winter.
+            # The transparent regions show the black [base] canvas behind.
             parts.append(
-                f"[0:v]fade=t=in:st={phase.fade_in_st}:d={CROSSFADE_S}[full]"
+                f"[sc_full]format=yuva420p,"
+                f"fade=t=in:st={phase.fade_in_st}:d={CROSSFADE_S}:alpha=1"
+                f"[full]"
             )
             parts.append(
                 f"[{prev_v}][full]"
