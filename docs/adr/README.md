@@ -29,3 +29,4 @@ Each ADR follows a fixed format:
 | [ADR-011](011-music-re-editing.md) | Post-generation music re-editing via extended intermediate storage | Accepted |
 | [ADR-012](012-character-consistency.md) | Character Consistency for UGC-Style Ads | Accepted |
 | [ADR-013](013-caption-hybrid-retrieval.md) | Dense-Caption Hybrid Retrieval | Accepted |
+| [ADR-016](016-smm-reel-speedup-graph-postprocess.md) | SMM standard-reel speedup as filter-graph post-process | Accepted |
