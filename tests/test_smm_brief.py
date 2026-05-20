@@ -812,3 +812,30 @@ def test_compositor_speedup_roundtrips(tmp_path):
     save_brief(b, out)
     b2 = load_brief(out)
     assert b2.compositor.speedup == 1.5
+
+
+# ---------------------------------------------------------------------------
+# Task 2 (smm-reel-speedup): speedup domain validation in validate_brief
+# ---------------------------------------------------------------------------
+
+def test_validate_brief_speedup_above_max_raises():
+    b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
+    b.compositor.speedup = 2.5
+    with pytest.raises(BriefValidationError, match="speedup"):
+        validate_brief(b, palette=load_palette(),
+                        srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
+
+
+def test_validate_brief_speedup_below_one_raises():
+    b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
+    b.compositor.speedup = 0.8
+    with pytest.raises(BriefValidationError, match="speedup"):
+        validate_brief(b, palette=load_palette(),
+                        srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))
+
+
+def test_validate_brief_speedup_in_range_ok():
+    b = load_brief(FIXTURE_DIR / "sample_brief.yaml")
+    b.compositor.speedup = 1.5
+    validate_brief(b, palette=load_palette(),
+                   srt_cues=parse_srt(FIXTURE_DIR / "full_sample.srt"))

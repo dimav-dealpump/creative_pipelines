@@ -244,6 +244,14 @@ def validate_brief(
     if not brief.segments:
         raise BriefValidationError("brief has no segments")
 
+    sp = brief.compositor.speedup
+    if not (1.0 <= sp <= 2.0):
+        raise BriefValidationError(
+            f"compositor.speedup must be in [1.0, 2.0]; got {sp!r} "
+            f"(values >2.0 exceed single-atempo exactness; <1.0 slow-down "
+            f"is out of scope)"
+        )
+
     n_cues = len(srt_cues)
 
     # Per-segment validation
