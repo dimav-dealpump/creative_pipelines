@@ -296,6 +296,7 @@ def build_filter_complex(
     corner_margin_px: int = 32,
     chroma_similarity: float = 0.10,
     chroma_blend: float = 0.06,
+    outro_caption_srt_path: str | None = None,
 ) -> str:
     """Pure: state specs + input-index map + transitions config → filter_complex string.
 
@@ -543,6 +544,24 @@ def build_filter_complex(
         # No outro states: unconditional full-size speaker overlay (original behavior).
         filters.append(f"[{cur}][{inputs.speaker_idx}:v]overlay=format=auto[withSpk]")
         cur = "withSpk"
+    # → Phase B speech-synced captions, rendered via libass on a pre-baked ASS
+    # file. The ASS file contains ONLY cues that fall inside each outro state's
+    # Phase B window (clothes Phase A is excluded by the builder in compose()),
+    # so the `ass` filter renders captions during the quiz clip but not during
+    # the clothes clip. Explicit PlayResX/PlayResY=1080/1920 keeps the bottom-
+    # anchored MarginV in real pixels (avoids the libass auto-scale surprise
+    # that subtitles+SRT would hit). Style is yellow-highlight bold with 4 px
+    # black outline.
+    if outro_phase_a_windows and outro_caption_srt_path:
+        _ass_esc = (
+            outro_caption_srt_path
+            .replace("\\", "\\\\")
+            .replace(":", "\\:")
+            .replace("'", r"\'")
+        )
+        next_cur = "outro_subs"
+        filters.append(f"[{cur}]ass='{_ass_esc}'[{next_cur}]")
+        cur = next_cur
     # → caption
     cur = _overlay_chain_directional("cap", inputs.caption_idxs, cur, last=False)
     # → models_row (final layer)
@@ -587,6 +606,7 @@ def build_compose_argv(
     fps: int = 25,
     sfx_paths: list[Path] | None = None,
     sfx_volume_db: float = -10.0,
+    outro_caption_srt_path: str | None = None,
     speedup: float = 1.0,
 ) -> tuple[list[str], FilterInputs]:
     """Pure: build ffmpeg argv + matching FilterInputs.
@@ -728,6 +748,7 @@ def build_compose_argv(
         corner_margin_px=ot.corner_margin_px,
         chroma_similarity=ot.chroma_similarity,
         chroma_blend=ot.chroma_blend,
+        outro_caption_srt_path=outro_caption_srt_path,
     )
 
     # Global reel speedup (opt-in, default 1.0 = no-op so the emitted graph
@@ -804,6 +825,100 @@ def compose(
             _sfx_module.pick_sample_for_boundary(library, i)
             for i in range(len(state_specs) - 1)
         ]
+    # Build Phase B caption ASS: filter the full SRT to only cues that overlap
+    # with the Phase B window of each outro state (Phase A = endcard_clothes,
+    # Phase B = endcard_quiz). Split each cue's text into 3-word chunks
+    # distributing time evenly, and emit ASS events with the yellow-highlight
+    # TikTok-caption style (yellow text, 4 px black outline, bold,
+    # bottom-anchored). ffmpeg's `ass` filter renders each chunk at its own
+    # timestamp; clothes-phase cues are CLIPPED OUT so no captions appear
+    # during the clothes flatlay.
+    outro_caption_srt_path: str | None = None
+    if brief.outro is not None:
+        phase_b_cues: list[SrtCue] = []
+        for s in state_specs:
+            if s.kind != "outro":
+                continue
+            pb_start = s.start_s + PHASE_A_DURATION_S
+            pb_end = s.end_s
+            for c in srt_cues:
+                # Clip to Phase B window so nothing renders during the
+                # endcard_clothes (Phase A) overlay. Cues whose intersection
+                # with Phase B is empty are dropped.
+                clipped_start = max(c.start_s, pb_start)
+                clipped_end = min(c.end_s, pb_end)
+                if clipped_end > clipped_start:
+                    phase_b_cues.append(SrtCue(
+                        index=c.index,
+                        start_s=clipped_start,
+                        end_s=clipped_end,
+                        text=c.text,
+                    ))
+        if phase_b_cues:
+            import tempfile
+            def _fmt_ass_ts(t: float) -> str:
+                # ASS uses H:MM:SS.cs (centiseconds, 2 digits)
+                cs = int(round((t - int(t)) * 100))
+                if cs == 100:
+                    t = float(int(t) + 1)
+                    cs = 0
+                tt = int(t)
+                h = tt // 3600
+                m = (tt % 3600) // 60
+                s_ = tt % 60
+                return f"{h}:{m:02d}:{s_:02d}.{cs:02d}"
+            # 3 words per phrase → phrase-by-phrase pacing for ~1s phrases on
+            # a ~5s cue. Time is distributed evenly within each clipped cue.
+            CHUNK_WORDS = 3
+            events: list[str] = []
+            for c in phase_b_cues:
+                words = c.text.split()
+                if not words:
+                    continue
+                chunks: list[str] = [
+                    " ".join(words[i : i + CHUNK_WORDS])
+                    for i in range(0, len(words), CHUNK_WORDS)
+                ]
+                cue_dur = max(0.0, c.end_s - c.start_s)
+                slice_dur = cue_dur / max(1, len(chunks))
+                for i, chunk_text in enumerate(chunks):
+                    cs = c.start_s + i * slice_dur
+                    ce = c.start_s + (i + 1) * slice_dur if i < len(chunks) - 1 else c.end_s
+                    safe_text = chunk_text.replace("{", "(").replace("}", ")")
+                    events.append(
+                        f"Dialogue: 0,{_fmt_ass_ts(cs)},{_fmt_ass_ts(ce)},"
+                        f"Default,,0,0,0,,{safe_text}"
+                    )
+            ass_header = (
+                "[Script Info]\n"
+                "ScriptType: v4.00+\n"
+                "PlayResX: 1080\n"
+                "PlayResY: 1920\n"
+                "ScaledBorderAndShadow: yes\n"
+                "\n"
+                "[V4+ Styles]\n"
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+                "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
+                "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+                "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                # PrimaryColour &H0000FFFF = yellow (BBGGRR=00FFFF). Outline
+                # &H00000000 = black. BorderStyle=1 (outline+shadow), Outline=4,
+                # Shadow=0. Alignment=2 (bottom-center). MarginV=300 (px from
+                # bottom at PlayResY=1920).
+                "Style: Default,Arial Black,72,&H0000FFFF,&H000000FF,&H00000000,"
+                "&H00000000,-1,0,0,0,100,100,0,0,1,4,0,2,60,60,300,1\n"
+                "\n"
+                "[Events]\n"
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, "
+                "MarginV, Effect, Text\n"
+            )
+            tmp = tempfile.NamedTemporaryFile(
+                mode="w", suffix=".ass", delete=False, encoding="utf-8",
+            )
+            tmp.write(ass_header)
+            tmp.write("\n".join(events) + "\n")
+            tmp.close()
+            outro_caption_srt_path = tmp.name
     cmd, _ = build_compose_argv(
         brief=brief, state_specs=state_specs,
         matted_speaker=matted_speaker,
@@ -816,8 +931,14 @@ def compose(
         sfx_paths=sfx_paths,
         sfx_volume_db=brief.compositor.sfx.volume_db,
         out=out, transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,
+        outro_caption_srt_path=outro_caption_srt_path,
         speedup=speedup,
     )
     out.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(cmd, check=True)
+    try:
+        subprocess.run(cmd, check=True)
+    finally:
+        # Always clean up the ASS temp file — success or compose failure.
+        if outro_caption_srt_path:
+            Path(outro_caption_srt_path).unlink(missing_ok=True)
     return out
