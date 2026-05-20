@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from smm.format2.overlays import FORMAT2_LABEL_FONT_PATH
+from smm.paths import ENDCARD_CLOTHES_CLIP, ENDCARD_QUIZ_CLIP
 
 _log = logging.getLogger(__name__)
 
@@ -149,16 +150,49 @@ PHASE_TIMINGS: list[PhaseSpec] = [
         fade_in_st=10.40, fade_out_st=12.16,
         pip_x=644, pip_y=1216, pip_scale_w=396, pip_scale_h=704,
     ),
+    # CTA outro (user ask 2026-05-20): reuse format-1's 2-phase end-card.
+    # The old `fullscreen` phase (12.16 → 23.42, plain speaker) is replaced
+    # by clothes Phase A (1.0 s) + quiz Phase B (3.701 s), matching the
+    # timings + scales + corner-margin used by src/smm/compositor/ffmpeg_graph.py
+    # for format-1's outro. The speaker still appears under both phases:
+    # bottom-right PiP during clothes, full-canvas during quiz.
     PhaseSpec(
-        name="fullscreen",
-        overlay_input_idx=0,
-        # Starts +0.6s later to match the extended winter hold above.
-        visible_start=12.16, visible_end=23.42,
-        enable_start=11.96, enable_end=23.42,
+        name="clothes",
+        overlay_input_idx=8,  # endcard_clothes.mp4 — see compose_reel argv
+        # Crossfade margin (0.20 s) is allocated on the IN side so the
+        # winter-portrait fade-out and the clothes-flatlay fade-in overlap.
+        visible_start=12.16, visible_end=13.16,
+        enable_start=11.96, enable_end=13.16,
         fade_in_st=11.96, fade_out_st=None,
+        # Speaker PiP at bottom-right, 25% canvas width: 270×480 (9:16),
+        # 32-px margin from edges → x=1080-270-32=778, y=1920-480-32=1408.
+        # Same anchor + size convention as format-1 Phase A.
+        pip_x=778, pip_y=1408, pip_scale_w=270, pip_scale_h=480,
+    ),
+    PhaseSpec(
+        name="quiz",
+        overlay_input_idx=9,  # endcard_quiz_cropped.mp4 — see compose_reel argv
+        # Phase B is 3.701 s (matches format-1's PHASE_B_DURATION_S cap).
+        # The quiz card is a top-left overlay; the speaker [0:v] is the
+        # background (no separate PiP — the speaker IS the full canvas).
+        visible_start=13.16, visible_end=16.86,
+        enable_start=13.16, enable_end=16.86,
+        fade_in_st=None, fade_out_st=None,
         pip_x=None, pip_y=None, pip_scale_w=None, pip_scale_h=None,
     ),
 ]
+
+# CTA tunables — mirrors format-1's OutroTemplateConfig defaults
+# (src/smm/brief.py:109-129). Same assets, same scales, same margin so the
+# outro reads as the same visual brand.
+_PHASE_A_PIP_PCT: float = 0.25         # speaker PiP scale during clothes phase
+_PHASE_B_QUIZ_PCT: float = 0.22        # quiz card scale during quiz phase
+_CORNER_MARGIN_PX: int = 32            # margin for quiz card AND speaker PiP
+
+# Output runtime cap: the reel ends at the end of the quiz phase, NOT at
+# the spliced speaker's natural end. Pre-speedup wall-clock end is the
+# quiz phase visible_end (16.86 s); the SPEED stage shrinks that to ~13.5 s.
+_OUTRO_END_S: float = max(p.visible_end for p in PHASE_TIMINGS)
 
 
 CROSSFADE_S: float = 0.20
@@ -286,6 +320,16 @@ def compose_reel(
             raise Format2ComposeError(f"reveal_{season}.png missing in {overlays_p}")
         reveal_paths.append(rp)
 
+    # CTA video clips (format-1 endcard pair). Hardcoded to the shared assets
+    # so the format-2 reel matches the format-1 outro visually. If we ever
+    # need per-celebrity quiz cards, thread these through brief.compositor.
+    clothes_clip = Path(ENDCARD_CLOTHES_CLIP)
+    quiz_clip = Path(ENDCARD_QUIZ_CLIP)
+    if not clothes_clip.is_file():
+        raise Format2ComposeError(f"endcard clothes clip missing: {clothes_clip}")
+    if not quiz_clip.is_file():
+        raise Format2ComposeError(f"endcard quiz clip missing: {quiz_clip}")
+
     # 2. Duration of the spliced video drives -t.
     duration_s = _probe_duration_s(spliced_p)
 
@@ -320,13 +364,26 @@ def compose_reel(
         # phase (user ask 2026-05-20). Must be last so reveal idx 3..6 stay
         # contiguous and PHASE_TIMINGS.overlay_input_idx maps 1-to-1.
         "-loop", "1", "-i", str(banner_png),
+        # Idx 8 + 9: CTA endcard clips (user ask 2026-05-20). Same pattern as
+        # src/smm/compositor/ffmpeg_graph.py: -itsoffset shifts the clip's
+        # PTS to the phase start, -t bounds decode to the phase duration.
+        # NO `-loop 1` — these are video, not still images. If the clothes
+        # clip (1.5 s) or quiz clip (2.13 s) is shorter than its phase, the
+        # overlay holds on the last frame for the remainder (matches format-1).
+        "-itsoffset", "12.160",
+        "-t", "1.000",
+        "-i", str(clothes_clip),
+        "-itsoffset", "13.160",
+        "-t", "3.701",
+        "-i", str(quiz_clip),
         "-filter_complex", fc,
         "-map", "[v_final]", "-map", "[out_a]",
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium",
         "-c:a", "aac", "-b:a", "192k",
         "-r", str(OUTPUT_FPS),
-        # Speed-up shortens the reel: bound output to input / SPEED.
-        "-t", f"{duration_s / SPEED}",
+        # Reel ends at the end of the quiz phase, not at the spliced video's
+        # natural end. Then SPEED retimes the whole thing.
+        "-t", f"{min(duration_s, _OUTRO_END_S) / SPEED}",
         "-f", "mp4",
         str(tmp_out),
     ]
@@ -454,39 +511,37 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
     ]
 
     # An ffmpeg filtergraph link connects one filter output to exactly one
-    # input. The cropped speaker feeds the collage pip AND one pip per reveal
-    # phase, so it must be `split` into a dedicated stream for each consumer —
-    # otherwise only the first overlay (collage) gets the pip and every reveal
-    # after the first renders a dangling input (the speaker's ceiling).
+    # input. The cropped speaker feeds the collage pip, each reveal pip AND
+    # the clothes-phase PiP, so it must be `split` into a dedicated stream
+    # for each consumer — otherwise downstream overlays render a dangling
+    # input (ffmpeg's "label not connected" error).
     reveal_shorts = [
         p.name.removeprefix("reveal_")
         for p in PHASE_TIMINGS
-        if p.name not in ("collage", "fullscreen")
+        if p.name.startswith("reveal_")
     ]
     # Pip display sizes come from PHASE_TIMINGS so the geometry has a single
     # source of truth (mirrored by overlays.PIP_HOLE_* for documentation).
     _collage_spec = next(p for p in PHASE_TIMINGS if p.name == "collage")
-    _reveal_spec = next(
-        p for p in PHASE_TIMINGS if p.name not in ("collage", "fullscreen")
-    )
+    _reveal_spec = next(p for p in PHASE_TIMINGS if p.name.startswith("reveal_"))
+    _clothes_spec = next(p for p in PHASE_TIMINGS if p.name == "clothes")
     _cw, _ch = _collage_spec.pip_scale_w, _collage_spec.pip_scale_h
     _rw, _rh = _reveal_spec.pip_scale_w, _reveal_spec.pip_scale_h
+    _kw, _kh = _clothes_spec.pip_scale_w, _clothes_spec.pip_scale_h
     # Reference layout (reel_format_2.mp4): the head+torso crop (324×576,
     # 9:16) is scaled undistorted to the reveal pip size (270×480, also
     # 9:16) and placed bottom-right — no transparent footroom pad.
     _reveal_pip = f"scale={_rw}:{_rh}"
-    n_pip = 1 + len(reveal_shorts)  # collage + one per reveal phase
-    if n_pip >= 2:
-        split_labels = ["sc_collage"] + [f"sc_{s}" for s in reveal_shorts]
-        parts.append(
-            f"[spk_crop]split={n_pip}"
-            + "".join(f"[{lbl}]" for lbl in split_labels)
-        )
-        parts.append(f"[sc_collage]scale={_cw}:{_ch}[pip_collage]")
-        for s in reveal_shorts:
-            parts.append(f"[sc_{s}]{_reveal_pip}[pip_{s}]")
-    else:
-        parts.append(f"[spk_crop]scale={_cw}:{_ch}[pip_collage]")
+    n_pip = 1 + len(reveal_shorts) + 1  # collage + reveals + clothes-phase PiP
+    split_labels = ["sc_collage"] + [f"sc_{s}" for s in reveal_shorts] + ["sc_clothes"]
+    parts.append(
+        f"[spk_crop]split={n_pip}"
+        + "".join(f"[{lbl}]" for lbl in split_labels)
+    )
+    parts.append(f"[sc_collage]scale={_cw}:{_ch}[pip_collage]")
+    for s in reveal_shorts:
+        parts.append(f"[sc_{s}]{_reveal_pip}[pip_{s}]")
+    parts.append(f"[sc_clothes]scale={_kw}:{_kh}[pip_clothes]")
 
     # Track the latest video label so each phase chains onto the previous one.
     prev_v = "base"
@@ -528,16 +583,56 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
                 f"[v1]"
             )
             prev_v = "v1"
-        elif phase.name == "fullscreen":
+        elif phase.name == "clothes":
+            # CTA Phase A: clothes flatlay covers the canvas + speaker PiP
+            # at bottom-right. We also emit the [0:v] fade-in here because
+            # the speaker is the background for BOTH clothes AND quiz; once
+            # faded in at 11.96 it stays on screen for the rest of the reel.
             parts.append(
                 f"[0:v]fade=t=in:st={phase.fade_in_st}:d={CROSSFADE_S}[full]"
             )
             parts.append(
                 f"[{prev_v}][full]"
-                f"overlay=enable='gte(t,{phase.enable_start})'"
-                f"[vfs]"
+                f"overlay=enable='gte(t,{phase.fade_in_st})'"
+                f"[v_full]"
             )
-            prev_v = "vfs"
+            # Clothes flatlay, full canvas, 1.0 s window. Matches format-1's
+            # outro_clothes overlay (compositor/ffmpeg_graph.py:482-494).
+            parts.append(
+                f"[{phase.overlay_input_idx}:v]format=yuva420p[clothes_v]"
+            )
+            parts.append(
+                f"[v_full][clothes_v]"
+                f"overlay=x=0:y=0:"
+                f"enable='between(t,{phase.visible_start},{phase.visible_end})'"
+                f":format=auto"
+                f"[v_clothes]"
+            )
+            # Speaker PiP at bottom-right, only during Phase A.
+            parts.append(
+                f"[v_clothes][pip_clothes]"
+                f"overlay=x={phase.pip_x}:y={phase.pip_y}:"
+                f"enable='between(t,{phase.visible_start},{phase.visible_end})'"
+                f"[v_clothes_pip]"
+            )
+            prev_v = "v_clothes_pip"
+        elif phase.name == "quiz":
+            # CTA Phase B: quiz card overlay at top-left, 22% canvas width.
+            # No chroma key — green background is part of the visual (matches
+            # format-1's user-confirmed 2026-05-11 demo decision; see
+            # compositor/ffmpeg_graph.py:507-508).
+            parts.append(
+                f"[{phase.overlay_input_idx}:v]"
+                f"scale=iw*{_PHASE_B_QUIZ_PCT}:-2[quiz_scaled]"
+            )
+            parts.append(
+                f"[{prev_v}][quiz_scaled]"
+                f"overlay=x={_CORNER_MARGIN_PX}:y={_CORNER_MARGIN_PX}:"
+                f"enable='between(t,{phase.visible_start},{phase.visible_end})'"
+                f":format=auto"
+                f"[v_quiz]"
+            )
+            prev_v = "v_quiz"
         else:
             # reveal_<season>
             slot = phase.name  # e.g. "reveal_summer"
