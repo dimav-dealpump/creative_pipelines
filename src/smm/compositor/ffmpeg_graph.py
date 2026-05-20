@@ -779,6 +779,7 @@ def compose(
     blur_sigma: float = 24,
     fps: int = 25,
     sfx_dir: Path | None = None,
+    speedup: float = 1.0,
 ) -> Path:
     """Run the ffmpeg compositor for a Brief + per-element overlay PNGs.
 
@@ -815,6 +816,7 @@ def compose(
         sfx_paths=sfx_paths,
         sfx_volume_db=brief.compositor.sfx.volume_db,
         out=out, transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,
+        speedup=speedup,
     )
     out.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(cmd, check=True)

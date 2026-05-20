@@ -1299,3 +1299,24 @@ def test_speedup_engaged_sfx_on_retimes_aout():
     map_idxs = [i for i, t in enumerate(cmd) if t == "-map"]
     assert cmd[map_idxs[0] + 1] == "[voutspd]"
     assert cmd[map_idxs[1] + 1] == "[aoutspd]"
+
+
+def test_compose_passes_speedup_to_argv(monkeypatch):
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    n = len(specs)
+    fake = _FakeSubprocess()
+    import smm.compositor.ffmpeg_graph as fg
+    monkeypatch.setattr(fg.subprocess, "run", fake.run)
+    fg.compose(
+        brief=brief, srt_cues=cues, matted_speaker=Path("/tmp/m.mov"),
+        left_card_overlays=[Path(f"/tmp/lc_{i}.png") for i in range(n)],
+        right_card_overlays=[Path(f"/tmp/rc_{i}.png") for i in range(n)],
+        caption_overlays=[Path(f"/tmp/cap_{i}.png") for i in range(n)],
+        models_row_overlays=[Path(f"/tmp/mr_{i}.png") for i in range(n)],
+        out=Path("/tmp/o.mp4"), speedup=1.5,
+    )
+    cmd = fake.calls[0]
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "setpts=PTS/1.5[voutspd]" in fc
