@@ -177,6 +177,47 @@ def test_write_entry_invalid_color_key_with_underscore_raises(tmp_path):
         )
 
 
+def test_write_entry_multiword_palette_name_slugifies_path_keeps_human_name(tmp_path):
+    """Multi-word palette names (688/1037 xkcd names) must not abort the cache.
+
+    The on-disk dir + key are slugified (space -> hyphen) but the manifest
+    base/contrast stay human-readable so lookup() still matches the brief.
+    """
+    cache = RecolorCache(tmp_path)
+    entry = cache.write_entry(
+        rematted_rgba=_make_rgba(),
+        base="sunshine yellow", contrast="chocolate brown", src_idx=1,
+        src_cutout_path="x", gemini_model="g", prompt_version=1,
+    )
+    # Filesystem path/key are slugged.
+    assert (tmp_path / "sunshine-yellow__chocolate-brown" / "01.png").is_file()
+    assert entry.key == "sunshine-yellow__chocolate-brown__01"
+    assert entry.output_path == "sunshine-yellow__chocolate-brown/01.png"
+    # Manifest keeps the human-readable palette names.
+    row = json.loads((tmp_path / "manifest.json").read_text())[0]
+    assert row["base"] == "sunshine yellow"
+    assert row["contrast"] == "chocolate brown"
+    # lookup() by the human palette name (as the brief passes it) still hits.
+    hits = cache.lookup(
+        base="sunshine yellow", contrast="chocolate brown",
+        prompt_version=1, gemini_model="g",
+    )
+    assert len(hits) == 1 and hits[0].src_idx == 1
+
+
+def test_write_entry_singleword_name_slug_is_identity_backcompat(tmp_path):
+    """Single-word names slug to themselves, so the 476 pre-existing
+    single-word manifest rows / on-disk dirs are byte-identical."""
+    cache = RecolorCache(tmp_path)
+    entry = cache.write_entry(
+        rematted_rgba=_make_rgba(), base="blue", contrast="white", src_idx=3,
+        src_cutout_path="x", gemini_model="g", prompt_version=1,
+    )
+    assert entry.key == "blue__white__03"
+    assert entry.output_path == "blue__white/03.png"
+    assert (tmp_path / "blue__white" / "03.png").is_file()
+
+
 def test_lookup_after_write_round_trip(tmp_path):
     cache = RecolorCache(tmp_path)
     cache.write_entry(

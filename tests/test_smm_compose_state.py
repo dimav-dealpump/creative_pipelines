@@ -249,6 +249,36 @@ def test_render_caption_pill_horizontally_centered():
     )
 
 
+def test_render_caption_long_palette_names_fit_within_frame():
+    """ADR-015 multi-word names (e.g. 'sunshine yellow' + 'chocolate brown')
+    must not clip at the frame edges. The pill auto-shrinks to fit instead
+    of being centered with a negative x (which clipped both sides)."""
+    img = render_caption(
+        base="sunshine yellow", contrast="chocolate brown", adj="sunny",
+        canvas_w=1080, palette=load_palette(),
+    )
+    arr = np.array(img)
+    alpha = arr[:, :, 3]
+    ys, xs = np.where(alpha > 0)
+    assert ys.size > 0, "caption is fully transparent"
+    # Drawn pixels must sit strictly inside the strip (not touching either
+    # edge column), proving the pill is no longer clipped off-frame.
+    assert xs.min() > 0, f"pill clipped at left edge (min x={xs.min()})"
+    assert xs.max() < arr.shape[1] - 1, (
+        f"pill clipped at right edge (max x={xs.max()}, W={arr.shape[1]})"
+    )
+
+
+def test_render_caption_short_name_still_fits_unchanged():
+    """A short curated name fits at full 64px and stays centered — the
+    shrink-to-fit path must be a no-op here (byte-stable with old reels)."""
+    img = render_caption(base="red", contrast="navy", adj="bold",
+                         canvas_w=1080, palette=load_palette())
+    arr = np.array(img)
+    xs = np.where(arr[:, :, 3] > 0)[1]
+    assert xs.min() > 0 and xs.max() < arr.shape[1] - 1
+
+
 def test_render_caption_pill_in_top_third():
     """The pill text should not migrate to the bottom of the caption canvas.
     The render_caption canvas is short (~280 px tall in POC) — pill should

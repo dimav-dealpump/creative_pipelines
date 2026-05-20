@@ -1,8 +1,13 @@
 """Persistent cache for Gemini-recolored model cutouts.
 
 Layout under cache_dir (default: assets/smm/recolored_cache/):
-    manifest.json                    — list[dict] of CacheEntry rows
-    <base>__<contrast>/NN.png        — recolored, RVM-rematted PNGs
+    manifest.json                          — list[dict] of CacheEntry rows
+    <base-slug>__<contrast-slug>/NN.png     — recolored, RVM-rematted PNGs
+
+`base`/`contrast` in the manifest are the human-readable palette names
+(multi-word allowed, e.g. "sunshine yellow"); the on-disk directory and
+`key` use a hyphen-slug of them (single-word names slug to themselves, so
+pre-slug single-word caches stay valid).
 
 The cache is the only writer of these paths; downstream code (compositor)
 reads PNGs directly via paths returned from RecolorCache.lookup().
@@ -10,6 +15,7 @@ reads PNGs directly via paths returned from RecolorCache.lookup().
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,9 +31,9 @@ class CacheError(RuntimeError):
 class CacheEntry:
     """One row of manifest.json. Field order matches spec line 47-58 example."""
 
-    key: str                  # f"{base}__{contrast}__{src_idx:02d}"
-    base: str                 # palette key, lower-case
-    contrast: str             # palette key, lower-case
+    key: str                  # f"{slug(base)}__{slug(contrast)}__{src_idx:02d}"
+    base: str                 # palette key, lower-case, human-readable (may have spaces)
+    contrast: str             # palette key, lower-case, human-readable (may have spaces)
     src_idx: int              # 1-based position in sorted source-cutout list
     src_cutout_path: str      # repo-relative POSIX path string (not Path; JSON-friendly)
     output_path: str          # repo-relative POSIX path string
@@ -111,15 +117,47 @@ class RecolorCache:
 
     @staticmethod
     def _validate_color_key(name: str, *, field: str) -> None:
+        """Validate a palette base/contrast name before it is slugified.
+
+        The palette is the xkcd colour survey: ~66% of names are multi-word
+        ("sunshine yellow", "chocolate brown", "robin's egg blue"), so internal
+        spaces are *valid* — they are hyphenated by `_slugify` for the on-disk
+        path/key, while the manifest keeps the human-readable name. We still
+        reject what genuinely breaks the scheme:
+          * empty / whitespace-only
+          * not lower-case (palette keys are lower-case; mixed case = contract bug)
+          * `_` — reserved as the `<base>__<contrast>` key separator
+          * leading/trailing whitespace, or non-space whitespace (tab/newline) —
+            never present in palette keys; signals a malformed name
+        """
         if (
-            not name
-            or "_" in name
-            or any(c.isspace() for c in name)
+            not name.strip()
             or name != name.lower()
+            or "_" in name
+            or name != name.strip()
+            or any(c.isspace() and c != " " for c in name)
         ):
             raise CacheError(
-                f"invalid {field} {name!r}: must be lower-case, no underscores, no whitespace"
+                f"invalid {field} {name!r}: must be lower-case, no underscores, "
+                f"no leading/trailing or non-space whitespace "
+                f"(internal spaces in multi-word palette names are allowed)"
             )
+
+    @staticmethod
+    def _slugify(name: str) -> str:
+        """Filesystem/key-safe slug of a validated palette name.
+
+        Collapses every run of non-`[a-z0-9]` chars to a single `-` and strips
+        edge `-`. Single-word names are identity ("blue" -> "blue"), so the
+        pre-existing single-word manifest rows / on-disk dirs are byte-stable.
+        Multi-word: "sunshine yellow" -> "sunshine-yellow", "robin's egg blue"
+        -> "robin-s-egg-blue". The result contains no `_`, so it can never
+        collide with the `__` key separator.
+        """
+        slug = re.sub(r"[^a-z0-9]+", "-", name).strip("-")
+        if not slug:
+            raise CacheError(f"name {name!r} slugified to empty string")
+        return slug
 
     def write_entry(
         self,
@@ -149,8 +187,13 @@ class RecolorCache:
         if src_idx < 1:
             raise CacheError(f"src_idx must be >= 1; got {src_idx}")
 
-        key = f"{base}__{contrast}__{src_idx:02d}"
-        sub_dir_rel = f"{base}__{contrast}"
+        # base/contrast stay human-readable in the manifest (lookup() matches
+        # on them, and the brief passes the palette name verbatim); only the
+        # on-disk path + dedup key are slugified.
+        base_slug = self._slugify(base)
+        contrast_slug = self._slugify(contrast)
+        key = f"{base_slug}__{contrast_slug}__{src_idx:02d}"
+        sub_dir_rel = f"{base_slug}__{contrast_slug}"
         png_rel = f"{sub_dir_rel}/{src_idx:02d}.png"
         png_abs = self.cache_dir / sub_dir_rel / f"{src_idx:02d}.png"
         png_abs.parent.mkdir(parents=True, exist_ok=True)

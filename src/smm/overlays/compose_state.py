@@ -34,6 +34,31 @@ def _font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont:
     return _pick_font(FONT_BOLD_CANDIDATES, size, bold_idx=1 if bold else 0)
 
 
+# Caption-pill auto-fit bounds. The curated palette (pre ADR-015) was short
+# enough that 64px always fit a 1080-wide frame; the expanded xkcd palette
+# has long multi-word names ("sunshine yellow + chocolate brown") that
+# overflowed and clipped at both edges. We shrink the font (never below a
+# readable floor) so the pill always fits, while leaving names that already
+# fit at 64px byte-identical (same size -> same bbox -> same pixels).
+_PILL_FONT_MAX = 64
+_PILL_FONT_MIN = 30
+
+
+def _fit_font(
+    draw: ImageDraw.ImageDraw, text: str, *, max_width: int,
+    max_size: int = _PILL_FONT_MAX, min_size: int = _PILL_FONT_MIN,
+) -> ImageFont.FreeTypeFont:
+    """Largest bold font in [min_size, max_size] whose `text` width fits
+    `max_width`. Returns `max_size` when it already fits (no-op for short
+    names → byte-stable); clamps at `min_size` for pathological lengths."""
+    for size in range(max_size, min_size - 1, -1):
+        f = _font(size)
+        b = draw.textbbox((0, 0), text, font=f)
+        if b[2] - b[0] <= max_width:
+            return f
+    return _font(min_size)
+
+
 def render_caption(
     *, base: str, contrast: str, adj: str,
     canvas_w: int, palette: Palette,
@@ -42,9 +67,12 @@ def render_caption(
     canvas = Image.new("RGBA", (canvas_w, 280), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
     pill_text = f"{base.upper()} + {contrast.upper()}"
-    fpill = _font(64)
-    bbox = draw.textbbox((0, 0), pill_text, font=fpill)
     pad_x, pad_y = 32, 14
+    # Keep the pill (incl. padding) at least this far from each frame edge.
+    safe_margin = 24
+    max_text_w = canvas_w - 2 * safe_margin - 2 * pad_x
+    fpill = _fit_font(draw, pill_text, max_width=max_text_w)
+    bbox = draw.textbbox((0, 0), pill_text, font=fpill)
     pw = bbox[2] - bbox[0] + pad_x * 2
     ph = bbox[3] - bbox[1] + pad_y * 2
     px = (canvas_w - pw) // 2
