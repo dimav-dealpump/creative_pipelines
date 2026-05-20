@@ -177,7 +177,7 @@ SPEED: float = 1.25
 _CAPTION_FONT_SIZE: int = 64
 _CAPTION_MAX_LINE_CHARS: int = 18
 _CAPTION_CENTER_Y: int = 1356
-_CAPTION_LINE_STEP: int = 84
+_CAPTION_LINE_STEP: int = 72
 
 
 def _wrap_caption_lines(
