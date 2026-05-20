@@ -587,10 +587,13 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
             parts.append(
                 f"[{prev_v}]drawtext=text='{line}':"
                 f"enable='between(t,{cue.enable_start},{cue.enable_end})':"
-                # Shared font with the reveal season labels (user ask
-                # 2026-05-20: "same font as counting summer/winter").
+                # Shared font + shared style with the reveal season labels
+                # (user ask 2026-05-20: "same font" + "keep style also same").
+                # Style: white fill + soft 2-px black drop shadow at α≈0.78,
+                # NO outline — matches render_reveal's draw.text pair.
                 f"fontfile='{FORMAT2_LABEL_FONT_PATH}':"
-                f"fontcolor=white:bordercolor=black:borderw=4:"
+                f"fontcolor=white:"
+                f"shadowcolor=black@0.78:shadowx=2:shadowy=2:"
                 f"fontsize={_CAPTION_FONT_SIZE}:"
                 f"x=(w-text_w)/2:y={y_expr}"
                 f"[{next_v}]"
