@@ -55,7 +55,7 @@ def test_render_cmd_validates_brief(monkeypatch, tmp_path):
     # Use a brief with an invalid color
     fix = Path("tests/fixtures/smm/sample_brief.yaml")
     bad = tmp_path / "bad.yaml"
-    bad.write_text(fix.read_text().replace("base: red", "base: chartreuse"))
+    bad.write_text(fix.read_text().replace("base: red", "base: zznotacolor"))
 
     args = Namespace(
         brief=str(bad), out=str(tmp_path / "out.mp4"),

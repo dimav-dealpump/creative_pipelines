@@ -290,6 +290,9 @@ def reel(
         overlays_dir = run_dir / FORMAT2_OVERLAYS_RUN_SUBDIR
         overlays_dir.mkdir(parents=True, exist_ok=True)
         collage_png = overlays_dir / "collage.png"
+        # render_collage also writes collage_banner.png next to collage.png
+        # (user ask 2026-05-20: banner is a separate layer above the pip).
+        collage_banner_png = overlays_dir / "collage_banner.png"
         reveal_pngs = [overlays_dir / f"reveal_{s}.png"
                        for s in ("summer", "spring", "autumn", "winter")]
 
@@ -304,7 +307,8 @@ def reel(
                 )
 
         _run_stage(
-            name="overlays", artifacts=[collage_png, *reveal_pngs],
+            name="overlays",
+            artifacts=[collage_png, collage_banner_png, *reveal_pngs],
             run_dir=run_dir, no_cache=no_cache, fn=stage_overlays,
         )
 

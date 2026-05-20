@@ -15,7 +15,7 @@ def test_render_brief_validates_brief(tmp_path):
     from smm.render_pipeline import render_brief
 
     bad = tmp_path / "bad.yaml"
-    bad.write_text(FIX.read_text().replace("base: red", "base: chartreuse"))
+    bad.write_text(FIX.read_text().replace("base: red", "base: zznotacolor"))
     with pytest.raises(RuntimeError):
         render_brief(bad, tmp_path / "out.mp4")
 

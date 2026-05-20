@@ -103,21 +103,23 @@ def test_render_reveal_mode_is_rgba(tmp_path):
         assert im.mode == "RGBA"
 
 
-def test_render_reveal_pip_hole_is_transparent(tmp_path):
+def test_render_reveal_pip_region_is_opaque(tmp_path):
+    """No transparent pip hole: the background-free speaker cut-out is
+    composited *on top* of the full portrait in WS5 (matching the
+    reference reel). Punching a hole left a black box around the cut-out.
+    """
     portrait = _make_portrait(tmp_path / "summer.png", color=(200, 0, 0))
     out = tmp_path / "reveal_summer.png"
     render_reveal(portrait_path=portrait, season="summer", output_path=out)
     with Image.open(out) as im:
-        # All pixels within the pip-hole rect must have alpha == 0.
-        hole = im.crop((
+        region = im.crop((
             PIP_HOLE_REVEAL_X,
             PIP_HOLE_REVEAL_Y,
             PIP_HOLE_REVEAL_X + PIP_HOLE_REVEAL_W,
             PIP_HOLE_REVEAL_Y + PIP_HOLE_REVEAL_H,
         ))
-        alpha = hole.split()[-1]
-        # Use getextrema() to confirm min=max=0
-        assert alpha.getextrema() == (0, 0)
+        alpha = region.split()[-1]
+        assert alpha.getextrema() == (255, 255), "pip region must stay opaque"
 
 
 def test_render_reveal_portrait_pixels_visible_outside_hole(tmp_path):
@@ -238,18 +240,24 @@ def test_render_collage_quadrants_match_season_order(tmp_path):
             assert abs(b - eb) <= 30
 
 
-def test_render_collage_pip_hole_is_transparent(tmp_path):
+def test_render_collage_pip_region_is_opaque(tmp_path):
+    """No transparent pip hole in the collage: the speaker cut-out is
+    composited on top of the 2x2 grid in WS5 (reference behaviour). A
+    punched hole showed a black box behind the cut-out.
+    """
     portraits = _make_four_portraits(tmp_path)
     out = tmp_path / "collage.png"
     render_collage(portraits=portraits, name="X", output_path=out)
     with Image.open(out) as im:
-        hole = im.crop((
+        region = im.crop((
             PIP_HOLE_COLLAGE_X,
             PIP_HOLE_COLLAGE_Y,
             PIP_HOLE_COLLAGE_X + PIP_HOLE_COLLAGE_W,
             PIP_HOLE_COLLAGE_Y + PIP_HOLE_COLLAGE_H,
         ))
-        assert hole.split()[-1].getextrema() == (0, 0)
+        assert region.split()[-1].getextrema() == (255, 255), (
+            "collage pip region must stay opaque (no punched hole)"
+        )
 
 
 def test_render_collage_banner_text_uppercase(tmp_path):
@@ -257,13 +265,79 @@ def test_render_collage_banner_text_uppercase(tmp_path):
     out = tmp_path / "collage.png"
     render_collage(portraits=portraits, name="Jessica Alba", output_path=out)
     with Image.open(out) as im:
-        band = im.crop((0, 100, CANVAS_W, 280))
+        # Banner is vertically centered (reference layout) — scan full canvas.
+        band = im.crop((0, 0, CANVAS_W, CANVAS_H))
         red_count = 0
         for px in band.getdata():
             r, g, b, a = px
             if r >= 200 and g <= 40 and b <= 40 and a == 255:
                 red_count += 1
         assert red_count > 500
+
+
+def _banner_red_columns(im, y0: int = 0, y1: int = CANVAS_H):
+    """Return (min_x, max_x) of banner-red pixels in the y0..y1 band.
+
+    Defaults span the whole canvas so the check is agnostic to the banner's
+    vertical position (reference layout centers it).
+    """
+    band = im.crop((0, y0, CANVAS_W, y1))
+    xs = []
+    px = band.load()
+    bw, bh = band.size
+    for yy in range(bh):
+        for xx in range(bw):
+            r, g, b, a = px[xx, yy]
+            if r >= 200 and g <= 40 and b <= 40 and a == 255:
+                xs.append(xx)
+    return (min(xs), max(xs)) if xs else (None, None)
+
+
+def test_render_collage_long_name_banner_fits_canvas(tmp_path):
+    """Regression: a long celebrity name must not overflow the frame.
+
+    The banner was rendered as a single unwrapped line; long names
+    ("Jennifer Lawrence") produced a pill wider than 1080px so the red
+    box and text were clipped hard at both screen edges. The banner must
+    wrap and stay within a safe margin of the 1080px canvas.
+    """
+    portraits = _make_four_portraits(tmp_path)
+    out = tmp_path / "collage.png"
+    render_collage(
+        portraits=portraits, name="Jennifer Lawrence", output_path=out
+    )
+    with Image.open(out) as im:
+        min_x, max_x = _banner_red_columns(im)
+    assert min_x is not None, "no banner red pixels found"
+    assert min_x >= 8, f"banner clipped at left edge (min_x={min_x})"
+    assert max_x <= CANVAS_W - 8, (
+        f"banner clipped at right edge (max_x={max_x}, canvas={CANVAS_W})"
+    )
+
+
+def test_render_collage_banner_vertically_centered(tmp_path):
+    """Reference reel (reel_format_2.mp4) centers the red banner vertically
+    (pixel-measured cy≈945, ≈ screen centre) so the small speaker pip sits
+    above it. Earlier code pinned the pill to the top (Y=120).
+    """
+    portraits = _make_four_portraits(tmp_path)
+    out = tmp_path / "collage.png"
+    render_collage(portraits=portraits, name="Jessica Alba", output_path=out)
+    with Image.open(out) as im:
+        px = im.load()
+        ys = [
+            yy
+            for yy in range(0, CANVAS_H, 2)
+            for xx in range(0, CANVAS_W, 8)
+            if (lambda p: p[0] >= 200 and p[1] <= 40 and p[2] <= 40
+                and p[3] == 255)(px[xx, yy])
+        ]
+    assert ys, "no banner red pixels found"
+    cy = (min(ys) + max(ys)) / 2
+    assert abs(cy - CANVAS_H / 2) <= 130, (
+        f"banner center y={cy:.0f} not vertically centered "
+        f"(expected ≈{CANVAS_H // 2})"
+    )
 
 
 def test_render_collage_rejects_missing_season(tmp_path):

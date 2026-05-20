@@ -1,11 +1,12 @@
 """Off-palette → canonical color synonyms for the SMM extractor prompt.
 
-The canonical palette (`assets/smm/palette.json`) has 29 names; real scripts use
-many semantic cousins of those names (cobalt, emerald, lilac, silver, …). The
-extractor's validator rejects anything not in the canonical list verbatim, so
-when Gemini emits the off-palette word the run fails. This module curates a
-mapping from common off-palette words to their closest canonical member and
-exposes a formatter that injects the mapping into the extractor system prompt.
+As of 2026-05-18 the canonical palette (`assets/smm/palette.json`) was expanded
+to ~1037 names (curated 29 + CSS + XKCD), so most former cousins (cobalt,
+emerald, lilac, silver, …) are now first-class canonical colors. The extractor's
+validator still rejects anything not in the canonical list verbatim, so this
+module retains a small mapping for the residual off-palette long tail (mostly
+multi-word phrases the expanded list still lacks) and exposes a formatter that
+injects the mapping into the extractor system prompt.
 
 Determinism: hand-curated, not LLM-resolved — same script always produces the
 same canonical color choice.
@@ -18,23 +19,18 @@ from __future__ import annotations
 from smm.pantone import Palette
 
 
-# Curated 2026-05-12 from the TODO-smm-palette-coverage analysis. Order is
+# Curated 2026-05-12; largely retired 2026-05-18 after the palette expansion.
+# Former offenders (cobalt, silver, butter yellow, cherry red, emerald, lilac,
+# chocolate brown, jade, fuchsia, crimson, sky blue, forest green) are now
+# canonical colors and were dropped — keeping them here would tell Gemini to
+# collapse a color that is independently selectable, which is contradictory.
+# Only multi-word phrases still absent from the ~1037-name palette remain. The
+# registry is kept (not deleted) so the prompt's mapping mechanism and its
+# target-validation guard stay live for any future long tail. Order is
 # preserved in rendered output for readability.
 SYNONYMS: dict[str, str] = {
-    "cobalt": "blue",
-    "silver": "gray",
-    "butter yellow": "yellow",
-    "cherry red": "red",
     "icy blue": "teal",
-    "emerald": "sage",
-    "lilac": "lavender",
-    "chocolate brown": "chocolate",
-    "jade": "sage",
     "champagne": "cream",
-    "fuchsia": "pink",
-    "crimson": "burgundy",
-    "sky blue": "blue",
-    "forest green": "olive",
     "rose gold": "blush",
 }
 
