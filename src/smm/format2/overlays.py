@@ -170,19 +170,23 @@ def render_reveal(
     full = _cover_resize(portrait, CANVAS_W, CANVAS_H)
     canvas.paste(full, (0, 0))
 
-    # Lowercase label at bottom_left with subtle 1-px shadow.
+    # Lowercase season label CENTRED on the canvas (user ask 2026-05-20:
+    # "captions 'spring, winter' etc should be in the centre of screen").
+    # 1-px shadow preserved for legibility.
     draw = ImageDraw.Draw(canvas)
     label = season.lower()
     font = _font(_REVEAL_LABEL_FONT_SIZE)
     bbox = draw.textbbox((0, 0), label, font=font)
+    text_w = bbox[2] - bbox[0]
     text_h = bbox[3] - bbox[1]
-    text_y = CANVAS_H - _REVEAL_LABEL_MARGIN_Y - text_h
+    text_x = (CANVAS_W - text_w) // 2
+    text_y = (CANVAS_H - text_h) // 2
     draw.text(
-        (_REVEAL_LABEL_MARGIN_X + 2, text_y - bbox[1] + 2),
+        (text_x + 2 - bbox[0], text_y - bbox[1] + 2),
         label, font=font, fill=(0, 0, 0, 200),
     )
     draw.text(
-        (_REVEAL_LABEL_MARGIN_X, text_y - bbox[1]),
+        (text_x - bbox[0], text_y - bbox[1]),
         label, font=font, fill=(255, 255, 255, 255),
     )
 
@@ -229,8 +233,28 @@ def render_collage(
         cell_img = _cover_resize(portrait, cell_w, cell_h)
         canvas.paste(cell_img, (x, y))
 
-    # Red banner, wrapped onto two lines ("WHAT SEASON IS" / "{NAME}?") and
-    # shrunk to fit the canvas — long names must not clip at the edges.
+    # 2026-05-20: collage.png is now the 2x2 grid ONLY. The red banner is
+    # written to a sibling collage_banner.png on a transparent canvas and
+    # composited by ffmpeg as a separate layer ABOVE the speaker pip
+    # (user ask: "text card should be a higher layer than speaking head").
+    # No pip hole — the matted speaker cut-out has its own transparency.
+    output_path = Path(output_path)
+    _atomic_save_png(canvas, output_path)
+
+    banner_path = output_path.with_name("collage_banner.png")
+    _render_collage_banner_png(name=name, output_path=banner_path)
+    return output_path
+
+
+def _render_collage_banner_png(*, name: str, output_path: Path) -> Path:
+    """Render the red "WHAT SEASON IS {NAME}?" pill on a transparent canvas.
+
+    Produced as a sibling of collage.png so the ffmpeg compositor can stack
+    it ABOVE the speaker pip (user ask 2026-05-20). Two lines, auto-shrunk
+    so long names don't clip the canvas, centred vertically on the canvas
+    with the same +35-px bias used by the reference layout.
+    """
+    canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
     banner_text = "WHAT SEASON IS\n" + f"{name.upper()}?"
     max_text_w = CANVAS_W - 2 * (_COLLAGE_BANNER_SAFE_MARGIN + _COLLAGE_BANNER_PAD_X)
@@ -264,9 +288,5 @@ def render_collage(
         align="center",
         spacing=_COLLAGE_BANNER_LINE_SPACING,
     )
-
-    # No pip hole: WS5 composites the background-free speaker cut-out on
-    # top of this full 2x2 grid (matches the reference reel). The
-    # PIP_HOLE_COLLAGE_* constants still document where that pip lands.
     _atomic_save_png(canvas, output_path)
     return Path(output_path)

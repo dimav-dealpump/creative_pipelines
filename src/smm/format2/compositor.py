@@ -103,10 +103,12 @@ PHASE_TIMINGS: list[PhaseSpec] = [
         visible_start=0.00, visible_end=3.42,
         enable_start=0.00, enable_end=3.62,
         fade_in_st=None, fade_out_st=3.42,
-        # Reference layout: the head+torso pip sits in the UPPER-centre so
-        # its bottom clears the vertically-centred banner (banner top ≈869);
-        # pip y[232-808] keeps the head above the banner like reel_format_2.
-        pip_x=378, pip_y=232, pip_scale_w=324, pip_scale_h=576,
+        # User ask 2026-05-20: pip +30% bigger AND lower so the figure's
+        # bottom sits on screen-centre. pip 432x768 (9:16, +33% from 324x576),
+        # horizontally centred (pip_x=(1080-432)/2=324), pip_y=192 so
+        # pip_y+h=960 = screen-centre. The red banner is now a SEPARATE
+        # layer drawn ON TOP of the pip (see _build_filter_complex).
+        pip_x=324, pip_y=192, pip_scale_w=432, pip_scale_h=768,
     ),
     PhaseSpec(
         name="reveal_summer",
@@ -114,7 +116,10 @@ PHASE_TIMINGS: list[PhaseSpec] = [
         visible_start=3.42, visible_end=7.08,
         enable_start=3.42, enable_end=7.28,
         fade_in_st=3.42, fade_out_st=7.08,
-        pip_x=770, pip_y=1400, pip_scale_w=270, pip_scale_h=480,
+        # User ask 2026-05-20: bigger pip + bottom flush to screen bottom.
+        # 396x704 (9:16, +47% from 270x480), pip_y=1216 so pip_y+h=1920
+        # (lap touches bottom edge), 40-px right inset preserved.
+        pip_x=644, pip_y=1216, pip_scale_w=396, pip_scale_h=704,
     ),
     PhaseSpec(
         name="reveal_spring",
@@ -122,7 +127,7 @@ PHASE_TIMINGS: list[PhaseSpec] = [
         visible_start=7.08, visible_end=8.74,
         enable_start=6.88, enable_end=8.94,
         fade_in_st=6.88, fade_out_st=8.74,
-        pip_x=770, pip_y=1400, pip_scale_w=270, pip_scale_h=480,
+        pip_x=644, pip_y=1216, pip_scale_w=396, pip_scale_h=704,
     ),
     PhaseSpec(
         name="reveal_autumn",
@@ -130,7 +135,7 @@ PHASE_TIMINGS: list[PhaseSpec] = [
         visible_start=8.74, visible_end=10.60,
         enable_start=8.54, enable_end=10.80,
         fade_in_st=8.54, fade_out_st=10.60,
-        pip_x=770, pip_y=1400, pip_scale_w=270, pip_scale_h=480,
+        pip_x=644, pip_y=1216, pip_scale_w=396, pip_scale_h=704,
     ),
     PhaseSpec(
         name="reveal_winter",
@@ -140,7 +145,7 @@ PHASE_TIMINGS: list[PhaseSpec] = [
         visible_start=10.60, visible_end=12.16,
         enable_start=10.40, enable_end=12.36,
         fade_in_st=10.40, fade_out_st=12.16,
-        pip_x=770, pip_y=1400, pip_scale_w=270, pip_scale_h=480,
+        pip_x=644, pip_y=1216, pip_scale_w=396, pip_scale_h=704,
     ),
     PhaseSpec(
         name="fullscreen",
@@ -265,6 +270,13 @@ def compose_reel(
     collage_png = overlays_p / "collage.png"
     if not collage_png.is_file():
         raise Format2ComposeError(f"collage.png missing in {overlays_p}")
+    # Banner is a separate layer (drawn ON TOP of the speaker pip) — user
+    # ask 2026-05-20: "text card should be a higher layer than speaking head."
+    banner_png = overlays_p / "collage_banner.png"
+    if not banner_png.is_file():
+        raise Format2ComposeError(
+            f"collage_banner.png missing in {overlays_p}"
+        )
     reveal_paths: list[Path] = []
     for season in ("summer", "spring", "autumn", "winter"):
         rp = overlays_p / f"reveal_{season}.png"
@@ -302,6 +314,10 @@ def compose_reel(
         # the output `-t duration_s` bounds the looped inputs.
         "-loop", "1", "-i", str(collage_png),
         *sum((["-loop", "1", "-i", str(r)] for r in reveal_paths), []),
+        # Idx 7: banner layer drawn on top of the speaker pip in the collage
+        # phase (user ask 2026-05-20). Must be last so reveal idx 3..6 stay
+        # contiguous and PHASE_TIMINGS.overlay_input_idx maps 1-to-1.
+        "-loop", "1", "-i", str(banner_png),
         "-filter_complex", fc,
         "-map", "[v_final]", "-map", "[out_a]",
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium",
@@ -475,6 +491,11 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
 
     for phase in PHASE_TIMINGS:
         if phase.name == "collage":
+            # Layer order (bottom→top, user ask 2026-05-20):
+            #   base → 2x2 grid (idx 2) → speaker pip → banner (idx 7)
+            # The banner is the top layer so the red pill sits ON TOP of the
+            # pip's lower edge when the pip overhangs the banner's vertical
+            # band. Banner shares the collage's fade-out window.
             parts.append(
                 f"[{phase.overlay_input_idx}:v]format=yuva420p,"
                 f"fade=t=out:st={phase.fade_out_st}:d={CROSSFADE_S}:alpha=1"
@@ -489,6 +510,19 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
                 f"[bg1][pip_collage]"
                 f"overlay=x={phase.pip_x}:y={phase.pip_y}:"
                 f"enable='between(t,{phase.enable_start},{phase.enable_end})'"
+                f"[bg1_pip]"
+            )
+            # Banner = ffmpeg input idx 7 (last image input — see compose_reel
+            # argv). Same fade-out as the grid so the whole collage card
+            # crossfades out together.
+            parts.append(
+                f"[7:v]format=yuva420p,"
+                f"fade=t=out:st={phase.fade_out_st}:d={CROSSFADE_S}:alpha=1"
+                f"[banner_a]"
+            )
+            parts.append(
+                f"[bg1_pip][banner_a]"
+                f"overlay=enable='between(t,{phase.enable_start},{phase.enable_end})'"
                 f"[v1]"
             )
             prev_v = "v1"
