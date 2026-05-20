@@ -167,6 +167,7 @@ def render_brief(
     rebuild_overlays: bool = False,
     legacy_rng: bool = False,
     recolor_fn: RecolorFn | None = None,
+    speedup_override: float | None = None,
 ) -> Path:
     """Render `brief_path` → `out_path`.
 
@@ -194,6 +195,16 @@ def render_brief(
         validate_brief(brief, palette=palette, srt_cues=cues)
     except BriefValidationError as e:
         raise RuntimeError(f"brief invalid: {e}") from e
+
+    effective_speedup = (
+        speedup_override
+        if speedup_override is not None
+        else brief.compositor.speedup
+    )
+    if not (1.0 <= effective_speedup <= 2.0):
+        raise RuntimeError(
+            f"speedup must be in [1.0, 2.0]; got {effective_speedup!r}"
+        )
 
     src_video = Path(brief.source.artifacts.video_path)
 
@@ -327,6 +338,7 @@ def render_brief(
             outro_quiz_overlays=outro_quiz_paths if has_outro else None,
             out=out_path, fps=FPS,
             transition_s=brief.compositor.transition_s,
+            speedup=effective_speedup,
         )
     finally:
         # Always clean up the matte — success or compose failure. ~2 GB per
