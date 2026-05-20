@@ -77,3 +77,44 @@ def test_phase2_compose_renders_with_directional_transitions(tmp_path):
     streams = _ffprobe_streams(out)
     kinds = {s["codec_type"] for s in streams}
     assert "video" in kinds and "audio" in kinds
+
+
+def _ffprobe_duration(p: Path) -> float:
+    out = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=nw=1:nk=1", str(p)]
+    )
+    return float(out.strip())
+
+
+def test_speedup_shrinks_output_duration(tmp_path):
+    """speedup=1.5 → output ≈ baseline_duration / 1.5; A/V durations aligned."""
+    if not Path("assets/full_sample.mp4").exists():
+        pytest.skip("assets/full_sample.mp4 not available; smoke requires it")
+    from smm.paths import CUTOUTS_DIR
+    cutouts = sorted(p for p in CUTOUTS_DIR.glob("*.png") if not p.stem.startswith("_"))
+    if len(cutouts) < 4:
+        pytest.skip(f"need ≥4 cutouts in {CUTOUTS_DIR}; got {len(cutouts)}")
+    from smm.render_pipeline import render_brief
+
+    base_out = tmp_path / "base.mp4"
+    render_brief(FIX / "sample_brief.yaml", base_out,
+                 rebuild_overlays=True, legacy_rng=True)
+    base_dur = _ffprobe_duration(base_out)
+
+    fast_out = tmp_path / "fast.mp4"
+    render_brief(FIX / "sample_brief.yaml", fast_out,
+                 rebuild_overlays=True, legacy_rng=True, speedup_override=1.5)
+    fast_dur = _ffprobe_duration(fast_out)
+
+    # Output should be ~1.5x shorter (allow 0.3s tolerance for -shortest /
+    # frame-boundary rounding). If this fails wide, the spec's optional
+    # `-t input_duration/speedup` belt-and-suspenders is required.
+    assert abs(fast_dur - base_dur / 1.5) < 0.3, (
+        f"base={base_dur:.3f}s fast={fast_dur:.3f}s "
+        f"expected≈{base_dur / 1.5:.3f}s"
+    )
+    # A/V stay aligned: video & audio stream durations within 0.2s.
+    streams = _ffprobe_streams(fast_out)
+    durs = [float(s["duration"]) for s in streams if "duration" in s]
+    assert max(durs) - min(durs) < 0.2, f"A/V drift: {durs}"

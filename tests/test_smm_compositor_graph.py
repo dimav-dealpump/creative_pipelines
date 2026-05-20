@@ -1229,3 +1229,94 @@ def test_build_filter_complex_no_outro_does_not_split_speaker():
     )
     assert "split=2" not in graph, f"unexpected split for no-outro brief:\n{graph}"
     assert "[1:v]overlay=format=auto[withSpk]" in graph, f"expected unconditional speaker overlay:\n{graph}"
+
+
+# ---------------------------------------------------------------------------
+# Task 3: speedup post-process seam
+# ---------------------------------------------------------------------------
+
+def _argv_compose(brief, specs, **kw):
+    n = len(specs)
+    return build_compose_argv(
+        brief=brief, state_specs=specs,
+        matted_speaker=Path("/tmp/m.mov"),
+        left_card_overlays=[Path(f"/tmp/lc_{i}.png") for i in range(n)],
+        right_card_overlays=[Path(f"/tmp/rc_{i}.png") for i in range(n)],
+        caption_overlays=[Path(f"/tmp/cap_{i}.png") for i in range(n)],
+        models_row_overlays=[Path(f"/tmp/mr_{i}.png") for i in range(n)],
+        out=Path("/tmp/o.mp4"), transition_s=0.4, blur_sigma=24, fps=25, **kw,
+    )
+
+
+def test_speedup_default_is_byte_identical_noop():
+    """speedup=1.0 (default) must not alter argv or filter_complex at all."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    base_cmd, _ = _argv_compose(brief, specs)
+    same_cmd, _ = _argv_compose(brief, specs, speedup=1.0)
+    assert base_cmd == same_cmd
+    fc = base_cmd[base_cmd.index("-filter_complex") + 1]
+    assert "setpts=PTS/" not in fc and "atempo=" not in fc
+    assert "[voutspd]" not in base_cmd and "[aoutspd]" not in base_cmd
+
+
+def test_speedup_engaged_sfx_off_appends_video_and_bg_audio_retime():
+    """SFX off: audio is raw {bg_idx}:a:0 — must inject an atempo filter."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    brief.compositor.sfx.enabled = False
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    cmd, inputs = _argv_compose(brief, specs, speedup=1.5)
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert fc.endswith(
+        f";[vout]setpts=PTS/1.5[voutspd];[{inputs.bg_idx}:a:0]atempo=1.5[aoutspd]"
+    )
+    map_idxs = [i for i, t in enumerate(cmd) if t == "-map"]
+    assert cmd[map_idxs[0] + 1] == "[voutspd]"
+    assert cmd[map_idxs[1] + 1] == "[aoutspd]"
+
+
+def test_speedup_engaged_sfx_on_retimes_aout():
+    """SFX on: [aout] exists — retime it, not the raw bg stream."""
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    n = len(specs)
+    # sfx_paths requires exactly n-1 boundary files (one per state boundary)
+    cmd, _ = build_compose_argv(
+        brief=brief, state_specs=specs,
+        matted_speaker=Path("/tmp/m.mov"),
+        left_card_overlays=[Path(f"/tmp/lc_{i}.png") for i in range(n)],
+        right_card_overlays=[Path(f"/tmp/rc_{i}.png") for i in range(n)],
+        caption_overlays=[Path(f"/tmp/cap_{i}.png") for i in range(n)],
+        models_row_overlays=[Path(f"/tmp/mr_{i}.png") for i in range(n)],
+        out=Path("/tmp/o.mp4"), transition_s=0.4, blur_sigma=24, fps=25,
+        sfx_paths=[Path(f"/tmp/s{i}.wav") for i in range(n - 1)], speedup=1.25,
+    )
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert fc.endswith(";[vout]setpts=PTS/1.25[voutspd];[aout]atempo=1.25[aoutspd]")
+    map_idxs = [i for i, t in enumerate(cmd) if t == "-map"]
+    assert cmd[map_idxs[0] + 1] == "[voutspd]"
+    assert cmd[map_idxs[1] + 1] == "[aoutspd]"
+
+
+def test_compose_passes_speedup_to_argv(monkeypatch):
+    brief = load_brief(FIX / "sample_brief.yaml")
+    cues = parse_srt(FIX / "full_sample.srt")
+    specs = brief_to_state_specs(brief, cues)
+    n = len(specs)
+    fake = _FakeSubprocess()
+    import smm.compositor.ffmpeg_graph as fg
+    monkeypatch.setattr(fg.subprocess, "run", fake.run)
+    fg.compose(
+        brief=brief, srt_cues=cues, matted_speaker=Path("/tmp/m.mov"),
+        left_card_overlays=[Path(f"/tmp/lc_{i}.png") for i in range(n)],
+        right_card_overlays=[Path(f"/tmp/rc_{i}.png") for i in range(n)],
+        caption_overlays=[Path(f"/tmp/cap_{i}.png") for i in range(n)],
+        models_row_overlays=[Path(f"/tmp/mr_{i}.png") for i in range(n)],
+        out=Path("/tmp/o.mp4"), speedup=1.5,
+    )
+    cmd = fake.calls[0]
+    fc = cmd[cmd.index("-filter_complex") + 1]
+    assert "setpts=PTS/1.5[voutspd]" in fc

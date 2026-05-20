@@ -715,3 +715,83 @@ def test_render_brief_rejects_outro_shorter_than_phase_a(monkeypatch, tmp_path):
             rebuild_overlays=True,
             recolor_fn=_STUB_RECOLOR_FN,
         )
+
+
+# ---------------------------------------------------------------------------
+# Helpers for speedup tests
+# ---------------------------------------------------------------------------
+
+def _write_brief_with(tmp_path: Path, *, speedup: float) -> Path:
+    """Copy sample_brief.yaml to tmp_path, set compositor.speedup, return the path."""
+    from smm.brief import load_brief, save_brief
+    brief_path = tmp_path / "brief.yaml"
+    brief_path.write_text(FIX.read_text())
+    b = load_brief(brief_path)
+    b.compositor.speedup = speedup
+    save_brief(b, brief_path)
+    return brief_path
+
+
+def _stub_cutouts(n: int) -> list[Path]:
+    """Return n fake cutout paths without touching the filesystem."""
+    return [Path(f"c{i}.png") for i in range(n)]
+
+
+# ---------------------------------------------------------------------------
+# Task 5: render_brief speedup wiring tests
+# ---------------------------------------------------------------------------
+
+def test_render_brief_forwards_speedup_from_brief(tmp_path, monkeypatch):
+    """render_brief reads brief.compositor.speedup and forwards to compose."""
+    import smm.render_pipeline as rp
+    captured = {}
+
+    def _fake_compose(**kw):
+        captured.update(kw)
+        return kw["out"]
+
+    monkeypatch.setattr(rp, "compose", _fake_compose)
+    monkeypatch.setattr(rp, "matte_speaker", lambda **kw: None)
+    _patch_render_layers(monkeypatch, rp, tmp_path)
+    monkeypatch.setattr(
+        "pathlib.Path.glob",
+        lambda self, p: [Path(f"c{i}.png") for i in range(10)],
+    )
+    bp = _write_brief_with(tmp_path, speedup=1.5)
+    rp.render_brief(bp, tmp_path / "o.mp4",
+                    recolor_fn=lambda b, c, n: _stub_cutouts(n))
+    assert captured["speedup"] == 1.5
+
+
+def test_render_brief_speedup_override_beats_brief(tmp_path, monkeypatch):
+    """CLI override (speedup_override) takes precedence over the brief value."""
+    import smm.render_pipeline as rp
+    captured = {}
+    monkeypatch.setattr(rp, "compose",
+                        lambda **kw: captured.update(kw) or kw["out"])
+    monkeypatch.setattr(rp, "matte_speaker", lambda **kw: None)
+    _patch_render_layers(monkeypatch, rp, tmp_path)
+    monkeypatch.setattr(
+        "pathlib.Path.glob",
+        lambda self, p: [Path(f"c{i}.png") for i in range(10)],
+    )
+    bp = _write_brief_with(tmp_path, speedup=1.5)
+    rp.render_brief(bp, tmp_path / "o.mp4", speedup_override=1.25,
+                    recolor_fn=lambda b, c, n: _stub_cutouts(n))
+    assert captured["speedup"] == 1.25
+
+
+def test_render_brief_rejects_out_of_range_override(tmp_path, monkeypatch):
+    """Override bypasses validate_brief — render_brief itself must reject."""
+    import smm.render_pipeline as rp
+    monkeypatch.setattr(rp, "compose", lambda **kw: kw["out"])
+    monkeypatch.setattr(rp, "matte_speaker", lambda **kw: None)
+    _patch_render_layers(monkeypatch, rp, tmp_path)
+    monkeypatch.setattr(
+        "pathlib.Path.glob",
+        lambda self, p: [Path(f"c{i}.png") for i in range(10)],
+    )
+    bp = _write_brief_with(tmp_path, speedup=1.0)
+    with pytest.raises(RuntimeError, match="speedup must be in"):
+        rp.render_brief(bp, tmp_path / "o.mp4", speedup_override=3.0,
+                        recolor_fn=lambda b, c, n: _stub_cutouts(n))

@@ -173,6 +173,49 @@ For briefs without an outro, the split is skipped — `speaker_main_label = "{sp
 
 `compose()` receives `outro_clothes_overlays` and `outro_quiz_overlays` as non-None Path lists of length N when any outro state is present, or `None` when there is no outro. Non-outro states get sentinel `-1` in `FilterInputs.outro_clothes_idxs` / `outro_quiz_idxs` and contribute no `-i` to the argv.
 
+## Global reel speedup (ADR-016, 2026-05-19)
+
+`Brief.compositor.speedup: float = 1.0` — uniform retime of the composited reel. Default 1.0 means no behavior change. Domain `[1.0, 2.0]` (single `atempo` is exact only at ≤ 2.0; slow-down rejected).
+
+### The seam: post-process inside `build_compose_argv`
+
+The retime is applied **inside `build_compose_argv`, after `build_filter_complex` returns** and before `cmd` is constructed. `build_filter_complex`'s signature and output are never modified. When `speedup == 1.0` nothing is appended and no `-map` target changes — the emitted graph and argv are byte-identical to the pre-feature output, so all existing baseline fixtures stay green. This invariant is regression-guarded by `test_speedup_default_is_byte_identical_noop`.
+
+When `speedup != 1.0`:
+
+**Video** — append one filter consuming `[vout]` (the label already produced by the `last=True` overlay chain):
+```
+;[vout]setpts=PTS/{speedup}[voutspd]
+```
+Rewrite `-map "[vout]"` → `-map "[voutspd]"`.
+
+**Audio — two cases depending on SFX:**
+
+1. **SFX enabled** — `amix=...[aout]` exists in `fc`; argv already maps `-map "[aout]"`.
+   Append `;[aout]atempo={speedup}[aoutspd]`; rewrite map → `-map "[aoutspd]"`.
+
+2. **SFX disabled** — no audio filter exists in `fc`; argv maps the raw stream `-map "{bg_idx}:a:0"`.
+   Inject `;[{bg_idx}:a:0]atempo={speedup}[aoutspd]` into `fc` and rewrite the map → `-map "[aoutspd]"`.
+
+**Duration** — `-shortest` is sufficient; no `-t` is needed. Both mapped streams shrink by the same factor, so `-shortest` bounds the output correctly. Verified by the `RUN_FFMPEG=1` smoke: base 33.800 s → speedup=1.5 → 22.560 s (delta 27 ms).
+
+**Sync** — `setpts=PTS/S` (video) + `atempo=S` (audio) retime the entire composited output uniformly. SFX `adelay` values, transition `enable=` windows, and burned captions are baked into the chain before `[vout]`, so they compress proportionally and stay in A/V sync.
+
+### Validation
+
+`validate_brief` rejects `speedup > 2.0` and `speedup < 1.0` with a clear error. The `smm render --speedup` CLI override is additionally range-checked in `render_brief` because a CLI override bypasses `validate_brief` (which only sees the persisted brief value).
+
+### CLI surface
+
+- `smm render brief.yaml --speedup 1.25` — per-render override (does not persist).
+- `smm reel script.txt --speedup 1.25` — persisted into the generated `brief.yaml`; reproducible on re-render.
+
+### Scope
+
+Standard reel only. Format-2's hardcoded `SPEED = 1.25` constant (baked into its `filter_complex` pass) is deliberately left untouched — its frame-verified baselines depend on the exact constant.
+
+The mid-pipeline `audio_speedup` (atempo injected by `silence_trim`, stored in `Brief.source.artifacts.audio_speedup`) is superseded by this knob. Leave it at its default (`1.0`) for new work; it remains in the codebase for back-compat but is no longer recommended.
+
 ## Out of scope
 
 - Audio normalization on the SFX library (assume sources are already leveled).
