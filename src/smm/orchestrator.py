@@ -146,6 +146,7 @@ def _assemble_brief(
     quiz_clip_path: str | None = None,
     transitions: TransitionsConfig | None = None,
     sfx_enabled: bool = True,
+    speedup: float = 1.0,
 ) -> Brief:
     """Combine extraction output + source metadata into a final Brief.
 
@@ -213,6 +214,7 @@ def _assemble_brief(
             outro_template=outro_template,
             transitions=transitions if transitions is not None else _DEMO_TRANSITIONS,
             sfx=SfxConfig(enabled=sfx_enabled),
+            speedup=speedup,
         ),
         trim=trim,
         outro=extraction.outro,
@@ -345,6 +347,7 @@ def reel(
     quiz_clip_path: str | None = None,
     transition_style: str = DEFAULT_TRANSITION_STYLE,
     sfx_enabled: bool = True,
+    speedup: float = 1.0,
 ) -> Path:
     """End-to-end: text → reel.mp4.
 
@@ -548,6 +551,7 @@ def reel(
                 quiz_clip_path=quiz_clip_path,
                 transitions=_resolve_transition_style(transition_style),
                 sfx_enabled=sfx_enabled,
+                speedup=speedup,
             )
             save_brief(brief, brief_path)
             return brief

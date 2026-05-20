@@ -31,6 +31,7 @@ def reel_cmd(args: argparse.Namespace) -> int:
             quiz_clip_path=getattr(args, "quiz_clip", None),
             transition_style=getattr(args, "transition_style", "slides"),
             sfx_enabled=not getattr(args, "no_sfx", False),
+            speedup=getattr(args, "speedup", 1.0),
         )
     except OrchestratorError as e:
         print(f"error: {e}", file=sys.stderr)
