@@ -19,6 +19,7 @@ def render_cmd(args: argparse.Namespace) -> int:
             rebuild_matte=args.rebuild_matte,
             rebuild_overlays=args.rebuild_overlays,
             legacy_rng=args.legacy_rng,
+            speedup_override=args.speedup,
         )
     except FileNotFoundError as e:
         print(f"ERROR: {e}", file=sys.stderr)

@@ -19,6 +19,11 @@ def main(argv: list[str] | None = None) -> int:
     p_render.add_argument("--legacy-rng", action="store_true",
                           help="Use the legacy shared Random(42) cutout RNG "
                                "(reproduces the original POC byte-equivalent output)")
+    p_render.add_argument(
+        "--speedup", type=float, default=1.0,
+        help="Global reel speedup multiplier (1.0=off, max 2.0). "
+             "Overrides compositor.speedup in the brief for this render.",
+    )
 
     p_extract = sub.add_parser(
         "extract",
