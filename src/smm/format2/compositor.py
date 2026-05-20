@@ -29,6 +29,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from smm.format2.overlays import FORMAT2_LABEL_FONT_PATH
+
 _log = logging.getLogger(__name__)
 
 
@@ -585,6 +587,9 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
             parts.append(
                 f"[{prev_v}]drawtext=text='{line}':"
                 f"enable='between(t,{cue.enable_start},{cue.enable_end})':"
+                # Shared font with the reveal season labels (user ask
+                # 2026-05-20: "same font as counting summer/winter").
+                f"fontfile='{FORMAT2_LABEL_FONT_PATH}':"
                 f"fontcolor=white:bordercolor=black:borderw=4:"
                 f"fontsize={_CAPTION_FONT_SIZE}:"
                 f"x=(w-text_w)/2:y={y_expr}"

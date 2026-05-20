@@ -35,6 +35,18 @@ from smm.overlays.pantone_card import (
 CANVAS_W: int = 1080
 CANVAS_H: int = 1920
 
+# Bold font used by BOTH the baked season labels (Pillow) and the outro
+# burned captions (ffmpeg drawtext) — user ask 2026-05-20: "use same font
+# for later part of video as it is in counting summer/winter".
+# Arial Bold is shipped as a standalone .ttf on macOS and is visually
+# indistinguishable from Helvetica Bold (designed metric-compatible). The
+# Helvetica.ttc that the banner uses is a TrueType *Collection* whose bold
+# face can't be selected by ffmpeg drawtext, so we switch both layers to
+# this standalone bold TTF instead. Falls back to _font() if absent.
+FORMAT2_LABEL_FONT_PATH: str = (
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf"
+)
+
 # Collage phase: pip centred, reference size 324x576 (2026-05-19 user ask:
 # match reel_format_2.mp4). These document where the WS5 compositor lands
 # the pip; they must stay in lock-step with the collage PhaseSpec.pip_*.
@@ -148,6 +160,18 @@ def _font(size: int) -> ImageFont.FreeTypeFont:
     return _pick_font(FONT_BOLD_CANDIDATES, size, bold_idx=1)
 
 
+def _label_font(size: int) -> ImageFont.FreeTypeFont:
+    """Standalone bold TTF — shared with the ffmpeg drawtext layer.
+
+    See FORMAT2_LABEL_FONT_PATH docstring. Falls back to Helvetica.ttc bold
+    via _font() if the standalone .ttf isn't on disk.
+    """
+    try:
+        return ImageFont.truetype(FORMAT2_LABEL_FONT_PATH, size)
+    except (OSError, IOError):
+        return _font(size)
+
+
 # ---------------------------------------------------------------------------
 # Public renderers
 # ---------------------------------------------------------------------------
@@ -175,7 +199,9 @@ def render_reveal(
     # 1-px shadow preserved for legibility.
     draw = ImageDraw.Draw(canvas)
     label = season.lower()
-    font = _font(_REVEAL_LABEL_FONT_SIZE)
+    # Use the shared label font so the outro captions match it (user ask
+    # 2026-05-20).
+    font = _label_font(_REVEAL_LABEL_FONT_SIZE)
     bbox = draw.textbbox((0, 0), label, font=font)
     text_w = bbox[2] - bbox[0]
     text_h = bbox[3] - bbox[1]
