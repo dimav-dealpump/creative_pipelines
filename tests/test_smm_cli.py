@@ -60,6 +60,7 @@ def test_render_cmd_validates_brief(monkeypatch, tmp_path):
     args = Namespace(
         brief=str(bad), out=str(tmp_path / "out.mp4"),
         rebuild_matte=False, rebuild_overlays=False, legacy_rng=False,
+        speedup=1.0,
     )
     rc = render_cmd(args)
     assert rc != 0
@@ -118,8 +119,35 @@ def test_render_cmd_passes_brief_transition_s_to_compose(tmp_path, monkeypatch):
         rebuild_matte=False,
         rebuild_overlays=True,
         legacy_rng=False,
+        speedup=1.0,
     )
     cli_render.render_cmd(args)
     assert captured.get("transition_s") == 0.7, (
         f"compose() was called with transition_s={captured.get('transition_s')!r}, expected 0.7"
     )
+
+
+def test_render_parser_accepts_speedup():
+    import smm.cli_render as cr
+    captured = {}
+    orig = cr.render_cmd
+    cr.render_cmd = lambda a: captured.update(vars(a)) or 0
+    try:
+        from smm.cli import main as cli_main
+        cli_main(["render", "b.yaml", "-o", "o.mp4", "--speedup", "1.5"])
+    finally:
+        cr.render_cmd = orig
+    assert captured["speedup"] == 1.5
+
+
+def test_render_parser_speedup_defaults_to_one():
+    import smm.cli_render as cr
+    captured = {}
+    orig = cr.render_cmd
+    cr.render_cmd = lambda a: captured.update(vars(a)) or 0
+    try:
+        from smm.cli import main as cli_main
+        cli_main(["render", "b.yaml", "-o", "o.mp4"])
+    finally:
+        cr.render_cmd = orig
+    assert captured["speedup"] == 1.0

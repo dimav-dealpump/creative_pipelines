@@ -1236,6 +1236,41 @@ def test_reel_cli_audio_speedup_overrides_existing_brief(monkeypatch, tmp_path):
     )
 
 
+# -- Task 7: speedup persisted into brief.yaml ----------------------------------
+
+def _assemble_kwargs() -> dict:
+    """Minimum kwargs for _assemble_brief(), copied from test_assemble_brief_minimum_fields."""
+    from smm.extraction import ExtractionResult
+    from smm.brief import Half, Outro, Segment
+    segs = [
+        Segment(cue_range=[1, 1], base="red",
+                halves=[Half(contrast="black", adj="bold"),
+                        Half(contrast="cream", adj="elegant")]),
+    ]
+    outro = Outro(cue_range=[2, 2], text="FIND YOUR STYLE",
+                  cta_subtitle='COMMENT "QUIZ" → BIO')
+    er = ExtractionResult(segments=segs, outro=outro)
+    return dict(
+        script="Red and black is bold. FIND YOUR STYLE.",
+        avatar_id="abc", voice_id="xyz",
+        video_path=Path("/runs/x/source.mp4"),
+        srt_path=Path("/runs/x/source.srt"),
+        duration_s=12.5,
+        trim_result=None,
+        extraction=er,
+    )
+
+
+def test_assemble_brief_persists_speedup():
+    brief = _assemble_brief(**_assemble_kwargs(), speedup=1.5)
+    assert brief.compositor.speedup == 1.5
+
+
+def test_assemble_brief_speedup_defaults_to_one():
+    brief = _assemble_brief(**_assemble_kwargs())
+    assert brief.compositor.speedup == 1.0
+
+
 def test_reel_brief_records_actually_applied_trim_params(monkeypatch, tmp_path):
     """FB8 reproducibility: brief.yaml's trim block records the values that
     were actually fed to trim_silence, not hardcoded historical defaults.

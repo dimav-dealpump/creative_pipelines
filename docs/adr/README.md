@@ -31,3 +31,4 @@ Each ADR follows a fixed format:
 | [ADR-013](013-caption-hybrid-retrieval.md) | Dense-Caption Hybrid Retrieval | Accepted |
 | [ADR-014](014-script-aware-assembly.md) | Script-Aware Assembly (Option D) | Accepted |
 | [ADR-015](015-smm-palette-expansion.md) | SMM Palette Expansion + Synonyms Retirement | Accepted |
+| [ADR-016](016-smm-reel-speedup-graph-postprocess.md) | SMM standard-reel speedup as filter-graph post-process | Accepted |

@@ -135,6 +135,7 @@ class CompositorConfig:
     sfx: SfxConfig = field(default_factory=SfxConfig)
     transition_s: float = 0.6
     model_pool_size: int = 12  # FB3: per-segment cutout pool size; 4 are sampled.
+    speedup: float = 1.0  # Global reel speedup (opt-in). 1.0 = off (no retime).
     outro_template: OutroTemplateConfig = field(default_factory=OutroTemplateConfig)
 
 
@@ -192,6 +193,7 @@ def _brief_from_dict(d: dict) -> Brief:
         sfx=SfxConfig(**comp_d.get("sfx", {})),
         transition_s=float(comp_d.get("transition_s", 0.6)),
         model_pool_size=int(comp_d.get("model_pool_size", 12)),
+        speedup=float(comp_d.get("speedup", 1.0)),
         outro_template=OutroTemplateConfig(**ot_kwargs),
     )
     trim = TrimConfig(**d["trim"]) if d.get("trim") else None
@@ -241,6 +243,14 @@ def validate_brief(
 
     if not brief.segments:
         raise BriefValidationError("brief has no segments")
+
+    sp = brief.compositor.speedup
+    if not (1.0 <= sp <= 2.0):
+        raise BriefValidationError(
+            f"compositor.speedup must be in [1.0, 2.0]; got {sp!r} "
+            f"(values >2.0 exceed single-atempo exactness; <1.0 slow-down "
+            f"is out of scope)"
+        )
 
     n_cues = len(srt_cues)
 

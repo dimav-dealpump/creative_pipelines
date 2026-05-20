@@ -587,6 +587,7 @@ def build_compose_argv(
     fps: int = 25,
     sfx_paths: list[Path] | None = None,
     sfx_volume_db: float = -10.0,
+    speedup: float = 1.0,
 ) -> tuple[list[str], FilterInputs]:
     """Pure: build ffmpeg argv + matching FilterInputs.
 
@@ -729,12 +730,31 @@ def build_compose_argv(
         chroma_blend=ot.chroma_blend,
     )
 
+    # Global reel speedup (opt-in, default 1.0 = no-op so the emitted graph
+    # and argv stay byte-identical to the pre-feature output). Applied as a
+    # post-process on the assembled filter_complex + -map targets; never
+    # inside build_filter_complex (keeps all baseline fixtures green).
+    # Mirrors format-2's proven setpts=PTS/SPEED + atempo=SPEED mechanism.
+    v_map = "[vout]"
+    a_map = "[aout]" if sfx_paths else f"{bg_idx}:a:0"
+    if speedup != 1.0:
+        fc = fc + f";[vout]setpts=PTS/{speedup:g}[voutspd]"
+        v_map = "[voutspd]"
+        if sfx_paths:
+            # SFX on: [aout] (the amix) exists in fc — retime it.
+            fc = fc + f";[aout]atempo={speedup:g}[aoutspd]"
+        else:
+            # SFX off: no audio filter exists; audio is the raw bg stream.
+            # Inject an atempo so the retimed map target is valid.
+            fc = fc + f";[{bg_idx}:a:0]atempo={speedup:g}[aoutspd]"
+        a_map = "[aoutspd]"
+
     cmd = [
         "ffmpeg", "-y", "-loglevel", "error", "-stats",
         *args,
         "-filter_complex", fc,
-        "-map", "[vout]",
-        "-map", "[aout]" if sfx_paths else f"{bg_idx}:a:0",
+        "-map", v_map,
+        "-map", a_map,
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "fast",
         "-c:a", "aac", "-b:a", "192k",
         "-shortest",
@@ -759,6 +779,7 @@ def compose(
     blur_sigma: float = 24,
     fps: int = 25,
     sfx_dir: Path | None = None,
+    speedup: float = 1.0,
 ) -> Path:
     """Run the ffmpeg compositor for a Brief + per-element overlay PNGs.
 
@@ -795,6 +816,7 @@ def compose(
         sfx_paths=sfx_paths,
         sfx_volume_db=brief.compositor.sfx.volume_db,
         out=out, transition_s=transition_s, blur_sigma=blur_sigma, fps=fps,
+        speedup=speedup,
     )
     out.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(cmd, check=True)
