@@ -21,6 +21,15 @@ class CompositorError(RuntimeError):
     """Raised by compose() on configuration / library failures."""
 
 
+# FB7 outro template Phase A duration. The clothes_clip is a fixed 1.5 s
+# white-bg clothes flatlay; Phase B (chroma'd quiz) starts at `outro.start_s
+# + PHASE_A_DURATION_S`. (Referenced from the outro-captions filter where
+# we clip caption windows to the Phase B sub-range so no captions paint
+# during the clothes phase.) Defined as a constant rather than a brief
+# field because the clothes clip duration is fixed by the asset on disk.
+PHASE_A_DURATION_S: float = 1.5
+
+
 @dataclass(frozen=True)
 class FilterInputs:
     """Maps ffmpeg `-i` positions to filter-graph stream tags.
@@ -481,7 +490,7 @@ def build_filter_complex(
                 f":format=auto[{next_cur}]"
             )
             cur = next_cur
-    # → outro_quiz (Phase B: chroma-keyed quiz clip, bottom-left corner)
+    # → outro_quiz (Phase B: chroma-keyed quiz clip, top-left corner)
     #   No setpts prep — input timestamps already shifted by -itsoffset at argv level.
     #   Chain: ... → outro_clothes → quiz → speaker → cap → mr → vout
     if inputs.outro_quiz_idxs and any(idx >= 0 for idx in inputs.outro_quiz_idxs):
@@ -502,7 +511,7 @@ def build_filter_complex(
             next_cur = f"quiz_{i}"
             filters.append(
                 f"[{cur}][{quiz_in_tag}]"
-                f"overlay=x={corner_margin_px}:y=H-h-{corner_margin_px}"
+                f"overlay=x={corner_margin_px}:y={corner_margin_px}"
                 f":enable='between(t,{phase_b_start},{phase_b_end})'"
                 f":format=auto[{next_cur}]"
             )

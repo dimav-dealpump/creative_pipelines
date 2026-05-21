@@ -1105,7 +1105,7 @@ def test_build_filter_complex_phase_b_quiz_overlay_with_chromakey():
     """Outro state filter graph contains, for the quiz layer:
     - scale=iw*0.22:-2 (or W*0.22:-2)
     - chromakey=green:0.1:0.06 (or 0.10:0.06)
-    - overlay at x=32, y=H-h-32 (bottom-left, 32 px margin)
+    - overlay at x=32, y=32 (top-left, 32 px margin)
     - enable='between(t, 11.5, 11.5 + min(3.701, state_dur-1.5))'
     """
     from smm.compositor.ffmpeg_graph import build_filter_complex, FilterInputs
@@ -1143,8 +1143,8 @@ def test_build_filter_complex_phase_b_quiz_overlay_with_chromakey():
             or "chromakey=green:0.1:0.06" in graph), (
         f"chromakey not in graph:\n{graph}"
     )
-    # Bottom-left position: x=32, y=H-h-32
-    assert "overlay=x=32:y=H-h-32" in graph, f"x/y position not found in graph:\n{graph}"
+    # Top-left position: x=32, y=32
+    assert "overlay=x=32:y=32" in graph, f"x/y position not found in graph:\n{graph}"
     # Phase B enable window starts at 11.5
     assert "between(t,11.5," in graph, f"Phase B start window not in graph:\n{graph}"
     # Phase B end: min(3.701, 4.0-1.5) = 2.5 → 11.5 + 2.5 = 14.0
