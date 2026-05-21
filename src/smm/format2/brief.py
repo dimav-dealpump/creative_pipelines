@@ -94,6 +94,18 @@ class Format2CompositorConfig:
     reveal: RevealStyle = field(default_factory=RevealStyle)
     speaker_pip: SpeakerPipPlacements = field(default_factory=SpeakerPipPlacements)
     burned_captions: BurnedCaptionStyle = field(default_factory=BurnedCaptionStyle)
+    # Optional CTA tail (2026-05-20). When set, the orchestrator appends this
+    # clip to the composed reel after trimming the reel to CTA_CUT_S. The clip
+    # is a pre-baked crop of the format-1 outro (clothes flatlay + quiz card)
+    # — see scripts/build_format2_cta.sh. None = skip the append step (current
+    # behavior). Path is CWD-relative; validated by validate_brief().
+    cta_clip_path: Optional[str] = None
+    # Global playback speedup applied at the end of the compose ffmpeg pass.
+    # Mechanically identical to `SPEED` in compositor.py: setpts=PTS/speed on
+    # video + atempo=speed on audio. Default 1.25 matches the hardcoded SPEED
+    # constant so existing briefs are byte-identical (2026-05-21). Range
+    # [1.0, 2.0] — 1.0 = no speedup, atempo is exact up to 2.0.
+    speed: float = 1.25
 
 
 @dataclass
@@ -157,8 +169,18 @@ def _from_dict(data: dict, *, source: Path) -> Format2Brief:
         reveal=PipPlacement(**pip_raw.get("reveal", {"width_pct": 0.25, "anchor": "bottom_right"})),
     )
     caps = BurnedCaptionStyle(**(comp_raw.get("burned_captions") or {}))
+    cta_raw = comp_raw.get("cta_clip_path")
+    cta = str(cta_raw) if cta_raw else None
+    speed_raw = comp_raw.get("speed", 1.25)
+    try:
+        speed = float(speed_raw)
+    except (TypeError, ValueError) as e:
+        raise Format2BriefError(
+            f"{source}: compositor.speed must be a number; got {speed_raw!r}"
+        ) from e
     compositor = Format2CompositorConfig(
         collage=collage, reveal=reveal, speaker_pip=sp, burned_captions=caps,
+        cta_clip_path=cta, speed=speed,
     )
 
     return Format2Brief(
@@ -230,3 +252,18 @@ def validate_brief(brief: Format2Brief, *, require_matte: bool = True) -> None:
                 f"template.matte_path does not exist: {tm} — "
                 f"pass --rebuild-matte to generate"
             )
+
+    # 5. CTA clip (optional; only checked when non-None)
+    if brief.compositor.cta_clip_path is not None:
+        cta = Path(brief.compositor.cta_clip_path)
+        if not cta.is_file():
+            raise Format2BriefError(
+                f"compositor.cta_clip_path does not exist: {cta} — "
+                f"run scripts/build_format2_cta.sh to generate"
+            )
+
+    # 6. Global compositor speed must be in [1.0, 2.0] — atempo's exact range.
+    if not (1.0 <= brief.compositor.speed <= 2.0):
+        raise Format2BriefError(
+            f"compositor.speed must be in [1.0, 2.0]; got {brief.compositor.speed}"
+        )

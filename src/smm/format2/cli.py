@@ -22,6 +22,13 @@ from smm.paths import FORMAT2_MATTE_CACHE_DIR
 
 _log = logging.getLogger("smm.format2.cli")
 
+# Convention path for the pre-baked format-1 CTA tail. Positional-mode runs
+# (`smm format2 <name> <photo>`) auto-populate compositor.cta_clip_path with
+# this file when (a) the user didn't pass --cta-clip / --no-cta, and (b) the
+# file exists. The path is repo-root-relative; the CLI resolves it before the
+# existence check so it works from any CWD.
+DEFAULT_CTA_CLIP_PATH = "assets/smm/format2_cta.mp4"
+
 
 def add_subparser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentParser:
     """Register the `format2` subcommand on the given subparsers action."""
@@ -48,6 +55,21 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentPa
                    help="HeyGen speech-rate multiplier (1.0 = no change)")
     p.add_argument("--burn-captions", choices=("on", "off"), default=None,
                    help="Burn TikTok-style captions on cues 4-7 (default: on)")
+    # CTA tail controls (2026-05-21). For positional-mode runs we auto-pick
+    # DEFAULT_CTA_CLIP_PATH if present so `smm format2 <name> <photo>` matches
+    # the JL reel shape with zero brief authoring. --inputs mode is untouched
+    # — the brief author decides via compositor.cta_clip_path.
+    cta_grp = p.add_mutually_exclusive_group()
+    cta_grp.add_argument("--cta-clip", default=None,
+                         help=("Override CTA clip path. Positional mode also "
+                               "auto-defaults to assets/smm/format2_cta.mp4 "
+                               "when this is unset and the file exists."))
+    cta_grp.add_argument("--no-cta", action="store_true",
+                         help="Disable CTA append even if a default would apply")
+    p.add_argument("--speed", type=float, default=None,
+                   help=("Global post-compose speedup, in [1.0, 2.0]. "
+                         "Overrides brief.compositor.speed (default 1.25). "
+                         "atempo preserves pitch; bounds enforced by validate_brief."))
     return p
 
 
@@ -92,6 +114,21 @@ def format2_cmd(args: argparse.Namespace) -> int:
         brief.compositor.burned_captions.enabled = (args.burn_captions == "on")
     if args.run_dir is not None:
         brief.run_dir = args.run_dir
+
+    # CTA precedence (later wins): brief field <  positional convenience
+    # default  <  --cta-clip / --no-cta. --inputs mode skips the convenience
+    # default — the brief author already decided.
+    if args.no_cta:
+        brief.compositor.cta_clip_path = None
+    elif args.cta_clip is not None:
+        brief.compositor.cta_clip_path = args.cta_clip
+    elif not args.inputs and brief.compositor.cta_clip_path is None:
+        if Path(DEFAULT_CTA_CLIP_PATH).is_file():
+            brief.compositor.cta_clip_path = DEFAULT_CTA_CLIP_PATH
+
+    # --speed wins over brief.compositor.speed. validate_brief bounds-checks.
+    if args.speed is not None:
+        brief.compositor.speed = args.speed
 
     # Validate. require_matte=False unconditionally: the matte is a generated
     # artifact (orchestrator stage C, matte_template — always invoked, sha-keyed

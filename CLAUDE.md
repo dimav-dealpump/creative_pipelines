@@ -58,6 +58,12 @@ python -m smm reel script.txt -o reel.mp4 [--speedup 1.25]   # full: HeyGen → 
 python -m smm render-source script.txt -o run_dir/            # HeyGen + silence trim only
 python -m smm extract script.txt source.srt -o brief.yaml
 python -m smm render brief.yaml -o reel.mp4 [--rebuild-matte] [--rebuild-overlays] [--speedup 1.25]
+
+# --- SMM format-2 (per-celebrity seasonal reels) ---
+python -m smm format2 "Name" path/to/photo.jpg -o output/name_reel.mp4   # positional: auto-uses assets/smm/format2_cta.mp4 if present
+python -m smm format2 "Name" path/to/photo.jpg -o out.mp4 --cta-clip assets/smm/format2_cta_indigo.mp4   # swap CTA variant
+python -m smm format2 "Name" path/to/photo.jpg -o out.mp4 --no-cta --speed 1.2   # skip CTA, retime to 1.2×
+python -m smm format2 --inputs brief.yaml -o out.mp4 [--run-dir DIR] [--speed FLOAT]   # full brief control
 ```
 
 `make` targets and Docker variants are in `Makefile`. `docker-entrypoint.sh` runs `AssetDatabase.migrate()` before each container command.
@@ -151,6 +157,7 @@ eval/alignment/             # offline eval harness for FAST vs ALIGNED tier
 - **ADR-014** — script-aware assembly (pre-TTS rewrite of weakly-covered segments). Default OFF.
 - **ADR-015** — SMM palette expansion (curated 29 → ~1037 colors, synonyms retired).
 - **ADR-016** — SMM standard-reel speedup as filter-graph post-process. `compositor.speedup` (default 1.0, range [1.0, 2.0]) is the **recommended** speedup mechanism: applied inside `build_compose_argv` after `build_filter_complex` returns, so video + audio + captions + SFX + transitions all retime uniformly in one ffmpeg pass with no second re-encode and no quality loss. The 1.0 default is byte-identical to the pre-feature output — all existing baselines stay green. The earlier `audio_speedup` field (mid-pipeline `atempo` injected by `silence_trim`) is superseded by this knob; leave it at its default (1.0) for new work.
+- **ADR-017** — SMM format-2 reel speed as a per-brief field. `compositor.speed` (default 1.25, range [1.0, 2.0]) promotes the previously-hardcoded `SPEED` constant in `src/smm/format2/compositor.py` to a YAML knob, with a CLI override `--speed FLOAT`. The 1.25 default reproduces every previously-shipped format-2 baseline. Format-2 + format-1 keep distinct field names (`speed` vs `speedup`) because their defaults differ and unifying would imply the 1.25 is a knob to disable rather than the user-validated reference reel.
 
 ## Test gates
 

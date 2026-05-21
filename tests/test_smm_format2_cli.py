@@ -149,6 +149,8 @@ def _make_args(**kw) -> _argparse.Namespace:
         name=None, photo=None, inputs=None, out="/tmp/out.mp4",
         run_dir=None, no_cache=False, rebuild_matte=False,
         look_id=None, voice_id=None, heygen_speed=None, burn_captions=None,
+        # CTA + speed flags (2026-05-21).
+        cta_clip=None, no_cta=False, speed=None,
     )
     defaults.update(kw)
     return _argparse.Namespace(**defaults)
@@ -293,3 +295,159 @@ def test_format2_init_exposes_ws5_names():
     assert not missing, f"format2.__all__ missing WS5 names: {sorted(missing)}"
     for name in expected:
         assert hasattr(f2, name), f"smm.format2 missing attribute {name!r}"
+
+
+# ---------------------------------------------------------------------------
+# CTA + speed flags (2026-05-21)
+# ---------------------------------------------------------------------------
+
+def _patch_reel(monkeypatch, out: Path) -> mock.Mock:
+    """Stub the orchestrator.reel call so format2_cmd dispatches without I/O."""
+    fake = mock.Mock(return_value=out.resolve())
+    monkeypatch.setattr("smm.format2.cli.reel", fake)
+    return fake
+
+
+def _photo_at(tmp_path) -> Path:
+    photo = tmp_path / "p.jpg"
+    from PIL import Image
+    Image.new("RGB", (1, 1)).save(photo)
+    return photo
+
+
+def test_cta_clip_flag_overrides_brief_field(tmp_path, monkeypatch):
+    """--cta-clip wins over whatever the brief default would be."""
+    from smm.format2.cli import format2_cmd
+    photo = _photo_at(tmp_path)
+    out = tmp_path / "out.mp4"
+    cta = tmp_path / "my_cta.mp4"
+    cta.write_bytes(b"x")  # existence-only — validate_brief checks is_file()
+    fake_reel = _patch_reel(monkeypatch, out)
+
+    args = _make_args(name="N", photo=str(photo), out=str(out),
+                      rebuild_matte=True, cta_clip=str(cta))
+    rc = format2_cmd(args)
+    assert rc == 0
+    brief_passed = fake_reel.call_args.args[0]
+    assert brief_passed.compositor.cta_clip_path == str(cta)
+
+
+def test_no_cta_flag_disables_cta_even_when_default_exists(
+    tmp_path, monkeypatch,
+):
+    """--no-cta wins over the convenience default + explicit --cta-clip."""
+    from smm.format2.cli import format2_cmd
+    photo = _photo_at(tmp_path)
+    out = tmp_path / "out.mp4"
+    # Pretend the default CTA exists.
+    default_cta = tmp_path / "format2_cta.mp4"
+    default_cta.write_bytes(b"x")
+    monkeypatch.setattr(
+        "smm.format2.cli.DEFAULT_CTA_CLIP_PATH", str(default_cta),
+    )
+    fake_reel = _patch_reel(monkeypatch, out)
+
+    args = _make_args(name="N", photo=str(photo), out=str(out),
+                      rebuild_matte=True, no_cta=True)
+    rc = format2_cmd(args)
+    assert rc == 0
+    brief_passed = fake_reel.call_args.args[0]
+    assert brief_passed.compositor.cta_clip_path is None
+
+
+def test_positional_mode_auto_picks_default_cta_when_present(
+    tmp_path, monkeypatch,
+):
+    """Bare positional run auto-populates cta_clip_path if the default exists."""
+    from smm.format2.cli import format2_cmd
+    photo = _photo_at(tmp_path)
+    out = tmp_path / "out.mp4"
+    default_cta = tmp_path / "format2_cta.mp4"
+    default_cta.write_bytes(b"x")
+    monkeypatch.setattr(
+        "smm.format2.cli.DEFAULT_CTA_CLIP_PATH", str(default_cta),
+    )
+    fake_reel = _patch_reel(monkeypatch, out)
+
+    args = _make_args(name="N", photo=str(photo), out=str(out),
+                      rebuild_matte=True)
+    rc = format2_cmd(args)
+    assert rc == 0
+    brief_passed = fake_reel.call_args.args[0]
+    assert brief_passed.compositor.cta_clip_path == str(default_cta)
+
+
+def test_positional_mode_no_default_when_file_missing(
+    tmp_path, monkeypatch,
+):
+    """If the convention path doesn't exist, leave cta_clip_path as None."""
+    from smm.format2.cli import format2_cmd
+    photo = _photo_at(tmp_path)
+    out = tmp_path / "out.mp4"
+    missing = tmp_path / "does_not_exist.mp4"  # not written
+    monkeypatch.setattr(
+        "smm.format2.cli.DEFAULT_CTA_CLIP_PATH", str(missing),
+    )
+    fake_reel = _patch_reel(monkeypatch, out)
+
+    args = _make_args(name="N", photo=str(photo), out=str(out),
+                      rebuild_matte=True)
+    rc = format2_cmd(args)
+    assert rc == 0
+    brief_passed = fake_reel.call_args.args[0]
+    assert brief_passed.compositor.cta_clip_path is None
+
+
+def test_inputs_mode_does_not_auto_apply_default_cta(
+    tmp_path, monkeypatch,
+):
+    """--inputs run respects the brief's cta_clip_path (None) — convenience
+    default only fires for positional mode where the user can't author one."""
+    from smm.format2.cli import format2_cmd
+    photo = _photo_at(tmp_path)
+    template = tmp_path / "t.mp4"; template.write_bytes(b"x")
+    srt = tmp_path / "t.srt"; srt.write_text(_FAKE_SRT_FOR_CLI)
+    matte = tmp_path / "m.mov"; matte.write_bytes(b"x")
+    out = tmp_path / "out.mp4"
+    inputs = _make_inputs_yaml(tmp_path, photo, template, srt, matte)
+    default_cta = tmp_path / "format2_cta.mp4"
+    default_cta.write_bytes(b"x")  # exists, but inputs-mode ignores it.
+    monkeypatch.setattr(
+        "smm.format2.cli.DEFAULT_CTA_CLIP_PATH", str(default_cta),
+    )
+    fake_reel = _patch_reel(monkeypatch, out)
+
+    args = _make_args(inputs=str(inputs), out=str(out), rebuild_matte=True)
+    rc = format2_cmd(args)
+    assert rc == 0
+    brief_passed = fake_reel.call_args.args[0]
+    assert brief_passed.compositor.cta_clip_path is None
+
+
+def test_speed_flag_overrides_brief_default(tmp_path, monkeypatch):
+    """--speed updates brief.compositor.speed before dispatch."""
+    from smm.format2.cli import format2_cmd
+    photo = _photo_at(tmp_path)
+    out = tmp_path / "out.mp4"
+    fake_reel = _patch_reel(monkeypatch, out)
+
+    args = _make_args(name="N", photo=str(photo), out=str(out),
+                      rebuild_matte=True, speed=1.2)
+    rc = format2_cmd(args)
+    assert rc == 0
+    brief_passed = fake_reel.call_args.args[0]
+    assert brief_passed.compositor.speed == pytest.approx(1.2)
+
+
+def test_speed_out_of_range_rejected_by_validate(tmp_path, monkeypatch):
+    """--speed=3.0 fails validate_brief; CLI returns 1 with brief error."""
+    from smm.format2.cli import format2_cmd
+    photo = _photo_at(tmp_path)
+    out = tmp_path / "out.mp4"
+    fake_reel = _patch_reel(monkeypatch, out)
+
+    args = _make_args(name="N", photo=str(photo), out=str(out),
+                      rebuild_matte=True, speed=3.0)
+    rc = format2_cmd(args)
+    assert rc == 1
+    fake_reel.assert_not_called()

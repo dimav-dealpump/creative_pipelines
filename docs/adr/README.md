@@ -32,3 +32,4 @@ Each ADR follows a fixed format:
 | [ADR-014](014-script-aware-assembly.md) | Script-Aware Assembly (Option D) | Accepted |
 | [ADR-015](015-smm-palette-expansion.md) | SMM Palette Expansion + Synonyms Retirement | Accepted |
 | [ADR-016](016-smm-reel-speedup-graph-postprocess.md) | SMM standard-reel speedup as filter-graph post-process | Accepted |
+| [ADR-017](017-smm-format2-speed-brief-field.md) | SMM format-2 reel speed as a per-brief field | Accepted |

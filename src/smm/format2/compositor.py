@@ -289,6 +289,11 @@ def compose_reel(
     # 2. Duration of the spliced video drives -t.
     duration_s = _probe_duration_s(spliced_p)
 
+    # Per-brief speedup overrides the module-level SPEED default. Validated to
+    # [1.0, 2.0] in validate_brief; getattr keeps test fixtures (or hand-built
+    # configs predating the field) working by falling back to the constant.
+    speed = float(getattr(brief.compositor, "speed", SPEED))
+
     # 3. Caption cues: cues 4-7 if enabled, else empty list.
     captions: list[CaptionCue] = []
     if getattr(brief.compositor.burned_captions, "enabled", True):
@@ -301,12 +306,18 @@ def compose_reel(
                 ))
 
     # 4. Build filter_complex and ffmpeg argv.
-    fc = _build_filter_complex(captions=captions)
+    fc = _build_filter_complex(captions=captions, speed=speed)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = out_p.with_suffix(out_p.suffix + ".tmp")
 
     argv = [
         "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        # `-loglevel error` does NOT silence the libx264/aac `-stats` lines
+        # that ffmpeg emits to stderr while encoding. Under capture_output=True
+        # those still flow into a PIPE whose ~64 KB buffer fills and deadlocks
+        # the child waiting for a reader — visible as ffmpeg at 0% CPU with
+        # tmp output growing at ~10 KB/s (real diagnosis 2026-05-21).
+        "-nostats",
         "-i", str(spliced_p),
         "-i", str(matte_p),
         # Image overlays are looped: a plain `-i image.png` is a single
@@ -325,8 +336,8 @@ def compose_reel(
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium",
         "-c:a", "aac", "-b:a", "192k",
         "-r", str(OUTPUT_FPS),
-        # Speed-up shortens the reel: bound output to input / SPEED.
-        "-t", f"{duration_s / SPEED}",
+        # Speed-up shortens the reel: bound output to input / speed.
+        "-t", f"{duration_s / speed}",
         "-f", "mp4",
         str(tmp_out),
     ]
@@ -334,7 +345,7 @@ def compose_reel(
     _log.info("compose_reel: spliced=%s -> %s (dur=%.3fs, %d captions)",
               spliced_p, out_p, duration_s, len(captions))
     try:
-        subprocess.run(argv, capture_output=True, text=True, check=True, timeout=600)
+        subprocess.run(argv, capture_output=True, text=True, check=True, timeout=1200)
     except (subprocess.SubprocessError, OSError) as e:
         if tmp_out.exists():
             try:
@@ -342,6 +353,152 @@ def compose_reel(
             except OSError:
                 pass
         raise Format2ComposeError(f"ffmpeg compose failed for {out_p}: {e}") from e
+
+    try:
+        os.replace(tmp_out, out_p)
+    except OSError as e:
+        if tmp_out.exists():
+            try:
+                tmp_out.unlink()
+            except OSError:
+                pass
+        raise Format2ComposeError(
+            f"failed to rename {tmp_out} -> {out_p}: {e}"
+        ) from e
+    return out_p.resolve()
+
+
+# ---------------------------------------------------------------------------
+# CTA append — 2026-05-20
+# ---------------------------------------------------------------------------
+#
+# Second ffmpeg pass that runs AFTER compose_reel. It trims the rendered
+# reel at CTA_CUT_S and concatenates a pre-baked CTA clip (see
+# scripts/build_format2_cta.sh + assets/smm/format2_cta.mp4). Decoupled from
+# compose_reel for a small blast radius: the existing filter_complex
+# (alphaextract, 5-way split, 6 phases, drawtext, setpts/atempo) is
+# untouched, and the feature is trivially disabled by omitting
+# brief.compositor.cta_clip_path.
+#
+# CLAUDE.md hard rule 2 ("one filter_complex pass") is about not letting
+# Python touch frames per-clip; it does not forbid an additional ffmpeg-
+# driven step. The compose_reel filter_complex is still one pass; this is
+# a separate, gated, single-ffmpeg-invocation post-process.
+
+CTA_CUT_S: float = 14.0
+"""Trim the format-2 reel at this output-timeline second before appending
+the CTA clip. The reel after compose_reel is on the output (sped-up)
+timeline, so 14.0 here means 14.0 s of the final mp4 — no SPEED conversion
+needed."""
+
+
+def _build_cta_filter_complex(*, cut_s: float) -> str:
+    """One-graph trim-and-concat for append_cta.
+
+    Reel = input 0 (sped-up output of compose_reel). CTA = input 1. We trim
+    both video and audio of input 0 at `cut_s` (which is already in the
+    output timeline), pull input 1's full duration, and concat the two pairs
+    into a single A+V stream.
+
+    setpts=PTS-STARTPTS / asetpts=PTS-STARTPTS reset the trimmed-segment
+    PTS to 0 so the concat filter sees both inputs starting at the same
+    PTS baseline (concat requires that explicitly).
+    """
+    return (
+        f"[0:v]trim=end={cut_s},setpts=PTS-STARTPTS[v0];"
+        f"[0:a]atrim=end={cut_s},asetpts=PTS-STARTPTS[a0];"
+        f"[1:v]setpts=PTS-STARTPTS[v1];"
+        f"[1:a]asetpts=PTS-STARTPTS[a1];"
+        f"[v0][a0][v1][a1]concat=n=2:v=1:a=1[v_out][a_out]"
+    )
+
+
+def append_cta(
+    *,
+    reel_path: Path,
+    cta_path: Path,
+    cut_s: float = CTA_CUT_S,
+    out_path: Path,
+) -> Path:
+    """Trim `reel_path` to `cut_s` and concatenate `cta_path`.
+
+    One ffmpeg call. Writes atomically via `out_path.tmp` + os.replace. It
+    is safe to pass `out_path == reel_path` — the tmp file is the buffer.
+
+    Args:
+        reel_path: input reel (typically the output of compose_reel).
+        cta_path:  pre-baked CTA clip (assets/smm/format2_cta.mp4).
+        cut_s:     trim the reel at this many seconds of output time.
+        out_path:  where the concatenated reel lands.
+
+    Returns:
+        Absolute path to the concatenated reel.
+
+    Raises:
+        Format2ComposeError on missing inputs, reel-shorter-than-cut,
+        ffprobe failure, ffmpeg failure, or atomic-rename failure.
+    """
+    reel_p = Path(reel_path)
+    cta_p = Path(cta_path)
+    out_p = Path(out_path)
+
+    if not reel_p.is_file():
+        raise Format2ComposeError(f"reel does not exist: {reel_p}")
+    if not cta_p.is_file():
+        raise Format2ComposeError(f"cta clip does not exist: {cta_p}")
+
+    # Sanity checks — fail loud rather than silently emit a malformed reel.
+    reel_duration = _probe_duration_s(reel_p)
+    cta_duration = _probe_duration_s(cta_p)
+    if reel_duration < cut_s + 0.1:
+        raise Format2ComposeError(
+            f"reel duration {reel_duration:.3f}s is shorter than "
+            f"cut_s={cut_s}s + 0.1s safety; refusing to render a near-empty cut"
+        )
+    if cta_duration < 1.0:
+        raise Format2ComposeError(
+            f"cta clip duration {cta_duration:.3f}s is < 1.0s — sanity check failed"
+        )
+
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    tmp_out = out_p.with_suffix(out_p.suffix + ".tmp")
+    fc = _build_cta_filter_complex(cut_s=cut_s)
+
+    argv = [
+        "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        # `-loglevel error` does NOT silence the libx264/aac `-stats` lines
+        # that ffmpeg emits to stderr while encoding. Under capture_output=True
+        # those still flow into a PIPE whose ~64 KB buffer fills and deadlocks
+        # the child waiting for a reader — visible as ffmpeg at 0% CPU with
+        # tmp output growing at ~10 KB/s (real diagnosis 2026-05-21).
+        "-nostats",
+        "-i", str(reel_p),
+        "-i", str(cta_p),
+        "-filter_complex", fc,
+        "-map", "[v_out]", "-map", "[a_out]",
+        # Match compose_reel's output spec so the seam is encode-clean.
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium",
+        "-c:a", "aac", "-b:a", "192k",
+        "-r", str(OUTPUT_FPS),
+        # Explicit muxer — `.mp4.tmp` is not auto-detected (same bug
+        # silence_trim hit; see sub-spec 03 fixup).
+        "-f", "mp4",
+        str(tmp_out),
+    ]
+
+    _log.info(
+        "append_cta: reel=%s (%.3fs) + cta=%s (%.3fs) -> %s (cut_s=%.2f)",
+        reel_p, reel_duration, cta_p, cta_duration, out_p, cut_s,
+    )
+    try:
+        subprocess.run(argv, capture_output=True, text=True, check=True, timeout=1200)
+    except (subprocess.SubprocessError, OSError) as e:
+        if tmp_out.exists():
+            try:
+                tmp_out.unlink()
+            except OSError:
+                pass
+        raise Format2ComposeError(f"ffmpeg append_cta failed for {out_p}: {e}") from e
 
     try:
         os.replace(tmp_out, out_p)
@@ -399,7 +556,7 @@ class CaptionCue:
     enable_end: float    # cue end in seconds
 
 
-def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
+def _build_filter_complex(*, captions: list["CaptionCue"], speed: float = SPEED) -> str:
     """Build the full filter_complex string for compose_reel.
 
     Caller is responsible for pre-escaping caption text via
@@ -604,9 +761,11 @@ def _build_filter_complex(*, captions: list["CaptionCue"]) -> str:
         # input label.
         parts.append(f"[{prev_v}]null[v_comp]")
 
-    # Global speed-up: retime the fully composited video + audio by SPEED so
-    # every phase, fade and caption window scales uniformly and stays in
-    # A/V sync. setpts drops PTS; atempo preserves pitch.
-    parts.append(f"[v_comp]setpts=PTS/{SPEED}[v_final]")
-    parts.append(f"[0:a]atempo={SPEED}[out_a]")
+    # Global speed-up: retime the fully composited video + audio by `speed`
+    # so every phase, fade and caption window scales uniformly and stays in
+    # A/V sync. setpts drops PTS; atempo preserves pitch. Defaults to the
+    # SPEED module constant when the caller doesn't override (preserves the
+    # historical 1.25× output for callers that haven't been updated).
+    parts.append(f"[v_comp]setpts=PTS/{speed}[v_final]")
+    parts.append(f"[0:a]atempo={speed}[out_a]")
     return ";".join(parts)

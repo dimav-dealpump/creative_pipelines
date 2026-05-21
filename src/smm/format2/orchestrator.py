@@ -159,6 +159,7 @@ def _attach_run_log(run_dir: Path):
 from smm.format2.brief import Format2Brief, save_brief, validate_brief  # noqa: E402
 from smm.format2.compositor import (  # noqa: E402
     NAME_CLIP_SCRIPT,
+    append_cta,
     compose_reel,
 )
 from smm.format2.matte_cache import matte_template  # noqa: E402
@@ -334,8 +335,31 @@ def reel(
                 brief=brief, srt_cues=srt_cues, out_path=out_path,
             )
 
-        _run_stage(
+        compose_result = _run_stage(
             name="compose", artifacts=compose_artifacts, run_dir=run_dir,
             no_cache=no_cache, fn=stage_compose,
         )
+
+        # ---- Stage G: cta_append (optional) -----------------------------------
+        # Append the format-1 CTA tail to the just-rendered reel. Only runs
+        # when (a) the brief opted in via compositor.cta_clip_path AND (b)
+        # stage F actually ran this invocation — i.e. compose_result is not
+        # None. If stage F was skipped (out_path already up to date), the
+        # existing on-disk reel already had the CTA appended on a previous
+        # run, so this stage is also skipped. Editing the brief touches
+        # brief.yaml mtime, which forces stage F to re-run via the mtime
+        # gate above, which transitively makes stage G run again.
+        if brief.compositor.cta_clip_path is not None and compose_result is not None:
+            cta_path = Path(brief.compositor.cta_clip_path)
+
+            def stage_cta_append():
+                return append_cta(
+                    reel_path=out_path, cta_path=cta_path, out_path=out_path,
+                )
+
+            _run_stage(
+                name="cta_append", artifacts=[], run_dir=run_dir,
+                no_cache=no_cache, fn=stage_cta_append,
+            )
+
         return out_path

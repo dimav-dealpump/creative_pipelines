@@ -718,3 +718,191 @@ def test_probe_duration_s_returns_float(tmp_path, monkeypatch):
     p = tmp_path / "x.mp4"
     p.write_bytes(b"\x00")
     assert _probe_duration_s(p) == 23.88
+
+
+# ---------------------------------------------------------------------------
+# append_cta (2026-05-20)
+# ---------------------------------------------------------------------------
+
+from smm.format2.compositor import (  # noqa: E402
+    CTA_CUT_S,
+    _build_cta_filter_complex,
+    append_cta,
+)
+
+
+def _make_cta_inputs(tmp_path: Path):
+    reel = tmp_path / "reel.mp4"
+    reel.write_bytes(b"\x00")
+    cta = tmp_path / "cta.mp4"
+    cta.write_bytes(b"\x00")
+    out = tmp_path / "reel_with_cta.mp4"
+    return reel, cta, out
+
+
+def test_cta_cut_s_default_is_14_seconds():
+    """The user-facing contract: format-2 keeps its first 14s, then CTA appended."""
+    assert CTA_CUT_S == 14.0
+
+
+def test_build_cta_filter_complex_contains_trim_atrim_concat():
+    fc = _build_cta_filter_complex(cut_s=14.0)
+    # Trim both A and V of the reel at cut_s.
+    assert "trim=end=14.0" in fc
+    assert "atrim=end=14.0" in fc
+    # Reset PTS on both halves so concat sees a clean baseline.
+    assert "setpts=PTS-STARTPTS" in fc
+    assert "asetpts=PTS-STARTPTS" in fc
+    # Two pairs (v0/a0/v1/a1) concatenated into a single A/V pair.
+    assert "concat=n=2:v=1:a=1" in fc
+    assert "[v_out]" in fc and "[a_out]" in fc
+
+
+def test_build_cta_filter_complex_honors_custom_cut_s():
+    fc = _build_cta_filter_complex(cut_s=8.5)
+    assert "trim=end=8.5" in fc
+    assert "atrim=end=8.5" in fc
+
+
+def test_append_cta_returns_resolved_out_path(tmp_path):
+    reel, cta, out = _make_cta_inputs(tmp_path)
+    # Reel must be longer than cut_s + 0.1s; cta must be >= 1s.
+    durations = {str(reel.resolve()): 19.16, str(cta.resolve()): 5.60}
+    with mock.patch(
+        "smm.format2.compositor._probe_duration_s",
+        side_effect=lambda p: durations[str(Path(p).resolve())],
+    ), mock.patch(
+        "smm.format2.compositor.subprocess.run"
+    ) as run_mock, mock.patch(
+        "smm.format2.compositor.os.replace"
+    ) as replace_mock:
+        run_mock.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        result = append_cta(reel_path=reel, cta_path=cta, out_path=out)
+    assert result == out.resolve()
+    replace_mock.assert_called_once()
+
+
+def test_append_cta_argv_has_two_inputs_and_concat_filter(tmp_path):
+    reel, cta, out = _make_cta_inputs(tmp_path)
+    durations = {str(reel.resolve()): 19.16, str(cta.resolve()): 5.60}
+    with mock.patch(
+        "smm.format2.compositor._probe_duration_s",
+        side_effect=lambda p: durations[str(Path(p).resolve())],
+    ), mock.patch(
+        "smm.format2.compositor.subprocess.run"
+    ) as run_mock, mock.patch(
+        "smm.format2.compositor.os.replace"
+    ):
+        run_mock.return_value = mock.Mock(returncode=0)
+        append_cta(reel_path=reel, cta_path=cta, out_path=out)
+    argv = run_mock.call_args.args[0]
+    assert argv.count("-i") == 2
+    assert str(reel) in argv and str(cta) in argv
+    # Filter graph carries the concat
+    fc_idx = argv.index("-filter_complex")
+    assert "concat=n=2:v=1:a=1" in argv[fc_idx + 1]
+    # Map the final labels.
+    assert "[v_out]" in argv and "[a_out]" in argv
+    # Codec params match compose_reel.
+    assert "-c:v" in argv and argv[argv.index("-c:v") + 1] == "libx264"
+    assert "-c:a" in argv and argv[argv.index("-c:a") + 1] == "aac"
+    assert "-r" in argv and argv[argv.index("-r") + 1] == "25"
+
+
+def test_append_cta_writes_to_tmp_then_replaces(tmp_path):
+    """Atomic write contract identical to compose_reel: <out>.tmp + os.replace."""
+    reel, cta, out = _make_cta_inputs(tmp_path)
+    durations = {str(reel.resolve()): 19.16, str(cta.resolve()): 5.60}
+    with mock.patch(
+        "smm.format2.compositor._probe_duration_s",
+        side_effect=lambda p: durations[str(Path(p).resolve())],
+    ), mock.patch(
+        "smm.format2.compositor.subprocess.run"
+    ) as run_mock, mock.patch(
+        "smm.format2.compositor.os.replace"
+    ) as replace_mock:
+        run_mock.return_value = mock.Mock(returncode=0)
+        append_cta(reel_path=reel, cta_path=cta, out_path=out)
+    argv = run_mock.call_args.args[0]
+    assert argv[-1] == str(out) + ".tmp"
+    # `-f mp4` is required because `.mp4.tmp` is not auto-detected (silence_trim
+    # hit the same bug; sub-spec 03 fixup).
+    assert "-f" in argv and argv[argv.index("-f") + 1] == "mp4"
+    src, dst = replace_mock.call_args.args
+    assert str(src) == str(out) + ".tmp"
+    assert str(dst) == str(out)
+
+
+def test_append_cta_supports_in_place_overwrite(tmp_path):
+    """`reel_path == out_path` must work — orchestrator overwrites the reel."""
+    reel, cta, _ = _make_cta_inputs(tmp_path)
+    durations = {str(reel.resolve()): 19.16, str(cta.resolve()): 5.60}
+    with mock.patch(
+        "smm.format2.compositor._probe_duration_s",
+        side_effect=lambda p: durations[str(Path(p).resolve())],
+    ), mock.patch(
+        "smm.format2.compositor.subprocess.run"
+    ) as run_mock, mock.patch(
+        "smm.format2.compositor.os.replace"
+    ):
+        run_mock.return_value = mock.Mock(returncode=0)
+        result = append_cta(reel_path=reel, cta_path=cta, out_path=reel)
+    assert result == reel.resolve()
+    # The .tmp buffer is what ffmpeg writes; os.replace moves it onto the input.
+    argv = run_mock.call_args.args[0]
+    assert argv[-1] == str(reel) + ".tmp"
+
+
+def test_append_cta_missing_reel_raises(tmp_path):
+    _, cta, out = _make_cta_inputs(tmp_path)
+    missing = tmp_path / "no_such_reel.mp4"
+    with pytest.raises(Format2ComposeError, match="reel does not exist"):
+        append_cta(reel_path=missing, cta_path=cta, out_path=out)
+
+
+def test_append_cta_missing_cta_raises(tmp_path):
+    reel, _, out = _make_cta_inputs(tmp_path)
+    missing = tmp_path / "no_such_cta.mp4"
+    with pytest.raises(Format2ComposeError, match="cta clip does not exist"):
+        append_cta(reel_path=reel, cta_path=missing, out_path=out)
+
+
+def test_append_cta_rejects_reel_shorter_than_cut(tmp_path):
+    reel, cta, out = _make_cta_inputs(tmp_path)
+    # Reel only 10s — less than the 14s default cut.
+    durations = {str(reel.resolve()): 10.0, str(cta.resolve()): 5.60}
+    with mock.patch(
+        "smm.format2.compositor._probe_duration_s",
+        side_effect=lambda p: durations[str(Path(p).resolve())],
+    ):
+        with pytest.raises(Format2ComposeError, match="shorter than"):
+            append_cta(reel_path=reel, cta_path=cta, out_path=out)
+
+
+def test_append_cta_rejects_tiny_cta(tmp_path):
+    reel, cta, out = _make_cta_inputs(tmp_path)
+    durations = {str(reel.resolve()): 19.16, str(cta.resolve()): 0.5}
+    with mock.patch(
+        "smm.format2.compositor._probe_duration_s",
+        side_effect=lambda p: durations[str(Path(p).resolve())],
+    ):
+        with pytest.raises(Format2ComposeError, match="< 1.0s"):
+            append_cta(reel_path=reel, cta_path=cta, out_path=out)
+
+
+def test_append_cta_ffmpeg_failure_raises_format2_compose_error(tmp_path):
+    import subprocess as _sub
+    reel, cta, out = _make_cta_inputs(tmp_path)
+    durations = {str(reel.resolve()): 19.16, str(cta.resolve()): 5.60}
+    err = _sub.CalledProcessError(returncode=1, cmd=["ffmpeg"], stderr="boom")
+    with mock.patch(
+        "smm.format2.compositor._probe_duration_s",
+        side_effect=lambda p: durations[str(Path(p).resolve())],
+    ), mock.patch(
+        "smm.format2.compositor.subprocess.run", side_effect=err
+    ), mock.patch(
+        "smm.format2.compositor.os.replace"
+    ) as replace_mock:
+        with pytest.raises(Format2ComposeError, match="append_cta failed"):
+            append_cta(reel_path=reel, cta_path=cta, out_path=out)
+    replace_mock.assert_not_called()

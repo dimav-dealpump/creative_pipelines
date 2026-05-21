@@ -172,3 +172,127 @@ def test_validate_brief_passes_when_matte_required_and_present(tmp_path, monkeyp
     b = _make_minimal_brief()
     b.template.matte_path = str(fake_matte)
     validate_brief(b, require_matte=True)
+
+
+# ---------------------------------------------------------------------------
+# Compositor cta_clip_path (2026-05-20)
+# ---------------------------------------------------------------------------
+
+def test_compositor_cta_clip_path_defaults_to_none():
+    """Existing briefs without the field render exactly like today."""
+    b = _make_minimal_brief()
+    assert b.compositor.cta_clip_path is None
+
+
+def test_load_brief_parses_compositor_cta_clip_path(tmp_path):
+    """compositor.cta_clip_path round-trips through YAML."""
+    photo = tmp_path / "p.jpg"
+    photo.write_bytes(b"\xff\xd8\xff")  # not a real jpeg — load only, no validate
+    cta = tmp_path / "cta.mp4"
+    cta.write_bytes(b"\x00")
+    yml = tmp_path / "brief.yaml"
+    yml.write_text(
+        f"schema_version: 1\n"
+        f"celebrity:\n  name: Test\n  photo: {photo}\n"
+        f"compositor:\n  cta_clip_path: {cta}\n",
+        encoding="utf-8",
+    )
+    b = load_brief(yml)
+    assert b.compositor.cta_clip_path == str(cta)
+
+
+def test_save_brief_round_trips_cta_clip_path(tmp_path):
+    b = _make_minimal_brief()
+    b.compositor.cta_clip_path = "/tmp/some_cta.mp4"
+    out = tmp_path / "brief.yaml"
+    save_brief(b, out)
+    re = load_brief(out)
+    assert re.compositor.cta_clip_path == "/tmp/some_cta.mp4"
+
+
+def test_validate_brief_rejects_missing_cta_clip(tmp_path):
+    b = _make_minimal_brief()
+    b.compositor.cta_clip_path = str(tmp_path / "no_such_cta.mp4")
+    with pytest.raises(Format2BriefError, match="cta_clip_path"):
+        validate_brief(b, require_matte=False)
+
+
+def test_validate_brief_accepts_existing_cta_clip(tmp_path):
+    b = _make_minimal_brief()
+    fake_cta = tmp_path / "cta.mp4"
+    fake_cta.write_bytes(b"")  # zero-byte placeholder; validate only checks existence
+    b.compositor.cta_clip_path = str(fake_cta)
+    validate_brief(b, require_matte=False)  # no raise
+
+
+def test_validate_brief_skips_cta_check_when_none():
+    """cta_clip_path=None (default) must not touch the filesystem."""
+    b = _make_minimal_brief()
+    assert b.compositor.cta_clip_path is None
+    validate_brief(b, require_matte=False)  # no raise
+
+
+# ---------------------------------------------------------------------------
+# Compositor speed (2026-05-21)
+# ---------------------------------------------------------------------------
+
+def test_compositor_speed_defaults_to_1_25():
+    """Preserves existing behavior — module-level SPEED was 1.25."""
+    b = _make_minimal_brief()
+    assert b.compositor.speed == 1.25
+
+
+def test_load_brief_parses_compositor_speed(tmp_path):
+    """compositor.speed round-trips through YAML."""
+    p = tmp_path / "b.yaml"
+    p.write_text(
+        "schema_version: 1\n"
+        "celebrity:\n  name: N\n  photo: x.jpg\n"
+        "compositor:\n  speed: 1.2\n",
+        encoding="utf-8",
+    )
+    b = load_brief(p)
+    assert b.compositor.speed == pytest.approx(1.2)
+
+
+def test_load_brief_rejects_non_numeric_speed(tmp_path):
+    p = tmp_path / "b.yaml"
+    p.write_text(
+        "schema_version: 1\n"
+        "celebrity:\n  name: N\n  photo: x.jpg\n"
+        "compositor:\n  speed: fast\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(Format2BriefError, match="speed"):
+        load_brief(p)
+
+
+def test_validate_brief_rejects_speed_below_one():
+    b = _make_minimal_brief()
+    b.compositor.speed = 0.9
+    with pytest.raises(Format2BriefError, match="speed"):
+        validate_brief(b, require_matte=False)
+
+
+def test_validate_brief_rejects_speed_above_two():
+    b = _make_minimal_brief()
+    b.compositor.speed = 2.5
+    with pytest.raises(Format2BriefError, match="speed"):
+        validate_brief(b, require_matte=False)
+
+
+def test_validate_brief_accepts_speed_at_bounds():
+    b = _make_minimal_brief()
+    b.compositor.speed = 1.0
+    validate_brief(b, require_matte=False)  # no raise
+    b.compositor.speed = 2.0
+    validate_brief(b, require_matte=False)  # no raise
+
+
+def test_save_brief_round_trips_speed(tmp_path):
+    b = _make_minimal_brief()
+    b.compositor.speed = 1.2
+    path = tmp_path / "out.yaml"
+    save_brief(b, path)
+    re = load_brief(path)
+    assert re.compositor.speed == pytest.approx(1.2)

@@ -61,4 +61,4 @@ compositor:
   sfx: { enabled: false, volume_db: -10 }
   outro_template:
     clothes_clip_path: "assets/smm/endcard_clothes.mp4"
-    quiz_clip_path: "assets/smm/endcard_quiz.mp4"
+    quiz_clip_path: "assets/smm/endcard_quiz_cropped.mp4"
