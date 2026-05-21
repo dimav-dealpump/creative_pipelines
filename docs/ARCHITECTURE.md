@@ -993,15 +993,31 @@ Module map:
   compositing spliced speaker + alpha matte + overlays + drawtext captions
   (cues 4-7) into the final reel. `PHASE_TIMINGS` (6 phases, asymmetric
   crossfade margins), `SPEAKER_PIP_CROP`, `_escape_drawtext_text`. Atomic
-  `.tmp` + `os.replace`; failures raise `Format2ComposeError`.
-- `orchestrator.py` (WS5) — `reel(brief, out_path)`: stages heygen → portraits
-  → matte → splice → overlays → compose, each via `_run_stage`
-  (skip-when-artifact-present resume + non-`Format2`-exception wrapping).
-  `Format2Error(stage, run_dir, cause)` is the umbrella; no silent fallbacks
-  (hard rule 5). `name_clip.{mp4,srt}` aliased into the run-dir root via
-  `os.link` with a `shutil.copyfile` fallback on cross-device `OSError`.
-- `cli.py` — argparse front end; exit codes 0 (ok) / 1 (`Format2*Error`) /
-  2 (argparse misuse).
+  `.tmp` + `os.replace`; failures raise `Format2ComposeError`. Reads
+  `brief.compositor.speed` (default 1.25, range [1.0, 2.0]) for the final
+  `setpts/atempo` retime — see ADR-017. Also exposes `append_cta(reel_path,
+  cta_path, cut_s=14.0, out_path)`: one-pass `trim + atrim + concat` that
+  swaps the tail of an already-rendered reel for a pre-baked CTA clip; used
+  by stage G below. Both subprocess calls pass `-nostats` because
+  `-loglevel error` doesn't silence libx264's per-frame stats and the
+  `capture_output=True` PIPE deadlocks otherwise (2026-05-21 diagnosis).
+- `orchestrator.py` (WS5+) — `reel(brief, out_path)`: stages heygen →
+  portraits → matte → splice → overlays → compose → cta_append (stage G,
+  opt-in), each via `_run_stage` (skip-when-artifact-present resume +
+  non-`Format2`-exception wrapping). Stage G runs iff
+  `brief.compositor.cta_clip_path` is set AND stage F actually ran this
+  invocation, so editing brief.yaml (which forces stage F via mtime gate)
+  transitively re-runs stage G. `Format2Error(stage, run_dir, cause)` is the
+  umbrella; no silent fallbacks (hard rule 5). `name_clip.{mp4,srt}` aliased
+  into the run-dir root via `os.link` with a `shutil.copyfile` fallback on
+  cross-device `OSError`.
+- `cli.py` — argparse front end. Positional mode (`format2 NAME PHOTO`)
+  auto-populates `brief.compositor.cta_clip_path` from
+  `DEFAULT_CTA_CLIP_PATH = "assets/smm/format2_cta.mp4"` when that file
+  exists. Flags: `--cta-clip PATH` overrides, `--no-cta` disables,
+  `--speed FLOAT` overrides `brief.compositor.speed`. `--inputs` mode skips
+  the CTA convenience default (brief author already decided). Exit codes 0
+  (ok) / 1 (`Format2*Error`) / 2 (argparse misuse).
 
 Real `compose_reel` is exercised by `tests/test_smm_format2_compositor_smoke.py`
 (RUN_FFMPEG-gated): real WS3/WS4 artifacts when the local template asset +

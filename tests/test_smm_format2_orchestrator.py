@@ -546,3 +546,105 @@ def test_reel_validate_failure_still_raises_for_real_brief_errors(tmp_path, monk
     with pytest.raises(Format2Error) as ei:
         reel(brief, tmp_path / "reel.mp4", run_dir=tmp_path / "rd")
     assert ei.value.stage == "validate"
+
+
+# ---------------------------------------------------------------------------
+# Stage G: cta_append (2026-05-20)
+# ---------------------------------------------------------------------------
+
+def test_reel_skips_cta_append_when_cta_clip_path_none(tmp_path, monkeypatch):
+    """Default brief has cta_clip_path=None → stage G never invokes append_cta."""
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    assert brief.compositor.cta_clip_path is None  # sanity
+
+    cta_calls = []
+    def tracking_append(**kw):
+        cta_calls.append(kw)
+        return Path(kw["out_path"]).resolve()
+    monkeypatch.setattr("smm.format2.orchestrator.append_cta", tracking_append)
+
+    reel(brief, tmp_path / "reel.mp4", run_dir=tmp_path / "rd")
+    assert cta_calls == [], "append_cta must not be invoked when cta_clip_path is None"
+
+
+def test_reel_invokes_cta_append_when_cta_clip_path_set(tmp_path, monkeypatch):
+    """When cta_clip_path is set, stage G runs append_cta over the compose output."""
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    cta = tmp_path / "cta.mp4"
+    cta.write_bytes(b"\x00")
+    brief.compositor.cta_clip_path = str(cta)
+
+    cta_calls = []
+    def tracking_append(*, reel_path, cta_path, out_path):
+        cta_calls.append((Path(reel_path), Path(cta_path), Path(out_path)))
+        return Path(out_path).resolve()
+    monkeypatch.setattr("smm.format2.orchestrator.append_cta", tracking_append)
+
+    out = tmp_path / "reel.mp4"
+    reel(brief, out, run_dir=tmp_path / "rd")
+    assert len(cta_calls) == 1
+    reel_p, cta_p, out_p = cta_calls[0]
+    # The reel path == out_path (in-place overwrite).
+    assert reel_p.resolve() == out.resolve()
+    assert out_p.resolve() == out.resolve()
+    assert cta_p.resolve() == cta.resolve()
+
+
+def test_reel_skips_cta_append_when_compose_skipped(tmp_path, monkeypatch):
+    """Resume rule: when stage F is cached/skipped, stage G also skips because
+    the on-disk reel already had the CTA appended on a previous run.
+
+    Note: save_brief touches brief.yaml on every reel() invocation, which by
+    default forces stage F to re-run via its mtime gate. To exercise the
+    "stage F skipped" branch we push out_path's mtime into the future so the
+    fresh brief.yaml is older than the existing reel.
+    """
+    import os
+    import time
+
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    cta = tmp_path / "cta.mp4"
+    cta.write_bytes(b"\x00")
+    brief.compositor.cta_clip_path = str(cta)
+
+    cta_calls = []
+    def tracking_append(**kw):
+        cta_calls.append(kw)
+        return Path(kw["out_path"]).resolve()
+    monkeypatch.setattr("smm.format2.orchestrator.append_cta", tracking_append)
+
+    rd = tmp_path / "rd"
+    out = tmp_path / "reel.mp4"
+    # First run: stage F runs → stage G runs.
+    reel(brief, out, run_dir=rd)
+    assert len(cta_calls) == 1
+
+    # Make the reel arbitrarily newer than any brief.yaml save_brief will write,
+    # so the mtime gate decides stage F is up-to-date.
+    future = time.time() + 60
+    os.utime(out, (future, future))
+
+    reel(brief, out, run_dir=rd)
+    assert len(cta_calls) == 1, "stage G must not re-run when stage F was skipped"
+
+
+def test_reel_cta_append_failure_wraps_as_format2_error(tmp_path, monkeypatch):
+    """Stage G failures surface as Format2Error(stage='cta_append')."""
+    _patch_all_stages(monkeypatch, tmp_path)
+    brief = _make_brief(tmp_path)
+    cta = tmp_path / "cta.mp4"
+    cta.write_bytes(b"\x00")
+    brief.compositor.cta_clip_path = str(cta)
+
+    from smm.format2.compositor import Format2ComposeError
+    def boom_append(**kw):
+        raise Format2ComposeError("ffmpeg returned 1 during concat")
+    monkeypatch.setattr("smm.format2.orchestrator.append_cta", boom_append)
+
+    with pytest.raises(Format2Error) as exc:
+        reel(brief, tmp_path / "reel.mp4", run_dir=tmp_path / "rd")
+    assert exc.value.stage == "cta_append"
+    assert isinstance(exc.value.cause, Format2ComposeError)

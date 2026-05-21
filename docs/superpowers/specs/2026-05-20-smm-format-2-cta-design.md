@@ -114,3 +114,62 @@ assets/smm/format2_cta.mp4`. Result:
 - 14–19.2 s: byte-equivalent to `output/full_color_combos_reel.mp4`'s last
   5.201 s (visual + audio).
 - Total duration ≈ 19.2 s.
+
+---
+
+## Follow-up (2026-05-21): CLI conveniences + per-brief speed
+
+The CTA-append feature landed as designed (2026-05-20). Two extensions followed
+once the new CTA tail proved useful enough to want with zero brief authoring.
+
+### CLI flags
+
+`src/smm/format2/cli.py` exposes:
+
+| flag | effect |
+|---|---|
+| `--cta-clip PATH` | Sets `brief.compositor.cta_clip_path`, overriding both the brief value and the convenience default. Mutually exclusive with `--no-cta`. |
+| `--no-cta` | Forces `brief.compositor.cta_clip_path = None`, disabling CTA append even if the convenience default would apply. |
+| `--speed FLOAT` | Sets `brief.compositor.speed`. Range `[1.0, 2.0]` enforced by `validate_brief`. |
+
+**Convenience default for positional mode** — when the CLI runs positional
+(`smm format2 <name> <photo>`, no `--inputs`) and the user passed neither
+`--cta-clip` nor `--no-cta`, the CLI auto-populates
+`brief.compositor.cta_clip_path` with `DEFAULT_CTA_CLIP_PATH =
+"assets/smm/format2_cta.mp4"` **only if that file exists on disk**. Inputs-mode
+runs never apply this default — the brief author already had a chance to decide.
+
+Precedence: `--no-cta` > `--cta-clip` > convenience default > brief field.
+
+### CTA variants
+
+`assets/smm/format2_cta.mp4` is the convention path. Variants are co-located
+with descriptive suffixes (`format2_cta_indigo.mp4`, `format2_cta_old.mp4`,
+etc.) and selected per-run via `--cta-clip`. All variants must match the
+encode spec from `scripts/build_format2_cta.sh` (h264 yuv420p 1080×1920 25 fps,
+AAC 48 kHz stereo 192k) so the concat in `append_cta` stays bit-clean.
+
+### Per-brief compositor speed
+
+`Format2CompositorConfig.speed: float = 1.25` replaces the previously
+module-level `SPEED` constant as the source of truth. The constant remains as
+the default arg for `_build_filter_complex(speed=...)` so callers that don't
+pass `speed` get byte-identical historical output. Validation: `[1.0, 2.0]`
+(atempo's exact range; below 1.0 would be a slowdown which we don't support).
+
+See ADR-017 for the rationale — it parallels ADR-016 for format-1 but lands as
+a brief field (not a global constant) because format-2 already had a non-1.0
+default that we don't want to retire.
+
+### Subprocess deadlock fix (orthogonal but shipped together)
+
+`compose_reel` and `append_cta` invoke ffmpeg via
+`subprocess.run(argv, capture_output=True)`. The `-loglevel error` flag does
+**not** silence the per-frame `-stats` lines libx264/aac emit while encoding;
+those still flow into the captured stderr `PIPE` whose ~64 KB kernel buffer
+fills mid-encode and deadlocks ffmpeg waiting for a reader. Symptom: ffmpeg
+process at 0 % CPU with the tmp output crawling forward at ~10 KB/s until the
+subprocess timeout fires.
+
+Fix: add `-nostats` to the ffmpeg argv. Both compose sites updated. Wall-clock
+for the JL compose dropped from "timed out at 1200 s" to ~25 s.
